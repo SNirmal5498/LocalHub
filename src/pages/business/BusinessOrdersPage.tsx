@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Business, Order } from '../../types/index.js';
-import { ShoppingBag, Phone, MapPin, CheckCircle2, Clock, Truck, Store, X } from 'lucide-react';
+import { ShoppingBag, Phone, MapPin, CheckCircle2, Clock, Truck, Store, X, AlertCircle } from 'lucide-react';
 import { formatCurrency } from '../../utils/currency.js';
 
 export const BusinessOrdersPage: React.FC = () => {
@@ -11,14 +11,19 @@ export const BusinessOrdersPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [filter, setFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
   const loadOrders = async () => {
     if (!business) return;
     setLoading(true);
+    setError(null);
     const res = await api.getBusinessOrders(business._id, filter === 'all' ? undefined : filter);
     if (res.success && res.data) {
       setOrders(res.data);
+    } else {
+      setOrders([]);
+      setError(res.message || 'Unable to load orders for this business.');
     }
     setLoading(false);
   };
@@ -28,12 +33,15 @@ export const BusinessOrdersPage: React.FC = () => {
   }, [business?._id, filter]);
 
   const handleUpdateStatus = async (orderId: string, status: string) => {
+    setError(null);
     const res = await api.updateOrderStatus(orderId, status);
     if (res.success) {
       loadOrders();
       if (selectedOrder && selectedOrder._id === orderId) {
         setSelectedOrder(res.data);
       }
+    } else {
+      setError(res.message || 'Unable to update order status.');
     }
   };
 
@@ -42,7 +50,8 @@ export const BusinessOrdersPage: React.FC = () => {
     { id: 'Pending', label: 'Pending' },
     { id: 'Accepted', label: 'Accepted' },
     { id: 'Preparing', label: 'Preparing' },
-    { id: 'Ready', label: 'Ready for Pickup' },
+    { id: 'Ready', label: 'Ready' },
+    { id: 'Out for Delivery', label: 'Out for Delivery' },
     { id: 'Completed', label: 'Completed' },
     { id: 'Cancelled', label: 'Cancelled' },
   ];
@@ -58,17 +67,23 @@ export const BusinessOrdersPage: React.FC = () => {
         </p>
       </div>
 
+      {error && (
+        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
       {/* Segmented Filter Bar */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-none">
         {statusTabs.map(tab => (
           <button
             key={tab.id}
             onClick={() => setFilter(tab.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-              filter === tab.id
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${filter === tab.id
                 ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-xs'
                 : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200 dark:hover:bg-neutral-700'
-            }`}
+              }`}
           >
             {tab.label}
           </button>
@@ -132,11 +147,23 @@ export const BusinessOrdersPage: React.FC = () => {
                   </span>
                   <ul className="space-y-1">
                     {order.items.map((i, idx) => (
-                      <li key={idx} className="flex justify-between text-neutral-700 dark:text-neutral-300">
-                        <span>
-                          <span className="font-bold text-neutral-900 dark:text-white">{i.quantity}x</span> {i.name}
-                        </span>
-                        <span className="font-mono tabular-nums">
+                      <li key={idx} className="flex justify-between text-neutral-700 dark:text-neutral-300 gap-2">
+                        <div className="min-w-0">
+                          <span>
+                            <span className="font-bold text-neutral-900 dark:text-white">{i.quantity}x</span> {i.name}
+                          </span>
+                          {(i.variantName || i.variantOptions || i.variantSku) && (
+                            <span className="block text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                              {i.variantOptions && Object.keys(i.variantOptions).length > 0
+                                ? Object.entries(i.variantOptions)
+                                    .map(([k, v]) => `${k}: ${v}`)
+                                    .join(' · ')
+                                : i.variantName}
+                              {i.variantSku ? ` (SKU: ${i.variantSku})` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono tabular-nums shrink-0">
                           {formatCurrency(i.price * i.quantity)}
                         </span>
                       </li>
@@ -215,7 +242,17 @@ export const BusinessOrdersPage: React.FC = () => {
                   </button>
                 )}
 
-                {order.orderStatus === 'Ready' && (
+                {order.orderStatus === 'Ready' && order.deliveryType === 'delivery' && (
+                  <button
+                    onClick={() => handleUpdateStatus(order._id, 'Out for Delivery')}
+                    className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold text-xs transition-colors"
+                  >
+                    Mark Out for Delivery
+                  </button>
+                )}
+
+                {((order.orderStatus === 'Ready' && order.deliveryType !== 'delivery') ||
+                  order.orderStatus === 'Out for Delivery') && (
                   <button
                     onClick={() => handleUpdateStatus(order._id, 'Completed')}
                     className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-colors"

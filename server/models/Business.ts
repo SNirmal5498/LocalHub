@@ -1,5 +1,26 @@
 import mongoose, { Schema } from 'mongoose';
 
+export type BusinessStatus =
+  | 'draft'
+  | 'pending'
+  | 'under_review'
+  | 'active'
+  | 'changes_requested'
+  | 'rejected'
+  | 'suspended';
+
+export interface IBusinessDocument {
+  _id: string;
+  title: string;
+  documentType: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageProvider: string;
+  storageData?: string;
+  uploadedAt: Date;
+}
+
 export interface IBusiness {
   _id: string;
   owner: string;
@@ -20,6 +41,17 @@ export interface IBusiness {
   country?: string;
   latitude?: number | null;
   longitude?: number | null;
+  applicantDetails?: {
+    fullName?: string;
+    email?: string;
+    phone?: string;
+  };
+  registrationDetails?: {
+    registrationNumber?: string;
+    licenseType?: string;
+    taxId?: string;
+  };
+  documents?: IBusinessDocument[];
   openingHours: {
     monday: { open: string; close: string; isClosed: boolean };
     tuesday: { open: string; close: string; isClosed: boolean };
@@ -30,8 +62,11 @@ export interface IBusiness {
     sunday: { open: string; close: string; isClosed: boolean };
   };
   isOpen?: boolean;
-  status: 'pending' | 'active' | 'suspended' | 'rejected';
+  status: BusinessStatus;
   statusReason?: string;
+  submittedAt?: Date | null;
+  reviewedAt?: Date | null;
+  reviewedBy?: string | null;
   statusAudit?: Array<{
     status: string;
     reason?: string;
@@ -43,6 +78,19 @@ export interface IBusiness {
   deliveryAvailable: boolean;
   pickupAvailable: boolean;
   minOrderAmount: number;
+  contactVisibility?: {
+    showPhone?: boolean;
+    showEmail?: boolean;
+    showAddress?: boolean;
+  };
+  policies?: {
+    returnPolicy?: string;
+    cancellationPolicy?: string;
+    deliveryInfo?: string;
+  };
+  isDeleted?: boolean;
+  deletedAt?: Date | null;
+  deletedBy?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -69,6 +117,29 @@ const BusinessSchema = new Schema<IBusiness>({
   country: { type: String, default: 'India' },
   latitude: { type: Number, default: null },
   longitude: { type: Number, default: null },
+  applicantDetails: {
+    fullName: { type: String, default: '' },
+    email: { type: String, default: '' },
+    phone: { type: String, default: '' },
+  },
+  registrationDetails: {
+    registrationNumber: { type: String, default: '' },
+    licenseType: { type: String, default: '' },
+    taxId: { type: String, default: '' },
+  },
+  documents: [
+    {
+      _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
+      title: { type: String, required: true, trim: true },
+      documentType: { type: String, default: 'business_license', trim: true },
+      fileName: { type: String, required: true, trim: true },
+      mimeType: { type: String, required: true, trim: true },
+      sizeBytes: { type: Number, required: true },
+      storageProvider: { type: String, default: 'private_db' },
+      storageData: { type: String, required: true, select: false },
+      uploadedAt: { type: Date, default: Date.now },
+    },
+  ],
   openingHours: {
     monday: { type: Object, default: defaultDay },
     tuesday: { type: Object, default: defaultDay },
@@ -78,8 +149,16 @@ const BusinessSchema = new Schema<IBusiness>({
     saturday: { type: Object, default: () => ({ open: '10:00', close: '19:00', isClosed: false }) },
     sunday: { type: Object, default: () => ({ open: '10:00', close: '16:00', isClosed: false }) },
   },
-  status: { type: String, enum: ['pending', 'active', 'suspended', 'rejected'], default: 'pending', index: true },
+  status: {
+    type: String,
+    enum: ['draft', 'pending', 'under_review', 'active', 'changes_requested', 'rejected', 'suspended'],
+    default: 'pending',
+    index: true,
+  },
   statusReason: { type: String, default: '' },
+  submittedAt: { type: Date, default: null },
+  reviewedAt: { type: Date, default: null },
+  reviewedBy: { type: String, default: null },
   statusAudit: [{
     status: { type: String, required: true },
     reason: { type: String, default: '' },
@@ -91,10 +170,25 @@ const BusinessSchema = new Schema<IBusiness>({
   deliveryAvailable: { type: Boolean, default: true },
   pickupAvailable: { type: Boolean, default: true },
   minOrderAmount: { type: Number, default: 0 },
+  contactVisibility: {
+    showPhone: { type: Boolean, default: true },
+    showEmail: { type: Boolean, default: true },
+    showAddress: { type: Boolean, default: true },
+  },
+  policies: {
+    returnPolicy: { type: String, default: '' },
+    cancellationPolicy: { type: String, default: '' },
+    deliveryInfo: { type: String, default: '' },
+  },
+  isDeleted: { type: Boolean, default: false, index: true },
+  deletedAt: { type: Date, default: null },
+  deletedBy: { type: String, default: null },
 }, {
   timestamps: true,
   toJSON: { virtuals: true },
   toObject: { virtuals: true },
 });
+
+BusinessSchema.index({ status: 1, isDeleted: 1, rating: -1 });
 
 export const Business = mongoose.models.Business || mongoose.model<IBusiness>('Business', BusinessSchema);

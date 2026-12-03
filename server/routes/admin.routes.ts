@@ -1,9 +1,32 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { User, Business, Order, Review, Category, Notification } from '../db/db.js';
+import { User, Business, Order, Review, Category, Notification, AuditLog, PlatformSetting } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { isAdminRole, isPrivilegedRole, isSuperAdminRole } from '../middleware/rbac.js';
 
 const router = Router();
+
+async function recordAuditLog(
+  req: AuthRequest,
+  action: string,
+  targetType: 'user' | 'business' | 'order' | 'platform_setting' | 'category' | 'review',
+  targetId: string,
+  details: Record<string, any> = {}
+) {
+  try {
+    await AuditLog.create({
+      actor: String(req.user?._id || 'system'),
+      actorRole: String(req.user?.role || 'unknown'),
+      actorEmail: String(req.user?.email || ''),
+      action,
+      targetType,
+      targetId: String(targetId || ''),
+      details,
+    });
+  } catch (err) {
+    console.error('Failed to write audit log:', err);
+  }
+}
 
 // Middleware: all admin routes require role 'admin'
 router.use(authenticateToken, requireRole('admin'));
@@ -69,7 +92,7 @@ router.get('/analytics', async (req: AuthRequest, res: Response) => {
     const roleBreakdown = {
       customers: allUsers.filter(u => u.role === 'customer').length,
       owners: allUsers.filter(u => u.role === 'owner' || u.role === 'business_owner').length,
-      admins: allUsers.filter(u => u.role === 'admin').length,
+      admins: allUsers.filter(u => isAdminRole(u.role)).length,
     };
 
     // Category distribution
@@ -160,7 +183,9 @@ router.get('/businesses', async (req: AuthRequest, res: Response) => {
       }
     });
 
-    let enriched = businesses.map((b: any) => {
+    let enriched = businesses
+      .filter((b: any) => !b.isDeleted)
+      .map((b: any) => {
       const obj = typeof b.toObject === 'function' ? b.toObject() : { ...b };
       const ownerUser = userMap.get(obj.owner);
       const stats = orderStatsMap.get(obj._id) || { orderCount: 0, gmv: 0 };
@@ -206,42 +231,95 @@ router.get('/businesses', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// Update business status (approve, suspend, reject, reactivate) with reason and audit
+// Get full single merchant application/business details for admin verification review
+router.get('/businesses/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const business = await Business.findById(req.params.id);
+    if (!business || business.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+
+    const ownerUser = await User.findById(business.owner);
+    const obj = typeof (business as any).toObject === 'function' ? (business as any).toObject() : { ...business };
+
+    return res.json({
+      success: true,
+      data: {
+        ...obj,
+        ownerDetails: ownerUser
+          ? {
+              _id: String(ownerUser._id),
+              name: ownerUser.name,
+              email: ownerUser.email,
+              phone: ownerUser.phone,
+              role: ownerUser.role,
+              status: ownerUser.status || 'active',
+            }
+          : null,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Update business / application status (start review, approve, request changes, reject, suspend, reactivate)
 router.put('/businesses/:id/status', async (req: AuthRequest, res: Response) => {
   try {
-    const { status, reason } = req.body;
-    const allowedStatuses = ['active', 'suspended', 'pending', 'rejected'];
+    const rawStatus = req.body?.status;
+    const reason = req.body?.reason;
+    const normalizedStatus = rawStatus === 'approved' ? 'active' : rawStatus;
+    const allowedStatuses = [
+      'draft',
+      'pending',
+      'under_review',
+      'active',
+      'changes_requested',
+      'rejected',
+      'suspended',
+    ];
 
-    if (!allowedStatuses.includes(status)) {
+    if (!allowedStatuses.includes(normalizedStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'Status must be active, suspended, pending, or rejected.',
+        message: 'Status must be draft, pending, under_review, active (approved), changes_requested, rejected, or suspended.',
       });
     }
 
-    // Require reason for suspension or rejection
-    if (['suspended', 'rejected'].includes(status) && (!reason || typeof reason !== 'string' || reason.trim().length < 3)) {
+    // Require reason/feedback for rejection, suspension, or change requests
+    if (
+      ['suspended', 'rejected', 'changes_requested'].includes(normalizedStatus) &&
+      (!reason || typeof reason !== 'string' || reason.trim().length < 3)
+    ) {
+      const verb =
+        normalizedStatus === 'rejected'
+          ? 'reject'
+          : normalizedStatus === 'changes_requested'
+            ? 'request changes on'
+            : 'suspend';
       return res.status(400).json({
         success: false,
-        message: `A reason of at least 3 characters is required to ${status === 'rejected' ? 'reject' : 'suspend'} a store.`,
+        message: `Clear feedback or reason (at least 3 characters) is required to ${verb} an application.`,
       });
     }
 
     const business = await Business.findById(req.params.id);
-    if (!business) {
+    if (!business || business.isDeleted) {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
     const cleanReason = (reason || '').trim();
     const adminIdentifier = req.user?.email || req.user?.name || 'Administrator';
 
-    business.status = status;
+    business.status = normalizedStatus;
     business.statusReason = cleanReason;
+    business.reviewedBy = adminIdentifier;
+    business.reviewedAt = new Date();
     if (!business.statusAudit) {
       business.statusAudit = [];
     }
     business.statusAudit.push({
-      status,
+      status: normalizedStatus,
       reason: cleanReason,
       changedBy: adminIdentifier,
       changedAt: new Date(),
@@ -249,19 +327,43 @@ router.put('/businesses/:id/status', async (req: AuthRequest, res: Response) => 
 
     await business.save();
 
-    // Send notification to store owner
-    let notificationTitle = 'Storefront Status Update';
-    let notificationMessage = `Your storefront "${business.name}" status has been set to ${status}.`;
+    // Promote customer applicant -> owner ONLY upon administrator approval
+    let promotedOwner = false;
+    if (normalizedStatus === 'active') {
+      const ownerAccount = await User.findById(business.owner);
+      if (ownerAccount && ownerAccount.role === 'customer') {
+        ownerAccount.role = 'owner';
+        await ownerAccount.save();
+        promotedOwner = true;
+      }
+    }
 
-    if (status === 'active') {
-      notificationTitle = 'Storefront Approved & Published!';
-      notificationMessage = `Congratulations! Your store "${business.name}" is now live on LocalHub.`;
-    } else if (status === 'rejected') {
-      notificationTitle = 'Storefront Application Rejected';
-      notificationMessage = `Your store application was rejected. Reason: ${cleanReason}`;
-    } else if (status === 'suspended') {
+    await recordAuditLog(req, `business.status.${normalizedStatus}`, 'business', String(business._id), {
+      businessName: business.name,
+      status: normalizedStatus,
+      reason: cleanReason,
+      promotedOwner,
+    });
+
+    // Send notification to applicant / store owner
+    let notificationTitle = 'Merchant Application Status Update';
+    let notificationMessage = `Your merchant application for "${business.name}" is now marked as ${normalizedStatus}.`;
+
+    if (normalizedStatus === 'under_review') {
+      notificationTitle = 'Application Under Review';
+      notificationMessage = `An administrator is reviewing your merchant application for "${business.name}".`;
+    } else if (normalizedStatus === 'active') {
+      notificationTitle = 'Merchant Application Approved!';
+      notificationMessage = `Congratulations! Your storefront "${business.name}" is approved and live on LocalHub.`;
+    } else if (normalizedStatus === 'changes_requested') {
+      notificationTitle = 'Action Required: Changes Requested';
+      notificationMessage = `Changes were requested for "${business.name}": ${cleanReason}`;
+    } else if (normalizedStatus === 'rejected') {
+      notificationTitle = 'Merchant Application Rejected';
+      notificationMessage = `Your merchant application for "${business.name}" was rejected. Reason: ${cleanReason}`;
+    } else if (normalizedStatus === 'suspended') {
       notificationTitle = 'Storefront Suspended';
-      notificationMessage = `Your store has been suspended. Reason: ${cleanReason}`;
+      notificationMessage = `Your store "${business.name}" has been suspended. Reason: ${cleanReason}`;
     }
 
     await Notification.create({
@@ -275,7 +377,7 @@ router.put('/businesses/:id/status', async (req: AuthRequest, res: Response) => 
 
     return res.json({
       success: true,
-      message: `Business status updated to ${status}.`,
+      message: `Business status updated to ${normalizedStatus}.`,
       data: business,
     });
   } catch (error: any) {
@@ -294,6 +396,8 @@ router.get('/users', async (req: AuthRequest, res: Response) => {
     if (role && role !== 'all') {
       if (role === 'owner') {
         users = users.filter(u => u.role === 'owner' || u.role === 'business_owner');
+      } else if (role === 'admin') {
+        users = users.filter(u => u.role === 'admin' || u.role === 'superadmin');
       } else {
         users = users.filter(u => u.role === role);
       }
@@ -341,8 +445,18 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
     }
 
-    const allowedRoles = ['customer', 'owner', 'admin'];
-    const assignedRole = allowedRoles.includes(role) ? role : 'customer';
+    const allowedRoles = ['customer', 'owner', 'business_owner', 'admin', 'superadmin'];
+    const assignedRole = role ? String(role) : 'customer';
+    if (!allowedRoles.includes(assignedRole)) {
+      return res.status(400).json({ success: false, message: 'Invalid role specified.' });
+    }
+
+    if (isPrivilegedRole(assignedRole) && !isSuperAdminRole(req.user!.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only a SuperAdmin can create admin or superadmin accounts.',
+      });
+    }
 
     const cleanEmail = email.toLowerCase().trim();
     const existing = await User.findOne({ email: cleanEmail });
@@ -380,11 +494,43 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    const { role, name, phone } = req.body;
+    const { role, name, phone, status } = req.body;
 
-    // Guard: Prevent demoting the last remaining admin
-    if (role && role !== 'admin' && userToUpdate.role === 'admin') {
-      const adminCount = await User.countDocuments({ role: 'admin' });
+    if (
+      (isPrivilegedRole(userToUpdate.role) || (role && isPrivilegedRole(String(role)))) &&
+      !isSuperAdminRole(req.user!.role)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only a SuperAdmin can modify or assign admin or superadmin roles.',
+      });
+    }
+
+    if (role !== undefined && !['customer', 'owner', 'business_owner', 'admin', 'superadmin'].includes(role)) {
+      return res.status(400).json({ success: false, message: 'Invalid role specified.' });
+    }
+
+    if (status !== undefined && !['active', 'suspended', 'disabled'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid account status specified.' });
+    }
+
+    if (status && status !== 'active' && String(req.params.id) === String(req.user!._id)) {
+      return res.status(400).json({ success: false, message: 'You cannot suspend or disable your own account.' });
+    }
+
+    // Guard: Prevent demoting the last remaining superadmin or platform admin
+    if (role && userToUpdate.role === 'superadmin' && role !== 'superadmin') {
+      const superAdminCount = await User.countDocuments({ role: 'superadmin' });
+      if (superAdminCount <= 1) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot revoke superadmin role. Platform requires at least one superadmin.',
+        });
+      }
+    }
+
+    if (role && userToUpdate.role === 'admin' && !isPrivilegedRole(role)) {
+      const adminCount = await User.countDocuments({ role: { $in: ['admin', 'superadmin'] } });
       if (adminCount <= 1) {
         return res.status(400).json({
           success: false,
@@ -393,8 +539,11 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       }
     }
 
-    if (role && ['customer', 'owner', 'admin'].includes(role)) {
+    if (role && ['customer', 'owner', 'business_owner', 'admin', 'superadmin'].includes(role)) {
       userToUpdate.role = role;
+    }
+    if (status && ['active', 'suspended', 'disabled'].includes(status)) {
+      userToUpdate.status = status;
     }
     if (name && typeof name === 'string' && name.trim().length >= 2) {
       userToUpdate.name = name.trim();
@@ -434,9 +583,26 @@ router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, message: 'User account not found.' });
     }
 
-    // Safeguard 2: Cannot delete the last administrator
+    if (isPrivilegedRole(targetUser.role) && !isSuperAdminRole(req.user!.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only a SuperAdmin can delete admin or superadmin accounts.',
+      });
+    }
+
+    // Safeguard 2: Cannot delete the last superadmin or last platform administrator
+    if (targetUser.role === 'superadmin') {
+      const superAdminCount = await User.countDocuments({ role: 'superadmin' });
+      if (superAdminCount <= 1) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot delete the last remaining superadmin account on the platform.',
+        });
+      }
+    }
+
     if (targetUser.role === 'admin') {
-      const adminCount = await User.countDocuments({ role: 'admin' });
+      const adminCount = await User.countDocuments({ role: { $in: ['admin', 'superadmin'] } });
       if (adminCount <= 1) {
         return res.status(400).json({
           success: false,
@@ -446,6 +612,10 @@ router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
     }
 
     await User.findByIdAndDelete(req.params.id);
+    await recordAuditLog(req, 'user.delete', 'user', String(req.params.id), {
+      deletedEmail: targetUser.email,
+      deletedRole: targetUser.role,
+    });
     return res.json({ success: true, message: `Account for ${targetUser.name} deleted successfully.` });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -600,6 +770,89 @@ router.delete('/reviews/:id', async (req: AuthRequest, res: Response) => {
       success: true,
       message: 'Review permanently removed and business rating updated.',
     });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 6. Administrative & SuperAdmin Settings + Audit Logs
+// -------------------------------------------------------------
+router.get('/settings', async (_req: AuthRequest, res: Response) => {
+  try {
+    let settings = await PlatformSetting.findOne({ key: 'global' });
+    if (!settings) {
+      settings = await PlatformSetting.create({ key: 'global' });
+    }
+    return res.json({ success: true, data: settings });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/settings', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!isSuperAdminRole(req.user!.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only a SuperAdmin can modify sensitive platform settings.',
+      });
+    }
+
+    const {
+      maintenanceMode,
+      allowNewRegistrations,
+      allowMerchantOnboarding,
+      requireManualBusinessApproval,
+      supportEmail,
+    } = req.body || {};
+
+    const updates: Record<string, any> = {
+      updatedBy: req.user!.email || req.user!._id,
+    };
+
+    if (maintenanceMode !== undefined) updates.maintenanceMode = Boolean(maintenanceMode);
+    if (allowNewRegistrations !== undefined) updates.allowNewRegistrations = Boolean(allowNewRegistrations);
+    if (allowMerchantOnboarding !== undefined) updates.allowMerchantOnboarding = Boolean(allowMerchantOnboarding);
+    if (requireManualBusinessApproval !== undefined) {
+      updates.requireManualBusinessApproval = Boolean(requireManualBusinessApproval);
+    }
+    if (supportEmail !== undefined) {
+      if (typeof supportEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail.trim())) {
+        return res.status(400).json({ success: false, message: 'Please provide a valid support email address.' });
+      }
+      updates.supportEmail = supportEmail.trim();
+    }
+
+    const settings = await PlatformSetting.findOneAndUpdate(
+      { key: 'global' },
+      { $set: updates, $setOnInsert: { key: 'global' } },
+      { upsert: true, returnDocument: 'after' }
+    );
+
+    await recordAuditLog(req, 'platform_setting.update', 'platform_setting', 'global', updates);
+
+    return res.json({
+      success: true,
+      message: 'Platform settings updated.',
+      data: settings,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/audit-logs', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!isSuperAdminRole(req.user!.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only a SuperAdmin can inspect platform audit logs.',
+      });
+    }
+
+    const logs = await AuditLog.find().sort({ createdAt: -1 }).limit(100);
+    return res.json({ success: true, data: logs });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }

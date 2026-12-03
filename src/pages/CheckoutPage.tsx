@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api } from '../services/api.js';
+import { Business } from '../types/index.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import {
   ShoppingBag,
@@ -25,18 +26,64 @@ export const CheckoutPage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
 
+  const defaultAddr =
+    user?.addresses?.find(a => a.isDefault) || user?.addresses?.[0] || null;
+
+  const formatStreetLine = (addr: NonNullable<typeof defaultAddr>) => {
+    const base = [addr.houseNumber, addr.street].filter(Boolean).join(', ');
+    return addr.landmark ? `${base} (Near ${addr.landmark})` : base;
+  };
+
   const [deliveryType, setDeliveryType] = useState<'delivery' | 'pickup'>('pickup');
-  const [customerName, setCustomerName] = useState(user?.name || '');
-  const [phone, setPhone] = useState(user?.phone || '');
-  const [street, setStreet] = useState('');
-  const [city, setCity] = useState('');
-  const [state, setState] = useState('');
-  const [postalCode, setPostalCode] = useState('');
+  const [customerName, setCustomerName] = useState(defaultAddr?.fullName || user?.name || '');
+  const [phone, setPhone] = useState(defaultAddr?.phone || user?.phone || '');
+  const [street, setStreet] = useState(defaultAddr ? formatStreetLine(defaultAddr) : '');
+  const [city, setCity] = useState(defaultAddr?.city || '');
+  const [state, setState] = useState(defaultAddr?.state || '');
+  const [postalCode, setPostalCode] = useState(defaultAddr?.postalCode || '');
   const [notes, setNotes] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'pay_at_store'>('pay_at_store');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [business, setBusiness] = useState<Business | null>(null);
+  const [businessLoading, setBusinessLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function loadBusiness() {
+      if (!businessId) {
+        setBusiness(null);
+        return;
+      }
+      setBusinessLoading(true);
+      const res = await api.getBusinessById(businessId);
+      if (!active) return;
+      setBusinessLoading(false);
+      if (res.success && res.data) {
+        const fetched = res.data as Business;
+        setBusiness(fetched);
+        const supportsPickup = fetched.pickupAvailable !== false;
+        const supportsDelivery = fetched.deliveryAvailable !== false;
+        if (!supportsPickup && supportsDelivery) {
+          setDeliveryType('delivery');
+          setPaymentMethod('cod');
+        } else if (supportsPickup && !supportsDelivery) {
+          setDeliveryType('pickup');
+          setPaymentMethod('pay_at_store');
+        }
+      }
+    }
+    loadBusiness();
+    return () => {
+      active = false;
+    };
+  }, [businessId]);
+
+  const isPickupSupported = business ? business.pickupAvailable !== false : true;
+  const isDeliverySupported = business ? business.deliveryAvailable !== false : true;
+  const hasAnyFulfillment = isPickupSupported || isDeliverySupported;
+  const isBusinessActive = business ? business.status === 'active' : true;
 
   if (items.length === 0) {
     return (
@@ -73,6 +120,26 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
+    if (!isBusinessActive) {
+      setError('This business is currently inactive and cannot accept orders.');
+      return;
+    }
+
+    if (!hasAnyFulfillment) {
+      setError('This business currently has no fulfillment methods available.');
+      return;
+    }
+
+    if (deliveryType === 'pickup' && !isPickupSupported) {
+      setError('In-store pickup is not available for this business.');
+      return;
+    }
+
+    if (deliveryType === 'delivery' && !isDeliverySupported) {
+      setError('Local delivery is not available for this business.');
+      return;
+    }
+
     if (!phone.trim()) {
       setError('A contact phone number is required for fulfillment.');
       return;
@@ -90,6 +157,7 @@ export const CheckoutPage: React.FC = () => {
       businessId,
       items: items.map(item => ({
         productId: item.product._id,
+        variantId: item.variant?._id || null,
         name: item.product.name,
         quantity: item.quantity,
       })),
@@ -143,65 +211,130 @@ export const CheckoutPage: React.FC = () => {
         <div className="lg:col-span-7 space-y-6">
           {/* Fulfillment Option */}
           <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-4">
-            <h3 className="font-bold text-sm text-neutral-900 dark:text-white">
-              1. Fulfillment Method
-            </h3>
-
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setDeliveryType('pickup');
-                  setPaymentMethod('pay_at_store');
-                }}
-                className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all ${
-                  deliveryType === 'pickup'
-                    ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
-                    : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
-                }`}
-              >
-                <Store className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="font-bold text-xs text-neutral-900 dark:text-white">
-                    Store Pickup
-                  </h4>
-                  <p className="text-[11px] text-neutral-500 mt-0.5">
-                    Ready in ~20-30 mins at counter. No wait.
-                  </p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setDeliveryType('delivery');
-                  setPaymentMethod('cod');
-                }}
-                className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all ${
-                  deliveryType === 'delivery'
-                    ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
-                    : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
-                }`}
-              >
-                <Truck className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="font-bold text-xs text-neutral-900 dark:text-white">
-                    Local Delivery
-                  </h4>
-                  <p className="text-[11px] text-neutral-500 mt-0.5">
-                    Delivered directly to your door in neighbourhood.
-                  </p>
-                </div>
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-neutral-900 dark:text-white">
+                1. Fulfillment Method
+              </h3>
+              {businessLoading && (
+                <span className="text-[11px] text-neutral-400">Checking store options...</span>
+              )}
             </div>
+
+            {!isBusinessActive && (
+              <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>This business is currently inactive and cannot accept new orders.</span>
+              </div>
+            )}
+
+            {!hasAnyFulfillment ? (
+              <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  Neither in-store pickup nor local delivery is currently available for this business. Checkout is disabled.
+                </span>
+              </div>
+            ) : (
+              <>
+                <div
+                  className={`grid gap-3 ${
+                    isPickupSupported && isDeliverySupported ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                  }`}
+                >
+                  {isPickupSupported && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeliveryType('pickup');
+                        setPaymentMethod('pay_at_store');
+                      }}
+                      className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all ${
+                        deliveryType === 'pickup'
+                          ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
+                          : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
+                      }`}
+                    >
+                      <Store className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                      <div>
+                        <h4 className="font-bold text-xs text-neutral-900 dark:text-white">
+                          Store Pickup
+                        </h4>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">
+                          Ready in ~20-30 mins at counter. No wait.
+                        </p>
+                      </div>
+                    </button>
+                  )}
+
+                  {isDeliverySupported && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeliveryType('delivery');
+                        setPaymentMethod('cod');
+                      }}
+                      className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all ${
+                        deliveryType === 'delivery'
+                          ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
+                          : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
+                      }`}
+                    >
+                      <Truck className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                      <div>
+                        <h4 className="font-bold text-xs text-neutral-900 dark:text-white">
+                          Local Delivery
+                        </h4>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">
+                          Delivered directly to your door in neighbourhood.
+                        </p>
+                      </div>
+                    </button>
+                  )}
+                </div>
+
+                {business && (!isPickupSupported || !isDeliverySupported) && (
+                  <p className="text-[11px] text-neutral-500 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>
+                      {!isDeliverySupported
+                        ? 'Local delivery is not available for this store. Only in-store pickup is supported.'
+                        : 'In-store pickup is not available for this store. Only local delivery is supported.'}
+                    </span>
+                  </p>
+                )}
+              </>
+            )}
           </div>
 
           {/* Delivery Address (if Delivery) */}
-          {deliveryType === 'delivery' && (
+          {hasAnyFulfillment && deliveryType === 'delivery' && isDeliverySupported && (
             <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-4">
-              <h3 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-amber-500" /> Delivery Address
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-amber-500" /> Delivery Address
+                </h3>
+                {user?.addresses && user.addresses.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {user.addresses.map((addr, idx) => (
+                      <button
+                        key={addr._id || idx}
+                        type="button"
+                        onClick={() => {
+                          setCustomerName(addr.fullName || user?.name || '');
+                          setPhone(addr.phone || user?.phone || '');
+                          setStreet(formatStreetLine(addr));
+                          setCity(addr.city);
+                          setState(addr.state || '');
+                          setPostalCode(addr.postalCode);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                      >
+                        Use {addr.addressType || addr.label || 'Saved'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-3">
                 <div>
@@ -370,17 +503,28 @@ export const CheckoutPage: React.FC = () => {
 
             {/* Item list */}
             <div className="space-y-3 max-h-72 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800 pr-1">
-              {items.map(({ product, quantity }) => {
-                const price =
-                  product.discountPrice !== null && product.discountPrice !== undefined
+              {items.map(item => {
+                const { product, variant, quantity } = item;
+                const price = variant
+                  ? variant.discountPrice !== null && variant.discountPrice !== undefined
+                    ? variant.discountPrice
+                    : variant.price
+                  : product.discountPrice !== null && product.discountPrice !== undefined
                     ? product.discountPrice
                     : product.price;
+                const itemKey = variant ? `${product._id}::${variant._id}` : product._id;
+                const imageSrc = variant?.images?.[0] || product.images?.[0];
+                const variantLabel = variant
+                  ? Object.entries(variant.options || {})
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join(' · ') || variant.name
+                  : '';
                 return (
-                  <div key={product._id} className="pt-3 first:pt-0 flex items-center justify-between gap-3">
+                  <div key={itemKey} className="pt-3 first:pt-0 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <ImageWithFallback
-                        src={product.images?.[0]}
-                        alt={product.name}
+                        src={imageSrc}
+                        alt={variant ? `${product.name} (${variant.name})` : product.name}
                         category={product.category}
                         className="w-12 h-12 rounded-lg object-cover shrink-0"
                       />
@@ -388,6 +532,11 @@ export const CheckoutPage: React.FC = () => {
                         <h4 className="text-xs font-semibold text-neutral-900 dark:text-white truncate">
                           {product.name}
                         </h4>
+                        {variantLabel && (
+                          <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 truncate">
+                            {variantLabel}
+                          </p>
+                        )}
                         <p className="text-[11px] text-neutral-400">
                           Qty: {quantity} × {formatCurrency(price)}
                         </p>
@@ -433,7 +582,7 @@ export const CheckoutPage: React.FC = () => {
             {/* Place Order CTA */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || businessLoading || !hasAnyFulfillment || !isBusinessActive}
               className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {loading ? (

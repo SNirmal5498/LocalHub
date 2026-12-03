@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useCart } from '../../context/CartContext.js';
+import { getCartItemKey, getCartItemUnitPrice, useCart } from '../../context/CartContext.js';
 import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, Tag, Check, AlertCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ImageWithFallback } from './ImageWithFallback.js';
@@ -108,20 +108,25 @@ export const CartDrawer: React.FC = () => {
                 </button>
               </div>
             ) : (
-              items.map(({ product, quantity }) => {
-                const price =
-                  product.discountPrice !== null && product.discountPrice !== undefined
-                    ? product.discountPrice
-                    : product.price;
+              items.map(item => {
+                const { product, variant, quantity } = item;
+                const itemKey = getCartItemKey(product._id, variant?._id);
+                const { price, originalPrice, hasDiscount } = getCartItemUnitPrice(item);
+                const imageSrc = variant?.images?.[0] || product.images?.[0];
+                const variantLabel = variant
+                  ? Object.entries(variant.options || {})
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join(' · ') || variant.name
+                  : '';
 
                 return (
                   <div
-                    key={product._id}
+                    key={itemKey}
                     className="flex items-center gap-3 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-700/60"
                   >
                     <ImageWithFallback
-                      src={product.images?.[0]}
-                      alt={product.name}
+                      src={imageSrc}
+                      alt={variant ? `${product.name} (${variant.name})` : product.name}
                       category={product.category}
                       className="w-16 h-16 rounded-lg object-cover shrink-0"
                     />
@@ -130,13 +135,18 @@ export const CartDrawer: React.FC = () => {
                       <h4 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
                         {product.name}
                       </h4>
+                      {variantLabel && (
+                        <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 truncate mt-0.5">
+                          {variantLabel}
+                        </p>
+                      )}
                       <div className="flex items-center gap-2 mt-1">
                         <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 tabular-nums">
                           {formatCurrency(price)}
                         </span>
-                        {product.discountPrice !== null && product.discountPrice !== undefined && (
+                        {hasDiscount && (
                           <span className="text-xs text-neutral-400 line-through tabular-nums">
-                            {formatCurrency(product.price)}
+                            {formatCurrency(originalPrice)}
                           </span>
                         )}
                       </div>
@@ -145,7 +155,7 @@ export const CartDrawer: React.FC = () => {
                       <div className="flex items-center justify-between mt-2">
                         <div className="flex items-center border border-neutral-300 dark:border-neutral-600 rounded-lg overflow-hidden bg-white dark:bg-neutral-800">
                           <button
-                            onClick={() => updateQuantity(product._id, quantity - 1)}
+                            onClick={() => updateQuantity(itemKey, quantity - 1)}
                             className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300"
                           >
                             <Minus className="w-3.5 h-3.5" />
@@ -154,7 +164,7 @@ export const CartDrawer: React.FC = () => {
                             {quantity}
                           </span>
                           <button
-                            onClick={() => updateQuantity(product._id, quantity + 1)}
+                            onClick={() => updateQuantity(itemKey, quantity + 1)}
                             className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300"
                           >
                             <Plus className="w-3.5 h-3.5" />
@@ -162,7 +172,7 @@ export const CartDrawer: React.FC = () => {
                         </div>
 
                         <button
-                          onClick={() => removeFromCart(product._id)}
+                          onClick={() => removeFromCart(itemKey)}
                           className="p-1 text-neutral-400 hover:text-red-500 transition-colors"
                           title="Remove item"
                         >

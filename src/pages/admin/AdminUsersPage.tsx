@@ -48,9 +48,12 @@ export const AdminUsersPage: React.FC = () => {
 
   // Role Edit Modal
   const [roleEditUser, setRoleEditUser] = useState<User | null>(null);
-  const [newRole, setNewRole] = useState<'customer' | 'owner' | 'admin'>('customer');
+  const [newRole, setNewRole] = useState<'customer' | 'owner' | 'admin' | 'superadmin'>('customer');
   const [roleError, setRoleError] = useState<string | null>(null);
   const [isUpdatingRole, setIsUpdatingRole] = useState(false);
+
+  const canManagePrivilegedRoles = currentAdmin?.role === 'superadmin';
+  const isPrivilegedRole = (role?: string) => role === 'admin' || role === 'superadmin';
 
   const loadUsers = async () => {
     setLoading(true);
@@ -115,9 +118,9 @@ export const AdminUsersPage: React.FC = () => {
       return;
     }
 
-    // Frontend guard: cannot delete last admin
-    if (userToDelete.role === 'admin') {
-      const adminCount = users.filter(u => u.role === 'admin').length;
+    // Frontend guard: cannot delete last admin/superadmin
+    if (isPrivilegedRole(userToDelete.role)) {
+      const adminCount = users.filter(u => isPrivilegedRole(u.role)).length;
       if (adminCount <= 1) {
         setDeleteError('Cannot delete the last remaining administrator account.');
         return;
@@ -156,6 +159,8 @@ export const AdminUsersPage: React.FC = () => {
 
   const getRoleBadge = (role: string) => {
     switch (role) {
+      case 'superadmin':
+        return 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-800';
       case 'admin':
         return 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-400 border border-purple-200 dark:border-purple-800';
       case 'owner':
@@ -166,7 +171,7 @@ export const AdminUsersPage: React.FC = () => {
     }
   };
 
-  const adminCount = users.filter(u => u.role === 'admin').length;
+  const adminCount = users.filter(u => isPrivilegedRole(u.role)).length;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -217,6 +222,7 @@ export const AdminUsersPage: React.FC = () => {
             { id: 'customer', label: 'Customers' },
             { id: 'owner', label: 'Business Owners' },
             { id: 'admin', label: 'Administrators' },
+            { id: 'superadmin', label: 'SuperAdmins' },
           ].map(tab => (
             <button
               key={tab.id}
@@ -265,7 +271,7 @@ export const AdminUsersPage: React.FC = () => {
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                 {users.map(u => {
                   const isCurrent = u._id === currentAdmin?._id;
-                  const isSoleAdmin = u.role === 'admin' && adminCount <= 1;
+                  const isSoleAdmin = isPrivilegedRole(u.role) && adminCount <= 1;
 
                   return (
                     <tr key={u._id} className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/30">
@@ -418,7 +424,12 @@ export const AdminUsersPage: React.FC = () => {
                 >
                   <option value="customer">Customer</option>
                   <option value="owner">Business Owner</option>
-                  <option value="admin">Platform Administrator</option>
+                  {canManagePrivilegedRoles && (
+                    <>
+                      <option value="admin">Platform Administrator</option>
+                      <option value="superadmin">SuperAdmin</option>
+                    </>
+                  )}
                 </select>
               </div>
 
@@ -497,7 +508,12 @@ export const AdminUsersPage: React.FC = () => {
               >
                 <option value="customer">Customer</option>
                 <option value="owner">Business Owner</option>
-                <option value="admin">Platform Administrator</option>
+                {canManagePrivilegedRoles && (
+                  <>
+                    <option value="admin">Platform Administrator</option>
+                    <option value="superadmin">SuperAdmin</option>
+                  </>
+                )}
               </select>
             </div>
 
@@ -555,7 +571,7 @@ export const AdminUsersPage: React.FC = () => {
               </div>
             )}
 
-            {userToDelete.role === 'admin' && adminCount <= 1 && (
+            {isPrivilegedRole(userToDelete.role) && adminCount <= 1 && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>
@@ -585,7 +601,7 @@ export const AdminUsersPage: React.FC = () => {
                 disabled={
                   isDeleting ||
                   userToDelete._id === currentAdmin?._id ||
-                  (userToDelete.role === 'admin' && adminCount <= 1)
+                  (isPrivilegedRole(userToDelete.role) && adminCount <= 1)
                 }
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white shadow-xs transition-colors disabled:opacity-50"
               >

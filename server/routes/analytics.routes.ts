@@ -1,6 +1,7 @@
 import { Router, Response, Request } from 'express';
 import { Order, Product, Service, Review, Business, AnalyticsEvent } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { isAdminRole } from '../middleware/rbac.js';
 
 const router = Router();
 
@@ -33,8 +34,11 @@ router.get('/business/:businessId', authenticateToken, requireRole('owner', 'adm
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    if (req.user!.role !== 'admin' && business.owner.toString() !== req.user!._id.toString()) {
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
+    }
+    if (!isAdminRole(req.user!.role) && business.status !== 'active') {
+      return res.status(403).json({ success: false, message: 'Storefront must be approved and active to access merchant analytics.' });
     }
 
     const allOrders = await Order.find({ business: businessId });

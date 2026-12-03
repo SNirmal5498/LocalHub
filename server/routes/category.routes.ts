@@ -1,15 +1,64 @@
 import { Router, Response } from 'express';
-import { Category } from '../db/db.js';
+import { Category, Business, Product } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import {
+  doesCategoryMatch,
+  doesProductMatchCategory,
+  queryMarketplaceProducts,
+  slugifyCategory,
+} from '../services/productQuery.js';
 
 const router = Router();
+const VALID_CATEGORY_IDENTIFIER = /^[a-zA-Z0-9_-]{1,100}$/;
 
-// Get all categories
+function validateCategoryIdentifier(raw: string): string | null {
+  const trimmed = decodeURIComponent(String(raw || '')).trim();
+  if (!trimmed || !VALID_CATEGORY_IDENTIFIER.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+async function loadActiveCatalogForCounts() {
+  const [activeBusinesses, inactiveCategories] = await Promise.all([
+    Business.find({
+      status: 'active',
+      isDeleted: { $ne: true },
+    })
+      .select('_id category')
+      .lean(),
+    Category.find({ isActive: false }).select('name slug').lean(),
+  ]);
+
+  const bizMap = new Map(activeBusinesses.map(b => [String(b._id), b]));
+  const activeBizIds = Array.from(bizMap.keys());
+  const availableProducts =
+    activeBizIds.length > 0
+      ? await Product.find({
+          business: { $in: activeBizIds },
+          isAvailable: true,
+          stock: { $gt: 0 },
+        })
+          .select('_id category business')
+          .lean()
+      : [];
+
+  const isInactiveCat = (catVal?: string | null) =>
+    Boolean(catVal) &&
+    inactiveCategories.some(ic =>
+      doesCategoryMatch(catVal, ic.name, ic.slug || slugifyCategory(ic.name))
+    );
+
+  return { activeBusinesses, bizMap, availableProducts, isInactiveCat };
+}
+
+// Get all active categories (or all categories when ?all=true for admins) with real store and product counts
 router.get('/', async (req, res) => {
   try {
     const showAll = req.query.all === 'true';
+    const onlyWithProducts = req.query.hasProducts === 'true';
     const query = showAll ? {} : { isActive: true };
-    let categories = await Category.find(query);
+    let categories = await Category.find(query).sort({ name: 1 });
 
     if (categories.length === 0 && !showAll) {
       const baseCategories = [
@@ -21,46 +70,138 @@ router.get('/', async (req, res) => {
         { name: 'Grocery & Artisanal', slug: 'grocery-artisanal', icon: 'Store', description: 'Fresh farm produce, organic pantries, and local spices', isActive: true },
       ];
       await Category.insertMany(baseCategories);
-      categories = await Category.find(query);
+      categories = await Category.find(query).sort({ name: 1 });
     }
 
-    const { Business } = await import('../db/db.js');
-    const businesses = await Business.find();
+    const { activeBusinesses, bizMap, availableProducts, isInactiveCat } =
+      await loadActiveCatalogForCounts();
 
-    function slugify(text: string): string {
-      return text
-        .toLowerCase()
-        .trim()
-        .replace(/[^\w\s-]/g, '')
-        .replace(/[\s_-]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-    }
-
-    const data = categories.map(c => {
+    let data = categories.map(c => {
       const doc = typeof (c as any).toObject === 'function' ? (c as any).toObject() : { ...c };
-      const catName = (c.name || '').toLowerCase().trim();
-      const catSlug = (c.slug || slugify(catName)).toLowerCase().trim();
+      const catName = (c.name || '').trim();
+      const catSlug = (c.slug || slugifyCategory(catName)).toLowerCase().trim();
 
-      const count = businesses.filter(b => {
-        if (!b.category) return false;
-        const bCat = b.category.toLowerCase().trim();
-        const bSlug = slugify(bCat);
-        return (
-          bCat === catName ||
-          bSlug === catSlug ||
-          bCat === catSlug ||
-          (bCat.includes(catName) || catName.includes(bCat)) ||
-          (catSlug && (bSlug.includes(catSlug) || catSlug.includes(bSlug)))
-        );
-      }).length;
+      const businessCount = activeBusinesses.filter(b =>
+        doesCategoryMatch(b.category, catName, catSlug)
+      ).length;
 
-      doc.businessCount = count;
+      const productCount = availableProducts.filter(p =>
+        doesProductMatchCategory(
+          p.category,
+          bizMap.get(String(p.business))?.category,
+          catName,
+          catSlug,
+          isInactiveCat
+        )
+      ).length;
+
+      doc.businessCount = businessCount;
+      doc.productCount = productCount;
       return doc;
     });
+
+    if (onlyWithProducts) {
+      data = data.filter(d => d.productCount > 0);
+    }
+
+    const parsedLimit = req.query.limit ? parseInt(String(req.query.limit), 10) : 0;
+    if (parsedLimit > 0) {
+      data = data.slice(0, Math.min(50, parsedLimit));
+    }
 
     return res.json({
       success: true,
       data,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get single active category by slug or ID with store & available product counts
+router.get('/:identifier', async (req, res) => {
+  try {
+    const ident = validateCategoryIdentifier(req.params.identifier);
+    if (!ident) {
+      return res.status(400).json({ success: false, message: 'Invalid category identifier or slug.' });
+    }
+
+    const category = await Category.findOne({
+      $or: [{ _id: ident }, { slug: ident.toLowerCase() }],
+    });
+
+    if (!category || !category.isActive) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found or currently inactive.',
+      });
+    }
+
+    const catSlug = (category.slug || slugifyCategory(category.name)).toLowerCase();
+    const { activeBusinesses, bizMap, availableProducts, isInactiveCat } =
+      await loadActiveCatalogForCounts();
+
+    const businessCount = activeBusinesses.filter(b =>
+      doesCategoryMatch(b.category, category.name, catSlug)
+    ).length;
+
+    const productCount = availableProducts.filter(p =>
+      doesProductMatchCategory(
+        p.category,
+        bizMap.get(String(p.business))?.category,
+        category.name,
+        catSlug,
+        isInactiveCat
+      )
+    ).length;
+
+    const doc = typeof (category as any).toObject === 'function' ? (category as any).toObject() : { ...category };
+    return res.json({
+      success: true,
+      data: {
+        ...doc,
+        businessCount,
+        productCount,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get paginated products for an active category by slug or ID (delegates to shared product query)
+router.get('/:identifier/products', async (req, res) => {
+  try {
+    const ident = validateCategoryIdentifier(req.params.identifier);
+    if (!ident) {
+      return res.status(400).json({ success: false, message: 'Invalid category identifier or slug.' });
+    }
+
+    const category = await Category.findOne({
+      $or: [{ _id: ident }, { slug: ident.toLowerCase() }],
+    });
+
+    if (!category || !category.isActive) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found or currently inactive.',
+      });
+    }
+
+    const result = await queryMarketplaceProducts({
+      ...req.query,
+      category: category.name,
+    });
+
+    return res.status(result.statusCode).json({
+      ...result.body,
+      category: {
+        _id: String(category._id),
+        name: category.name,
+        slug: category.slug,
+        description: category.description || '',
+        icon: category.icon || 'Tag',
+      },
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -88,7 +229,7 @@ router.post('/', authenticateToken, requireRole('admin'), async (req: AuthReques
       return res.status(400).json({ success: false, message: `Category "${trimmedName}" already exists.` });
     }
 
-    const slug = trimmedName.toLowerCase().replace(/[^\w\s-]/g, '').replace(/[\s_-]+/g, '-');
+    const slug = slugifyCategory(trimmedName);
     const newCat = await Category.create({
       name: trimmedName,
       slug,
@@ -132,7 +273,7 @@ router.put('/:id', authenticateToken, requireRole('admin'), async (req: AuthRequ
       }
 
       category.name = trimmedName;
-      category.slug = trimmedName.toLowerCase().replace(/[^\w\s-]/g, '').replace(/[\s_-]+/g, '-');
+      category.slug = slugifyCategory(trimmedName);
     }
 
     if (description !== undefined) category.description = description.trim();

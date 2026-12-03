@@ -17,6 +17,10 @@ export const BusinessProfilePage: React.FC = () => {
   const [category, setCategory] = useState(business.category || 'Food & Bakery');
   const [phone, setPhone] = useState(business.phone || '');
   const [email, setEmail] = useState(business.email || '');
+  const [website, setWebsite] = useState(business.website || '');
+  const [showPhone, setShowPhone] = useState(business.contactVisibility?.showPhone !== false);
+  const [showEmail, setShowEmail] = useState(business.contactVisibility?.showEmail !== false);
+  const [showAddress, setShowAddress] = useState(business.contactVisibility?.showAddress !== false);
   const [address, setAddress] = useState(business.address || '');
   const [city, setCity] = useState(business.city || '');
   const [state, setState] = useState(business.state || '');
@@ -88,6 +92,12 @@ export const BusinessProfilePage: React.FC = () => {
       category,
       phone,
       email,
+      website,
+      contactVisibility: {
+        showPhone,
+        showEmail,
+        showAddress,
+      },
       address,
       city,
       state,
@@ -120,7 +130,7 @@ export const BusinessProfilePage: React.FC = () => {
           Store Profile & Information
         </h1>
         <p className="text-xs text-neutral-500">
-          This information is displayed live to customers on your public storefront URL: /business/{business.slug}
+          This information is displayed live to customers on your public storefront URL: /store/{business.slug}
         </p>
       </div>
 
@@ -329,6 +339,49 @@ export const BusinessProfilePage: React.FC = () => {
                 className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
               />
             </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Website URL (Optional)
+              </label>
+              <input
+                type="url"
+                value={website}
+                onChange={e => setWebsite(e.target.value)}
+                placeholder="https://example.com"
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 flex flex-wrap gap-4 text-xs">
+            <label className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showPhone}
+                onChange={e => setShowPhone(e.target.checked)}
+                className="rounded text-amber-500 focus:ring-amber-500"
+              />
+              <span>Show phone publicly on storefront</span>
+            </label>
+            <label className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showEmail}
+                onChange={e => setShowEmail(e.target.checked)}
+                className="rounded text-amber-500 focus:ring-amber-500"
+              />
+              <span>Show email publicly on storefront</span>
+            </label>
+            <label className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showAddress}
+                onChange={e => setShowAddress(e.target.checked)}
+                className="rounded text-amber-500 focus:ring-amber-500"
+              />
+              <span>Show street address &amp; map publicly</span>
+            </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">

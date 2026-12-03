@@ -1,4 +1,4 @@
-import { connectMongo, calculateIsOpenNow } from './mongo.js';
+import { connectMongo, calculateIsOpenNow, supportsMongoTransactions } from './mongo.js';
 import { User, IUser } from '../models/User.js';
 import { Business, IBusiness } from '../models/Business.js';
 import { Category, ICategory } from '../models/Category.js';
@@ -11,10 +11,14 @@ import { Message, IMessage } from '../models/Message.js';
 import { Notification, INotification } from '../models/Notification.js';
 import { Favorite, IFavorite } from '../models/Favorite.js';
 import { AnalyticsEvent, IAnalyticsEvent } from '../models/AnalyticsEvent.js';
+import { RefreshToken, IRefreshToken } from '../models/RefreshToken.js';
+import { AuditLog, IAuditLog } from '../models/AuditLog.js';
+import { PlatformSetting, IPlatformSetting } from '../models/PlatformSetting.js';
 
 export {
   connectMongo,
   calculateIsOpenNow,
+  supportsMongoTransactions,
   User,
   Business,
   Category,
@@ -29,6 +33,9 @@ export {
   Notification,
   AnalyticsEvent,
   AnalyticsEvent as Event,
+  RefreshToken,
+  AuditLog,
+  PlatformSetting,
 };
 
 export type {
@@ -44,4 +51,7 @@ export type {
   IMessage,
   INotification,
   IAnalyticsEvent,
+  IRefreshToken,
+  IAuditLog,
+  IPlatformSetting,
 };

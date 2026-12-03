@@ -1,9 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.js';
 import { api } from '../../services/api.js';
-import { Category } from '../../types/index.js';
-import { Store, MapPin, Phone, Mail, Clock, Image as ImageIcon, Sparkles, Check, AlertCircle, Navigation, Loader2 } from 'lucide-react';
+import { BusinessDocumentMeta, Category } from '../../types/index.js';
+import {
+  Store,
+  MapPin,
+  Image as ImageIcon,
+  AlertCircle,
+  Loader2,
+  User,
+  FileText,
+  Upload,
+  Trash2,
+  ShieldCheck,
+} from 'lucide-react';
 
 const DEFAULT_CATEGORIES: Category[] = [
   { _id: 'cat-1', name: 'Food & Bakery', slug: 'food-bakery', icon: 'Cake', isActive: true },
@@ -16,16 +27,21 @@ const DEFAULT_CATEGORIES: Category[] = [
 
 export const BusinessCreatePage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const editAppId = searchParams.get('edit') || '';
   const { user, updateUser } = useAuth();
 
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
+  const [applicantName, setApplicantName] = useState(user?.name || '');
+  const [applicantEmail, setApplicantEmail] = useState(user?.email || '');
+  const [applicantPhone, setApplicantPhone] = useState(user?.phone || '');
   const [name, setName] = useState('');
   const [tagline, setTagline] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('Food & Bakery');
   const [customCategory, setCustomCategory] = useState('');
-  const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState(user?.phone || '');
+  const [email, setEmail] = useState(user?.email || '');
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
@@ -37,6 +53,13 @@ export const BusinessCreatePage: React.FC = () => {
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [logo, setLogo] = useState('');
   const [coverImage, setCoverImage] = useState('');
+  const [registrationNumber, setRegistrationNumber] = useState('');
+  const [licenseType, setLicenseType] = useState('');
+  const [taxId, setTaxId] = useState('');
+  const [documents, setDocuments] = useState<BusinessDocumentMeta[]>([]);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docTypeSelection, setDocTypeSelection] = useState('business_license');
+  const [feedbackReason, setFeedbackReason] = useState('');
 
   const [openingHours, setOpeningHours] = useState({
     monday: { open: '09:00', close: '18:00', isClosed: false },
@@ -52,7 +75,7 @@ export const BusinessCreatePage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    async function loadCategories() {
+    async function loadInitial() {
       try {
         const res = await api.getCategories();
         if (res.success && res.data && res.data.length > 0) {
@@ -64,9 +87,81 @@ export const BusinessCreatePage: React.FC = () => {
       } catch (err) {
         console.error('Could not fetch categories, using defaults', err);
       }
+
+      if (editAppId) {
+        const appRes = await api.getApplicationById(editAppId);
+        if (appRes.success && appRes.data) {
+          const app = appRes.data;
+          setApplicantName(app.applicantDetails?.fullName || user?.name || '');
+          setApplicantEmail(app.applicantDetails?.email || user?.email || '');
+          setApplicantPhone(app.applicantDetails?.phone || user?.phone || '');
+          setName(app.name || '');
+          setTagline(app.tagline || '');
+          setDescription(app.description || '');
+          setCategory(app.category || 'Food & Bakery');
+          setPhone(app.phone || '');
+          setEmail(app.email || '');
+          setAddress(app.address || '');
+          setCity(app.city || '');
+          setState(app.state || '');
+          setPostalCode(app.postalCode || '');
+          setCountry(app.country || 'India');
+          setLatitude(app.latitude ?? null);
+          setLongitude(app.longitude ?? null);
+          setLogo(app.logo || '');
+          setCoverImage(app.coverImage || '');
+          if (app.openingHours) setOpeningHours(app.openingHours);
+          setRegistrationNumber(app.registrationDetails?.registrationNumber || '');
+          setLicenseType(app.registrationDetails?.licenseType || '');
+          setTaxId(app.registrationDetails?.taxId || '');
+          if (Array.isArray(app.documents)) setDocuments(app.documents);
+          setFeedbackReason(app.statusReason || '');
+        }
+      }
     }
-    loadCategories();
-  }, []);
+    loadInitial();
+  }, [editAppId]);
+
+  const handleDocumentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowedTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setError('Only PDF, PNG, JPG, and WEBP supporting documents are accepted.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Each verification document must be 5 MB or smaller.');
+      return;
+    }
+    if (documents.length >= 5) {
+      setError('You can attach at most 5 supporting documents.');
+      return;
+    }
+
+    setError(null);
+    setUploadingDoc(true);
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      const dataUrl = String(reader.result || '');
+      const uploadRes = await api.uploadVerificationDocument({
+        fileName: file.name,
+        mimeType: file.type,
+        dataUrl,
+        title: file.name,
+        documentType: docTypeSelection,
+      });
+      setUploadingDoc(false);
+      if (uploadRes.success && uploadRes.data) {
+        setDocuments(prev => [...prev, uploadRes.data]);
+      } else {
+        setError(uploadRes.message || 'Failed to validate supporting document.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -96,12 +191,16 @@ export const BusinessCreatePage: React.FC = () => {
     }));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitApplication = async (saveAsDraft: boolean) => {
     const finalCategory = category === 'Other' ? customCategory.trim() : category.trim();
 
-    if (!name.trim() || !finalCategory || !phone.trim() || !address.trim() || !city.trim()) {
-      setError('Store name, category, contact phone, street address, and city are required.');
+    if (!applicantName.trim() || !applicantEmail.trim() || !applicantPhone.trim()) {
+      setError('Applicant full name, email address, and phone number are required.');
+      return;
+    }
+
+    if (!name.trim() || !finalCategory || !phone.trim() || !address.trim() || !city.trim() || !state.trim() || !postalCode.trim()) {
+      setError('Store name, category, contact phone, street address, city, state, and postal/PIN code are required.');
       return;
     }
 
@@ -109,7 +208,7 @@ export const BusinessCreatePage: React.FC = () => {
     setError(null);
 
     try {
-      const res = await api.createBusiness({
+      const payload = {
         name: name.trim(),
         tagline: tagline.trim(),
         description: description.trim(),
@@ -126,21 +225,43 @@ export const BusinessCreatePage: React.FC = () => {
         openingHours,
         logo,
         coverImage,
-      });
+        saveAsDraft,
+        applicantDetails: {
+          fullName: applicantName.trim(),
+          email: applicantEmail.trim().toLowerCase(),
+          phone: applicantPhone.trim(),
+        },
+        registrationDetails: {
+          registrationNumber: registrationNumber.trim(),
+          licenseType: licenseType.trim(),
+          taxId: taxId.trim(),
+        },
+        documents,
+      };
+
+      const res = editAppId
+        ? await api.updateApplication(editAppId, payload)
+        : await api.createBusiness(payload);
 
       if (res.success) {
-        if (user && user.role === 'customer') {
-          updateUser({ ...user, role: 'owner' });
+        const meRes = await api.getMe();
+        if (meRes.success && meRes.data) {
+          updateUser(meRes.data);
         }
-        navigate('/business/dashboard');
+        navigate('/merchant/status');
       } else {
-        setError(res.message || 'Failed to create business listing.');
+        setError(res.message || 'Failed to submit merchant application.');
       }
     } catch (err: any) {
-      setError(err.message || 'Error submitting store profile.');
+      setError(err.message || 'Error submitting store application.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitApplication(false);
   };
 
   return (
@@ -164,7 +285,60 @@ export const BusinessCreatePage: React.FC = () => {
         </div>
       )}
 
+      {feedbackReason && (
+        <div className="p-4 rounded-2xl bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800 text-xs space-y-1">
+          <p className="font-bold text-orange-800 dark:text-orange-300">Requested Changes from Administrator</p>
+          <p className="text-neutral-700 dark:text-neutral-200">{feedbackReason}</p>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="space-y-8 bg-white dark:bg-neutral-900 p-6 sm:p-8 rounded-3xl border border-neutral-200/80 dark:border-neutral-800 shadow-xs">
+        {/* Applicant Details */}
+        <div className="space-y-4">
+          <h2 className="text-base font-bold text-neutral-900 dark:text-white border-b border-neutral-100 dark:border-neutral-800 pb-2 flex items-center gap-2">
+            <User className="w-4 h-4 text-amber-500" />
+            0. Applicant Details
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Applicant Full Name *
+              </label>
+              <input
+                type="text"
+                required
+                value={applicantName}
+                onChange={e => setApplicantName(e.target.value)}
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Applicant Email *
+              </label>
+              <input
+                type="email"
+                required
+                value={applicantEmail}
+                onChange={e => setApplicantEmail(e.target.value)}
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Applicant Phone *
+              </label>
+              <input
+                type="tel"
+                required
+                value={applicantPhone}
+                onChange={e => setApplicantPhone(e.target.value)}
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
+          </div>
+        </div>
+
         {/* Basic Info */}
         <div className="space-y-4">
           <h2 className="text-base font-bold text-neutral-900 dark:text-white border-b border-neutral-100 dark:border-neutral-800 pb-2">
@@ -502,14 +676,145 @@ export const BusinessCreatePage: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-4 flex justify-end">
-          <button
-            type="submit"
-            disabled={submitting}
-            className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-neutral-950 font-bold text-xs shadow-md transition-colors"
+        {/* Registration & Verification Documents */}
+        <div className="space-y-4">
+          <h2 className="text-base font-bold text-neutral-900 dark:text-white border-b border-neutral-100 dark:border-neutral-800 pb-2 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-500" />
+            5. Business Registration & Supporting Documents
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                License / Registration Type
+              </label>
+              <input
+                type="text"
+                value={licenseType}
+                onChange={e => setLicenseType(e.target.value)}
+                placeholder="e.g. Shop & Establishment / FSSAI"
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Registration / License Number
+              </label>
+              <input
+                type="text"
+                value={registrationNumber}
+                onChange={e => setRegistrationNumber(e.target.value)}
+                placeholder="Optional registration ID"
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Tax / GST Reference (Optional)
+              </label>
+              <input
+                type="text"
+                value={taxId}
+                onChange={e => setTaxId(e.target.value)}
+                placeholder="Optional GSTIN / Tax ID"
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-dashed border-neutral-300 dark:border-neutral-700 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold text-neutral-900 dark:text-white">
+                  Upload Private Verification Document (PDF, PNG, JPG, WEBP · Max 5 MB)
+                </p>
+                <p className="text-[11px] text-neutral-500">
+                  Stored privately for administrator review only — never displayed publicly.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={docTypeSelection}
+                  onChange={e => setDocTypeSelection(e.target.value)}
+                  className="p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900"
+                >
+                  <option value="business_license">Business License</option>
+                  <option value="address_proof">Address Proof</option>
+                  <option value="tax_certificate">Tax Certificate</option>
+                  <option value="other">Other Supporting Doc</option>
+                </select>
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 font-bold text-xs">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingDoc ? 'Validating...' : 'Attach File'}</span>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp"
+                    onChange={handleDocumentUpload}
+                    disabled={uploadingDoc}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {documents.length > 0 && (
+              <div className="space-y-2 pt-2">
+                {documents.map((doc, idx) => (
+                  <div
+                    key={doc._id || idx}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-xs"
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="font-semibold truncate">{doc.fileName}</span>
+                      <span className="text-[11px] text-neutral-400">
+                        ({doc.documentType}, {(doc.sizeBytes / 1024).toFixed(1)} KB)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDocuments(prev => prev.filter((_, i) => i !== idx))}
+                      className="text-neutral-400 hover:text-red-500 p-1"
+                      aria-label="Remove supporting document"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-4 flex flex-wrap items-center justify-between gap-3">
+          <Link
+            to="/merchant/status"
+            className="text-xs font-semibold text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
           >
-            {submitting ? 'Registering Store...' : 'Submit Store Registration'}
-          </button>
+            View Application Status →
+          </Link>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => submitApplication(true)}
+              className="px-4 py-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 disabled:opacity-50 text-neutral-800 dark:text-neutral-200 font-bold text-xs transition-colors"
+            >
+              Save as Draft
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-neutral-950 font-bold text-xs shadow-md transition-colors"
+            >
+              {submitting
+                ? 'Submitting Application...'
+                : editAppId
+                  ? 'Update & Resubmit Application'
+                  : 'Submit Merchant Application'}
+            </button>
+          </div>
         </div>
       </form>
     </div>

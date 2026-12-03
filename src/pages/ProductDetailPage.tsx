@@ -1,0 +1,596 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { api } from '../services/api.js';
+import { Product, ProductVariant } from '../types/index.js';
+import { useCart } from '../context/CartContext.js';
+import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
+import { RatingStars } from '../components/common/RatingStars.js';
+import { ProductCard } from '../components/storefront/ProductCard.js';
+import { formatCurrency } from '../utils/currency.js';
+import {
+  ArrowLeft,
+  Store,
+  MapPin,
+  ShoppingBag,
+  Check,
+  AlertCircle,
+  Truck,
+  Package,
+  Minus,
+  Plus,
+} from 'lucide-react';
+
+export const ProductDetailPage: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const { addToCart, setIsCartOpen } = useCart();
+
+  const [product, setProduct] = useState<Product | null>(null);
+  const [relatedProducts, setRelatedProducts] = useState<Product[]>([]);
+  const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
+  const [cartFeedback, setCartFeedback] = useState<string | null>(null);
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [quantity, setQuantity] = useState(1);
+  const [added, setAdded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function loadProduct() {
+      if (!id) return;
+      setLoading(true);
+      setError(null);
+      setActiveImageIndex(0);
+      setQuantity(1);
+      setCartFeedback(null);
+
+      const res = await api.getProductById(id);
+      if (!active) return;
+
+      if (!res.success || !res.data) {
+        setError(res.message || 'Product not found or currently unavailable.');
+        setLoading(false);
+        return;
+      }
+
+      const fetched = res.data as Product;
+      setProduct(fetched);
+
+      const activeVariants =
+        fetched.hasVariants && Array.isArray(fetched.variants)
+          ? fetched.variants.filter(v => v.isActive !== false)
+          : [];
+      if (activeVariants.length > 0) {
+        const defaultVariant = activeVariants.find(v => Number(v.stock || 0) > 0) || activeVariants[0];
+        setSelectedOptions({ ...(defaultVariant.options || {}) });
+      } else {
+        setSelectedOptions({});
+      }
+
+      const storeId = fetched.businessInfo?._id || fetched.business;
+      if (storeId) {
+        const siblingsRes = await api.getProductsByBusiness(storeId);
+        if (active && siblingsRes.success && Array.isArray(siblingsRes.data)) {
+          setRelatedProducts(
+            siblingsRes.data
+              .filter((p: Product) => p._id !== fetched._id && p.isAvailable && (p.stock ?? 0) > 0)
+              .slice(0, 4)
+          );
+        }
+      }
+      if (active) setLoading(false);
+    }
+    loadProduct();
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  const activeVariants = useMemo(() => {
+    if (!product?.hasVariants || !Array.isArray(product.variants)) return [] as ProductVariant[];
+    return product.variants.filter(v => v.isActive !== false);
+  }, [product]);
+
+  const attributeGroups = useMemo(() => {
+    if (activeVariants.length === 0) return [] as Array<{ key: string; values: string[] }>;
+    const orderedKeys: string[] = [];
+    const seenKeys = new Set<string>();
+
+    const seedKeys = Array.isArray(product?.variantAttributes) ? product!.variantAttributes! : [];
+    for (const k of seedKeys) {
+      if (k && !seenKeys.has(k.toLowerCase())) {
+        seenKeys.add(k.toLowerCase());
+        orderedKeys.push(k);
+      }
+    }
+    for (const v of activeVariants) {
+      for (const k of Object.keys(v.options || {})) {
+        if (k && !seenKeys.has(k.toLowerCase())) {
+          seenKeys.add(k.toLowerCase());
+          orderedKeys.push(k);
+        }
+      }
+    }
+
+    return orderedKeys
+      .map(key => {
+        const vals: string[] = [];
+        const seenVals = new Set<string>();
+        for (const v of activeVariants) {
+          const val = v.options?.[key];
+          if (val && !seenVals.has(val.toLowerCase())) {
+            seenVals.add(val.toLowerCase());
+            vals.push(val);
+          }
+        }
+        return { key, values: vals };
+      })
+      .filter(group => group.values.length > 0);
+  }, [product, activeVariants]);
+
+  const selectedVariant = useMemo(() => {
+    if (!product?.hasVariants || activeVariants.length === 0) return null;
+    const keys = attributeGroups.map(g => g.key);
+    return (
+      activeVariants.find(v => {
+        const opts = v.options || {};
+        return keys.every(k => {
+          const selectedVal = selectedOptions[k];
+          if (!selectedVal) return false;
+          return String(opts[k] || '').toLowerCase() === selectedVal.toLowerCase();
+        });
+      }) || null
+    );
+  }, [product, activeVariants, attributeGroups, selectedOptions]);
+
+  const handleSelectOption = (attrKey: string, value: string) => {
+    setCartFeedback(null);
+    const nextCandidate = { ...selectedOptions, [attrKey]: value };
+    const exactMatch = activeVariants.find(v =>
+      Object.entries(nextCandidate).every(
+        ([k, val]) => String(v.options?.[k] || '').toLowerCase() === String(val || '').toLowerCase()
+      )
+    );
+
+    if (exactMatch) {
+      setSelectedOptions({ ...(exactMatch.options || {}) });
+      if (exactMatch.images?.[0]) setActiveImageIndex(0);
+      setQuantity(q => Math.max(1, Math.min(q, Math.max(1, exactMatch.stock || 1))));
+      return;
+    }
+
+    // Snap smoothly to an existing variant with the clicked attribute value (preferring in-stock)
+    const fallbackMatch =
+      activeVariants.find(
+        v => String(v.options?.[attrKey] || '').toLowerCase() === value.toLowerCase() && v.stock > 0
+      ) ||
+      activeVariants.find(
+        v => String(v.options?.[attrKey] || '').toLowerCase() === value.toLowerCase()
+      );
+    if (fallbackMatch) {
+      setSelectedOptions({ ...(fallbackMatch.options || {}) });
+      if (fallbackMatch.images?.[0]) setActiveImageIndex(0);
+      setQuantity(q => Math.max(1, Math.min(q, Math.max(1, fallbackMatch.stock || 1))));
+    } else {
+      setSelectedOptions(nextCandidate);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 animate-pulse">
+        <div className="h-4 w-32 bg-neutral-200 dark:bg-neutral-800 rounded mb-6" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
+          <div className="aspect-square rounded-3xl bg-neutral-200 dark:bg-neutral-800" />
+          <div className="space-y-4">
+            <div className="h-8 w-3/4 bg-neutral-200 dark:bg-neutral-800 rounded" />
+            <div className="h-6 w-1/3 bg-neutral-200 dark:bg-neutral-800 rounded" />
+            <div className="h-24 w-full bg-neutral-200 dark:bg-neutral-800 rounded-2xl" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !product) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-20 text-center space-y-4">
+        <AlertCircle className="w-10 h-10 text-amber-500 mx-auto" />
+        <h1 className="text-xl font-black text-neutral-900 dark:text-white">
+          Product Unavailable
+        </h1>
+        <p className="text-xs text-neutral-500">{error || 'This product could not be loaded.'}</p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Link
+            to="/products"
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-amber-500 text-neutral-950 font-bold text-xs"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Search Products
+          </Link>
+          <Link
+            to="/businesses"
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+          >
+            Browse Stores
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const hasVariants = Boolean(product.hasVariants && activeVariants.length > 0);
+  const displayRegularPrice = hasVariants
+    ? selectedVariant
+      ? Number(selectedVariant.price)
+      : Number(product.price)
+    : Number(product.price);
+  const displayDiscountPrice = hasVariants
+    ? selectedVariant
+      ? selectedVariant.discountPrice
+      : null
+    : product.discountPrice;
+  const effectivePrice =
+    displayDiscountPrice !== null && displayDiscountPrice !== undefined
+      ? Number(displayDiscountPrice)
+      : displayRegularPrice;
+  const hasDiscount =
+    displayDiscountPrice !== null &&
+    displayDiscountPrice !== undefined &&
+    Number(displayDiscountPrice) < displayRegularPrice;
+
+  const availableStock = hasVariants
+    ? selectedVariant
+      ? Number(selectedVariant.stock ?? 0)
+      : 0
+    : Number(product.stock ?? 0);
+  const variantRequiredAndMissing = hasVariants && !selectedVariant;
+  const isPurchasable = Boolean(product.isAvailable) && !variantRequiredAndMissing && availableStock > 0;
+
+  const businessSlug = product.businessInfo?.slug || product.businessSlug;
+  const businessName = product.businessInfo?.name || product.businessName || 'Local Merchant';
+
+  const variantImages = selectedVariant?.images?.filter(Boolean) || [];
+  const baseImages = Array.isArray(product.images) ? product.images.filter(Boolean) : [];
+  const mergedImages = Array.from(new Set([...variantImages, ...baseImages]));
+  const images = mergedImages.length > 0 ? mergedImages : [''];
+
+  const handleAddToCart = () => {
+    setCartFeedback(null);
+    if (hasVariants && !selectedVariant) {
+      setCartFeedback('Please select a valid variant combination first.');
+      return;
+    }
+    if (!isPurchasable) return;
+    const clampedQty = Math.min(Math.max(1, quantity), availableStock);
+    const res = addToCart(product, clampedQty, businessName, hasVariants ? selectedVariant : null);
+    if (res.success) {
+      setAdded(true);
+      setTimeout(() => setAdded(false), 1800);
+    } else if (res.message) {
+      setCartFeedback(res.message);
+    }
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
+      <div className="flex items-center justify-between gap-4">
+        <Link
+          to={businessSlug ? `/store/${businessSlug}` : '/businesses'}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          {businessSlug ? `Back to ${businessName}` : 'Back to Explore'}
+        </Link>
+
+        <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+          {product.category}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
+        {/* Image Column */}
+        <div className="space-y-3">
+          <div className="relative aspect-square rounded-3xl overflow-hidden bg-neutral-100 dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-800">
+            <ImageWithFallback
+              src={images[Math.min(activeImageIndex, images.length - 1)]}
+              alt={selectedVariant ? `${product.name} (${selectedVariant.name})` : product.name}
+              category={product.category}
+              className="w-full h-full object-cover"
+            />
+            {hasDiscount && (
+              <div className="absolute top-4 left-4 px-3 py-1 rounded-lg bg-amber-500 text-neutral-950 text-xs font-black shadow-xs">
+                Save {formatCurrency(displayRegularPrice - effectivePrice)}
+              </div>
+            )}
+            {!isPurchasable && (
+              <div className="absolute inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center">
+                <span className="px-4 py-2 rounded-xl bg-neutral-900/90 text-white text-xs font-bold border border-white/20">
+                  {variantRequiredAndMissing ? 'Select Available Combination' : 'Currently Unavailable'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {images.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {images.map((img, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setActiveImageIndex(idx)}
+                  className={`w-16 h-16 rounded-xl overflow-hidden border-2 shrink-0 ${
+                    activeImageIndex === idx ? 'border-amber-500' : 'border-transparent opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  <ImageWithFallback src={img} alt={`${product.name} ${idx + 1}`} category={product.category} className="w-full h-full object-cover" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Product Info Column */}
+        <div className="space-y-6">
+          <div className="space-y-2">
+            <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white tracking-tight">
+              {product.name}
+            </h1>
+
+            <div className="flex flex-wrap items-baseline gap-2.5 pt-1">
+              <span className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white tabular-nums">
+                {formatCurrency(effectivePrice)}
+              </span>
+              {hasDiscount && (
+                <span className="text-sm text-neutral-400 line-through tabular-nums">
+                  {formatCurrency(displayRegularPrice)}
+                </span>
+              )}
+              <span
+                className={`ml-auto px-3 py-1 rounded-full text-[11px] font-bold ${
+                  isPurchasable
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                }`}
+              >
+                {variantRequiredAndMissing
+                  ? 'Combination Unavailable'
+                  : isPurchasable
+                    ? availableStock <= 5
+                      ? `In Stock · Only ${availableStock} left`
+                      : `In Stock (${availableStock} available)`
+                    : 'Out of Stock'}
+              </span>
+            </div>
+            {(selectedVariant?.sku || product.sku) && (
+              <p className="text-[11px] font-mono text-neutral-400">
+                SKU: {selectedVariant?.sku || product.sku}
+              </p>
+            )}
+          </div>
+
+          <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed whitespace-pre-line">
+            {product.description || `Freshly offered by ${businessName} for local pickup or neighbourhood delivery.`}
+          </p>
+
+          {/* Dynamic Variant Selectors */}
+          {hasVariants && attributeGroups.length > 0 && (
+            <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/60 border border-neutral-200/80 dark:border-neutral-800 space-y-3.5">
+              {attributeGroups.map(group => (
+                <div key={group.key} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-neutral-800 dark:text-neutral-200">
+                      {group.key}:{' '}
+                      <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                        {selectedOptions[group.key] || 'Select'}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {group.values.map(val => {
+                      const isSelected =
+                        String(selectedOptions[group.key] || '').toLowerCase() === val.toLowerCase();
+                      const exactCombinationVariant = activeVariants.find(v =>
+                        attributeGroups.every(g => {
+                          const targetVal = g.key === group.key ? val : selectedOptions[g.key];
+                          if (!targetVal) return true;
+                          return (
+                            String(v.options?.[g.key] || '').toLowerCase() === targetVal.toLowerCase()
+                          );
+                        })
+                      );
+                      const hasAnyStockForValue = activeVariants.some(
+                        v =>
+                          String(v.options?.[group.key] || '').toLowerCase() === val.toLowerCase() &&
+                          Number(v.stock || 0) > 0
+                      );
+                      const isComboInStock = exactCombinationVariant
+                        ? Number(exactCombinationVariant.stock || 0) > 0
+                        : hasAnyStockForValue;
+                      const existsAtAll = Boolean(exactCombinationVariant) || hasAnyStockForValue;
+
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => handleSelectOption(group.key, val)}
+                          disabled={!existsAtAll && !activeVariants.some(v => String(v.options?.[group.key] || '').toLowerCase() === val.toLowerCase())}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                            isSelected
+                              ? 'border-amber-500 bg-amber-500 text-neutral-950 shadow-xs'
+                              : isComboInStock
+                                ? 'border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 hover:border-amber-500'
+                                : 'border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 text-neutral-400 line-through opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          {val}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+              {selectedVariant && selectedVariant.stock <= 0 && (
+                <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                  Selected option ({selectedVariant.name}) is currently out of stock. Choose another option above.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Add to Cart Controls */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-4 shadow-xs">
+            {cartFeedback && (
+              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{cartFeedback}</span>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center border border-neutral-200 dark:border-neutral-700 rounded-xl overflow-hidden bg-neutral-50 dark:bg-neutral-800">
+                <button
+                  type="button"
+                  disabled={!isPurchasable || quantity <= 1}
+                  onClick={() => setQuantity(q => Math.max(1, q - 1))}
+                  className="p-2.5 text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
+                  aria-label="Decrease quantity"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="px-4 text-xs font-bold tabular-nums text-neutral-900 dark:text-white">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  disabled={!isPurchasable || quantity >= availableStock}
+                  onClick={() => setQuantity(q => Math.min(availableStock, q + 1))}
+                  className="p-2.5 text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
+                  aria-label="Increase quantity"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={!isPurchasable}
+                onClick={handleAddToCart}
+                className={`flex-1 py-3 px-5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                  added
+                    ? 'bg-emerald-600 text-white'
+                    : isPurchasable
+                      ? 'bg-amber-500 hover:bg-amber-600 text-neutral-950 shadow-sm'
+                      : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 cursor-not-allowed'
+                }`}
+              >
+                {added ? (
+                  <>
+                    <Check className="w-4 h-4" /> Added to Cart
+                  </>
+                ) : (
+                  <>
+                    <ShoppingBag className="w-4 h-4" />
+                    {isPurchasable
+                      ? `Add to Cart · ${formatCurrency(effectivePrice * quantity)}`
+                      : variantRequiredAndMissing
+                        ? 'Select Variant'
+                        : 'Out of Stock'}
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsCartOpen(true)}
+                className="px-4 py-3 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                View Cart
+              </button>
+            </div>
+
+            {product.businessInfo && (
+              <div className="flex flex-wrap gap-4 text-[11px] text-neutral-500 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                {product.businessInfo.pickupAvailable !== false && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5 text-amber-500" /> In-Store Pickup Available
+                  </span>
+                )}
+                {product.businessInfo.deliveryAvailable !== false && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 text-amber-500" /> Local Delivery Supported
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Seller Business Card */}
+          <div className="p-5 rounded-2xl bg-neutral-100/70 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-xl overflow-hidden bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 shrink-0 flex items-center justify-center">
+                {product.businessInfo?.logo ? (
+                  <img src={product.businessInfo.logo} alt={businessName} className="w-full h-full object-cover" />
+                ) : (
+                  <Store className="w-5 h-5 text-amber-500" />
+                )}
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                  Sold by {businessName}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
+                  {(product.businessInfo?.city || product.businessCity) && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3 h-3 text-amber-500" />
+                      {product.businessInfo?.city || product.businessCity}
+                      {(product.businessInfo?.state || product.businessState)
+                        ? `, ${product.businessInfo?.state || product.businessState}`
+                        : ''}
+                    </span>
+                  )}
+                  {product.businessInfo && (product.businessInfo.reviewCount || 0) > 0 && (
+                    <RatingStars rating={product.businessInfo.rating} reviewCount={product.businessInfo.reviewCount} size="sm" />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {businessSlug && (
+              <Link
+                to={`/store/${businessSlug}`}
+                className="px-4 py-2 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 font-bold text-xs hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 transition-colors shrink-0"
+              >
+                Visit Storefront
+              </Link>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* More from this store */}
+      {relatedProducts.length > 0 && (
+        <div className="space-y-5 pt-4 border-t border-neutral-200/80 dark:border-neutral-800">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-black text-neutral-900 dark:text-white">
+              More from {businessName}
+            </h2>
+            {businessSlug && (
+              <Link to={`/store/${businessSlug}`} className="text-xs font-semibold text-amber-600 hover:underline">
+                View full catalog →
+              </Link>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {relatedProducts.map(item => (
+              <ProductCard
+                key={item._id}
+                product={item}
+                businessName={businessName}
+                businessSlug={businessSlug}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

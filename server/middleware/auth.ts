@@ -1,20 +1,38 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { User } from '../db/db.js';
+import { hasRole, AppRole } from './rbac.js';
+
+const MIN_JWT_SECRET_LENGTH = 16;
 
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
   if (!secret || !secret.trim()) {
     throw new Error('[Environment Error] JWT_SECRET is missing from your .env file.');
   }
-  return secret;
+  const trimmed = secret.trim();
+  if (trimmed.length < MIN_JWT_SECRET_LENGTH) {
+    throw new Error(`[Environment Error] JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long.`);
+  }
+  return trimmed;
+}
+
+export function getRefreshTokenSecret(): string {
+  const explicit = process.env.JWT_REFRESH_SECRET;
+  if (explicit && explicit.trim().length >= MIN_JWT_SECRET_LENGTH) {
+    return explicit.trim();
+  }
+  // Domain-separated key derived from JWT_SECRET so access and refresh tokens cannot cross-verify
+  return crypto.createHmac('sha256', getJwtSecret()).update('localhub-refresh-token-secret').digest('hex');
 }
 
 export interface AuthRequest extends Request {
   user?: {
     _id: string;
     email: string;
-    role: 'customer' | 'owner' | 'business_owner' | 'admin';
+    role: AppRole;
+    status: 'active' | 'suspended' | 'disabled';
     name: string;
     favorites?: string[];
   };
@@ -22,47 +40,78 @@ export interface AuthRequest extends Request {
 
 export async function authenticateToken(req: AuthRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
   if (!token) {
     return res.status(401).json({ success: false, message: 'Authentication required. No token provided.' });
   }
 
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as { id: string; email: string; role: string };
-    const user = await User.findById(decoded.id);
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      algorithms: ['HS256'],
+    }) as { id?: string; type?: string; exp?: number; tokenVersion?: number };
 
+    if (!decoded || typeof decoded.id !== 'string' || !decoded.id.trim()) {
+      return res.status(401).json({ success: false, message: 'Invalid authentication token.' });
+    }
+
+    if (typeof decoded.exp !== 'number') {
+      return res.status(401).json({ success: false, message: 'Invalid authentication token.' });
+    }
+
+    if (decoded.type !== undefined && decoded.type !== 'access') {
+      return res.status(401).json({ success: false, message: 'Invalid token type.' });
+    }
+
+    const user = await User.findById(decoded.id);
     if (!user) {
       return res.status(401).json({ success: false, message: 'User session invalid. Please log in again.' });
     }
 
+    const accountStatus = (user.status || 'active') as 'active' | 'suspended' | 'disabled';
+    if (accountStatus !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account has been suspended or disabled. Please contact support.',
+      });
+    }
+
+    const dbTokenVersion = Number(user.tokenVersion || 0);
+    if (
+      (decoded.tokenVersion !== undefined && decoded.tokenVersion !== dbTokenVersion) ||
+      (dbTokenVersion > 0 && decoded.tokenVersion !== dbTokenVersion)
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session invalidated after password change. Please sign in again.',
+      });
+    }
+
+    // Always use current database role rather than stale JWT claims
     req.user = {
-      _id: user._id,
+      _id: String(user._id),
       email: user.email,
       role: user.role,
+      status: accountStatus,
       name: user.name,
       favorites: user.favorites || [],
     };
     next();
-  } catch (err) {
-    return res.status(403).json({ success: false, message: 'Invalid or expired token.' });
+  } catch (err: any) {
+    if (err?.name === 'TokenExpiredError') {
+      return res.status(401).json({ success: false, message: 'Session expired. Please sign in again.' });
+    }
+    return res.status(401).json({ success: false, message: 'Invalid or malformed authentication token.' });
   }
 }
 
-export function requireRole(...allowedRoles: Array<'customer' | 'owner' | 'business_owner' | 'admin'>) {
+export function requireRole(...allowedRoles: AppRole[]) {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ success: false, message: 'Authentication required.' });
     }
 
-    const role = req.user.role;
-    const matches = allowedRoles.some(
-      r => r === role ||
-      (r === 'owner' && role === 'business_owner') ||
-      (r === 'business_owner' && role === 'owner')
-    );
-
-    if (!matches) {
+    if (!hasRole(req.user.role, allowedRoles)) {
       return res.status(403).json({
         success: false,
         message: `Forbidden. This action requires one of the following roles: ${allowedRoles.join(', ')}.`,
@@ -75,20 +124,38 @@ export function requireRole(...allowedRoles: Array<'customer' | 'owner' | 'busin
 
 export function optionalAuth(req: AuthRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
   if (!token) {
     return next();
   }
 
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as { id: string; email: string; role: string };
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      algorithms: ['HS256'],
+    }) as { id?: string; type?: string; exp?: number; tokenVersion?: number };
+
+    if (
+      !decoded ||
+      typeof decoded.id !== 'string' ||
+      !decoded.id.trim() ||
+      typeof decoded.exp !== 'number' ||
+      (decoded.type !== undefined && decoded.type !== 'access')
+    ) {
+      return next();
+    }
+
     User.findById(decoded.id).then(user => {
-      if (user) {
+      const dbTokenVersion = Number(user?.tokenVersion || 0);
+      const versionMatches =
+        (decoded.tokenVersion === undefined && dbTokenVersion === 0) ||
+        decoded.tokenVersion === dbTokenVersion;
+      if (user && (user.status || 'active') === 'active' && versionMatches) {
         req.user = {
-          _id: user._id,
+          _id: String(user._id),
           email: user.email,
           role: user.role,
+          status: 'active',
           name: user.name,
           favorites: user.favorites || [],
         };

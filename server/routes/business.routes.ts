@@ -1,9 +1,68 @@
 import { Router, Response } from 'express';
-import { Business, Product, Service, Review, calculateIsOpenNow } from '../db/db.js';
+import { Business, Product, Service, Offer, Order, Notification, PlatformSetting, calculateIsOpenNow } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole, optionalAuth } from '../middleware/auth.js';
+import { isAdminRole } from '../middleware/rbac.js';
 import { geocodeAddress, isSanFranciscoPlaceholder, isValidCoordinate } from '../utils/geocoder.js';
+import { isIndiaCountry } from '../utils/addressValidation.js';
+import { validateVerificationDocumentPayload } from './upload.routes.js';
+import { queryMarketplaceProducts } from '../services/productQuery.js';
 
 const router = Router();
+const VALID_BUSINESS_IDENTIFIER = /^[a-zA-Z0-9_-]{1,120}$/;
+
+function validateBusinessIdentifier(raw: string): string | null {
+  const trimmed = decodeURIComponent(String(raw || '')).trim();
+  if (!trimmed || !VALID_BUSINESS_IDENTIFIER.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizePublicBusiness(business: any, includeOwner = false) {
+  const doc = typeof business?.toObject === 'function' ? business.toObject() : { ...business };
+  doc.isOpen = business?.openingHours ? calculateIsOpenNow(business.openingHours) : undefined;
+  delete doc.documents;
+  delete doc.applicantDetails;
+  delete doc.registrationDetails;
+  delete doc.statusAudit;
+  delete doc.statusReason;
+  delete doc.reviewedAt;
+  delete doc.reviewedBy;
+  delete doc.isDeleted;
+  delete doc.deletedAt;
+  delete doc.deletedBy;
+  delete doc.__v;
+
+  if (!includeOwner) {
+    delete doc.owner;
+    if (business?.contactVisibility?.showPhone === false) {
+      doc.phone = '';
+    }
+    if (business?.contactVisibility?.showEmail === false) {
+      doc.email = '';
+    }
+    if (business?.contactVisibility?.showAddress === false) {
+      doc.address = '';
+      doc.postalCode = '';
+      doc.latitude = null;
+      doc.longitude = null;
+    }
+  }
+  return doc;
+}
+
+function validateOptionalPostal(postalCode: string, country: string): string | null {
+  if (!postalCode) return null;
+  if (isIndiaCountry(country)) {
+    const clean = postalCode.replace(/\s+/g, '');
+    if (!/^[1-9][0-9]{5}$/.test(clean)) {
+      return 'Please enter a valid 6-digit Indian PIN code (e.g. 560001).';
+    }
+  } else if (!/^[A-Za-z0-9][A-Za-z0-9\s-]{1,10}[A-Za-z0-9]$/.test(postalCode.trim())) {
+    return 'Please enter a valid postal code (3 to 12 characters).';
+  }
+  return null;
+}
 
 function slugify(text: string): string {
   return text
@@ -14,25 +73,21 @@ function slugify(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-// Get all businesses (with discovery search & filters)
+// Get all businesses (with discovery search, pagination, active-only enforcement & distance sorting)
 router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { q, category, minRating, openNow, sort, city } = req.query;
+    const { q, category, minRating, openNow, sort, city, limit, page, lat, lng } = req.query;
 
-    const rawBusinesses = await Business.find();
-
-    // Dynamically calculate Open Now status for every business from stored schedule
-    let businesses = rawBusinesses.map(b => {
-      const doc = typeof (b as any).toObject === 'function' ? (b as any).toObject() : { ...b };
-      doc.isOpen = calculateIsOpenNow(b.openingHours);
-      return doc;
-    });
-
-    // Admins can see pending/suspended businesses, customers and owners see active ones
-    const isAdmin = req.user?.role === 'admin';
+    const isAdmin = isAdminRole(req.user?.role);
+    const dbFilter: Record<string, any> = { isDeleted: { $ne: true } };
     if (!isAdmin) {
-      businesses = businesses.filter(b => b.status === 'active');
+      dbFilter.status = 'active';
     }
+
+    const rawBusinesses = await Business.find(dbFilter);
+
+    // Dynamically calculate Open Now status for every business and strip private verification fields
+    let businesses = rawBusinesses.map(b => sanitizePublicBusiness(b));
 
     if (category && category !== 'all' && category !== 'All Categories') {
       const targetCat = decodeURIComponent(String(category)).trim().toLowerCase();
@@ -104,8 +159,44 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
       });
     }
 
+    // Optional reliable coordinate distance calculation
+    const userLat = lat !== undefined ? Number(lat) : NaN;
+    const userLng = lng !== undefined ? Number(lng) : NaN;
+    const hasValidUserCoords =
+      Number.isFinite(userLat) &&
+      Number.isFinite(userLng) &&
+      Math.abs(userLat) <= 90 &&
+      Math.abs(userLng) <= 180;
+
+    if (hasValidUserCoords) {
+      const toRad = (deg: number) => (deg * Math.PI) / 180;
+      businesses = businesses.map(b => {
+        if (
+          typeof b.latitude === 'number' &&
+          typeof b.longitude === 'number' &&
+          isValidCoordinate(b.latitude, b.longitude)
+        ) {
+          const dLat = toRad(b.latitude - userLat);
+          const dLon = toRad(b.longitude - userLng);
+          const a =
+            Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(toRad(userLat)) *
+              Math.cos(toRad(b.latitude)) *
+              Math.sin(dLon / 2) *
+              Math.sin(dLon / 2);
+          const distanceKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+          return { ...b, distanceKm: Number(distanceKm.toFixed(2)) };
+        }
+        return b;
+      });
+    }
+
     // Sorting
-    if (sort === 'rating') {
+    if (sort === 'distance' && hasValidUserCoords) {
+      businesses = businesses
+        .filter(b => typeof b.distanceKm === 'number')
+        .sort((a, b) => a.distanceKm - b.distanceKm);
+    } else if (sort === 'rating') {
       businesses.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     } else if (sort === 'reviews') {
       businesses.sort((a, b) => (b.reviewCount || 0) - (a.reviewCount || 0));
@@ -116,10 +207,22 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
       businesses.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     }
 
+    const total = businesses.length;
+    const parsedLimit = limit ? Math.min(50, Math.max(1, parseInt(String(limit), 10) || 12)) : 0;
+    const parsedPage = page ? Math.max(1, parseInt(String(page), 10) || 1) : 1;
+
+    if (parsedLimit > 0) {
+      const start = (parsedPage - 1) * parsedLimit;
+      businesses = businesses.slice(start, start + parsedLimit);
+    }
+
     return res.json({
       success: true,
       data: businesses,
       count: businesses.length,
+      total,
+      page: parsedPage,
+      limit: parsedLimit || total,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -146,31 +249,60 @@ router.get('/geocode', async (req, res) => {
   }
 });
 
-// Get business owned by current logged in owner
-router.get('/owner/my-business', authenticateToken, async (req: AuthRequest, res: Response) => {
+// Get all businesses owned by current logged in merchant
+router.get('/owner/my-businesses', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
   try {
-    const business = await Business.findOne({ owner: req.user!._id });
-    if (!business) {
+    const businesses = await Business.find({
+      owner: req.user!._id,
+      isDeleted: { $ne: true },
+    }).sort({ createdAt: 1 });
+    const enriched = businesses.map((b: any) => {
+      const doc = typeof b.toObject === 'function' ? b.toObject() : { ...b };
+      doc.isOpen = calculateIsOpenNow(b.openingHours);
+      return doc;
+    });
+    return res.json({
+      success: true,
+      data: enriched,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get primary (or selected) business owned by current logged in owner
+router.get('/owner/my-business', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const requestedBusinessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
+
+    if (requestedBusinessId) {
+      const selected = await Business.findById(requestedBusinessId);
+      if (!selected || selected.isDeleted) {
+        return res.status(404).json({ success: false, message: 'Business not found.' });
+      }
+      if (!isAdminRole(req.user!.role) && String(selected.owner) !== String(req.user!._id)) {
+        return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
+      }
+      const doc = typeof (selected as any).toObject === 'function' ? (selected as any).toObject() : { ...selected };
+      doc.isOpen = calculateIsOpenNow(selected.openingHours);
+      return res.json({
+        success: true,
+        data: doc,
+      });
+    }
+
+    const owned = await Business.find({
+      owner: req.user!._id,
+      isDeleted: { $ne: true },
+    }).sort({ createdAt: 1 });
+    if (!owned || owned.length === 0) {
       return res.status(404).json({ success: false, message: 'No business profile found for this owner.' });
     }
-    return res.json({
-      success: true,
-      data: business,
-    });
-  } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
-  }
-});
 
-// Get business by slug
-router.get('/slug/:slug', async (req, res) => {
-  try {
-    const business = await Business.findOne({ slug: req.params.slug });
-    if (!business) {
-      return res.status(404).json({ success: false, message: 'Business not found.' });
-    }
-    const doc = typeof (business as any).toObject === 'function' ? (business as any).toObject() : { ...business };
-    doc.isOpen = calculateIsOpenNow(business.openingHours);
+    const primary = owned.find((b: any) => b.status === 'active') || owned[0];
+    const doc = typeof (primary as any).toObject === 'function' ? (primary as any).toObject() : { ...primary };
+    doc.isOpen = calculateIsOpenNow(primary.openingHours);
+
     return res.json({
       success: true,
       data: doc,
@@ -180,27 +312,339 @@ router.get('/slug/:slug', async (req, res) => {
   }
 });
 
-// Get business by ID
-router.get('/:id', async (req, res) => {
+// -------------------------------------------------------------
+// Merchant Onboarding Applications (Customer & Merchant Applicants)
+// -------------------------------------------------------------
+router.get('/applications/my', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const business = await Business.findById(req.params.id);
-    if (!business) {
-      return res.status(404).json({ success: false, message: 'Business not found.' });
-    }
-    const doc = typeof (business as any).toObject === 'function' ? (business as any).toObject() : { ...business };
-    doc.isOpen = calculateIsOpenNow(business.openingHours);
+    const applications = await Business.find({
+      owner: req.user!._id,
+      isDeleted: { $ne: true },
+    }).sort({ createdAt: -1 });
+
     return res.json({
       success: true,
-      data: doc,
+      data: applications,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Create business
+router.get('/applications/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const application = await Business.findById(req.params.id);
+    if (!application || application.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Merchant application not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && String(application.owner) !== String(req.user!._id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden. You do not own this application.' });
+    }
+    return res.json({
+      success: true,
+      data: application,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/applications/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const application = await Business.findById(req.params.id).select('+documents.storageData');
+    if (!application || application.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Merchant application not found.' });
+    }
+    if (String(application.owner) !== String(req.user!._id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden. You do not own this application.' });
+    }
+
+    if (!['draft', 'changes_requested'].includes(application.status)) {
+      return res.status(403).json({
+        success: false,
+        message: `Applications in "${application.status}" state cannot be modified by the applicant.`,
+      });
+    }
+
+    const body = req.body || {};
+    if (body.role !== undefined || body.owner !== undefined) {
+      return res.status(403).json({ success: false, message: 'Forbidden. Protected ownership/role fields cannot be changed.' });
+    }
+
+    const requestedStatus = body.saveAsDraft === true ? 'draft' : 'pending';
+    if (body.status !== undefined && !['draft', 'pending'].includes(String(body.status))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Applicants cannot self-approve or assign administrative verification statuses.',
+      });
+    }
+
+    const cleanName = typeof body.name === 'string' ? body.name.trim() : application.name;
+    const cleanCategory = typeof body.category === 'string' ? body.category.trim() : application.category;
+    const cleanPhone = typeof body.phone === 'string' ? body.phone.trim() : application.phone;
+    const cleanAddress = typeof body.address === 'string' ? body.address.trim() : application.address;
+    const cleanCity = typeof body.city === 'string' ? body.city.trim() : application.city;
+    const cleanState = typeof body.state === 'string' ? body.state.trim() : application.state;
+    const cleanCountry = typeof body.country === 'string' && body.country.trim() ? body.country.trim() : (application.country || 'India');
+    const rawPostal = typeof body.postalCode === 'string' ? body.postalCode.trim() : application.postalCode;
+    const cleanPostal = isIndiaCountry(cleanCountry) ? rawPostal.replace(/\s+/g, '') : rawPostal;
+
+    if (!cleanName || !cleanCategory || !cleanPhone || !cleanAddress || !cleanCity) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business name, category, phone, street address, and city are required.',
+      });
+    }
+
+    const postalErr = validateOptionalPostal(cleanPostal, cleanCountry);
+    if (postalErr) {
+      return res.status(400).json({ success: false, message: postalErr });
+    }
+
+    if (Array.isArray(body.documents)) {
+      if (body.documents.length > 5) {
+        return res.status(400).json({ success: false, message: 'At most 5 supporting documents may be attached.' });
+      }
+      const existingDocsMap = new Map(
+        (application.documents || []).map((d: any) => [String(d._id), typeof d.toObject === 'function' ? d.toObject() : d])
+      );
+      const nextDocs = [];
+      for (const entry of body.documents) {
+        // Keep already-stored private document if unchanged reference passed without re-uploading bytes
+        if (entry && entry._id && existingDocsMap.has(String(entry._id)) && !entry.dataUrl && !entry.storageData) {
+          nextDocs.push(existingDocsMap.get(String(entry._id)));
+          continue;
+        }
+        const docCheck = validateVerificationDocumentPayload(entry);
+        if (!docCheck.valid) {
+          return res.status(400).json({ success: false, message: docCheck.message });
+        }
+        nextDocs.push({ ...docCheck.doc, uploadedAt: new Date() });
+      }
+      application.documents = nextDocs as any;
+    }
+
+    application.name = cleanName;
+    application.category = cleanCategory;
+    application.phone = cleanPhone;
+    application.email = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : application.email;
+    if (body.tagline !== undefined) application.tagline = String(body.tagline).trim();
+    if (body.description !== undefined) application.description = String(body.description).trim();
+    if (body.website !== undefined) application.website = String(body.website).trim();
+    application.address = cleanAddress;
+    application.city = cleanCity;
+    application.state = cleanState;
+    application.country = cleanCountry;
+    application.postalCode = cleanPostal;
+    if (body.logo !== undefined) application.logo = String(body.logo || '');
+    if (body.coverImage !== undefined) application.coverImage = String(body.coverImage || '');
+    if (body.openingHours) application.openingHours = body.openingHours;
+
+    if (body.applicantDetails && typeof body.applicantDetails === 'object') {
+      application.applicantDetails = {
+        fullName: String(body.applicantDetails.fullName || req.user!.name).trim(),
+        email: String(body.applicantDetails.email || req.user!.email).trim().toLowerCase(),
+        phone: String(body.applicantDetails.phone || cleanPhone).trim(),
+      };
+    }
+
+    if (body.registrationDetails && typeof body.registrationDetails === 'object') {
+      application.registrationDetails = {
+        registrationNumber: String(body.registrationDetails.registrationNumber || '').trim(),
+        licenseType: String(body.registrationDetails.licenseType || '').trim(),
+        taxId: String(body.registrationDetails.taxId || '').trim(),
+      };
+    }
+
+    const previousStatus = application.status;
+    application.status = requestedStatus;
+    if (requestedStatus === 'pending') {
+      application.submittedAt = new Date();
+      application.statusReason = '';
+      application.statusAudit = application.statusAudit || [];
+      application.statusAudit.push({
+        status: 'pending',
+        reason: previousStatus === 'changes_requested' ? 'Application updated and resubmitted by applicant' : 'Application submitted by applicant',
+        changedBy: req.user!.email,
+        changedAt: new Date(),
+      });
+    }
+
+    await application.save();
+
+    if (requestedStatus === 'pending') {
+      await Notification.create({
+        user: req.user!._id,
+        title: previousStatus === 'changes_requested' ? 'Application Resubmitted' : 'Merchant Application Submitted',
+        message: `Your merchant application for "${application.name}" has been submitted for administrator verification.`,
+        type: 'message',
+        relatedId: String(application._id),
+        isRead: false,
+      });
+    }
+
+    const updatedResponse = await Business.findById(application._id);
+    return res.json({
+      success: true,
+      message: requestedStatus === 'draft' ? 'Application draft saved.' : 'Application submitted for review.',
+      data: updatedResponse,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Secure private document download/preview (owning applicant or admin ONLY; never public)
+router.get('/:id/documents/:docId', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const business = await Business.findById(req.params.id).select('+documents.storageData');
+    if (!business || business.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Business or application not found.' });
+    }
+
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden. You are not authorized to access verification documents.' });
+    }
+
+    const doc = (business.documents || []).find((d: any) => String(d._id) === String(req.params.docId));
+    if (!doc) {
+      return res.status(404).json({ success: false, message: 'Verification document not found.' });
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        _id: doc._id,
+        title: doc.title,
+        documentType: doc.documentType,
+        fileName: doc.fileName,
+        mimeType: doc.mimeType,
+        sizeBytes: doc.sizeBytes,
+        dataUrl: doc.storageData,
+        uploadedAt: doc.uploadedAt,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get active products scoped strictly to a specific approved storefront slug (with filters & pagination)
+router.get('/slug/:slug/products', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const slugIdent = validateBusinessIdentifier(req.params.slug);
+    if (!slugIdent) {
+      return res.status(400).json({ success: false, message: 'Invalid storefront slug.' });
+    }
+
+    const business = await Business.findOne({ slug: slugIdent.toLowerCase() });
+    const isPrivilegedViewer =
+      req.user &&
+      business &&
+      (isAdminRole(req.user.role) || String(business.owner) === String(req.user._id));
+
+    if (!business || business.isDeleted || (business.status !== 'active' && !isPrivilegedViewer)) {
+      return res.status(404).json({ success: false, message: 'Business storefront not found.' });
+    }
+
+    const result = await queryMarketplaceProducts({
+      ...req.query,
+      business: String(business._id),
+      includeFacets: 'true',
+    });
+
+    return res.status(result.statusCode).json(result.body);
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get business by slug (approved active storefront for public callers; owner/admin may preview own)
+router.get('/slug/:slug', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const slugIdent = validateBusinessIdentifier(req.params.slug);
+    if (!slugIdent) {
+      return res.status(400).json({ success: false, message: 'Invalid storefront slug.' });
+    }
+
+    const business = await Business.findOne({ slug: slugIdent.toLowerCase() });
+    const isPrivilegedViewer =
+      req.user &&
+      business &&
+      (isAdminRole(req.user.role) || String(business.owner) === String(req.user._id));
+
+    if (!business || business.isDeleted || (business.status !== 'active' && !isPrivilegedViewer)) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+    return res.json({
+      success: true,
+      data: sanitizePublicBusiness(business, Boolean(isPrivilegedViewer)),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get business by ID (approved active storefront for public callers; owner/admin allowed for own/admin views)
+router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const idIdent = validateBusinessIdentifier(req.params.id);
+    if (!idIdent) {
+      return res.status(400).json({ success: false, message: 'Invalid business ID.' });
+    }
+
+    const business = await Business.findById(idIdent);
+    const isPrivilegedViewer =
+      req.user &&
+      business &&
+      (isAdminRole(req.user.role) || String(business.owner) === String(req.user._id));
+
+    if (!business || business.isDeleted || (business.status !== 'active' && !isPrivilegedViewer)) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+    return res.json({
+      success: true,
+      data: sanitizePublicBusiness(business, Boolean(isPrivilegedViewer)),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Create business / submit merchant onboarding application
 router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
+    const settings = await PlatformSetting.findOne({ key: 'global' });
+    if (settings && settings.allowMerchantOnboarding === false && !isAdminRole(req.user!.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Merchant onboarding applications are temporarily paused by the platform administrator.',
+      });
+    }
+
+    if (
+      req.body?.status !== undefined &&
+      !['draft', 'pending'].includes(String(req.body.status))
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Applicants cannot self-approve or assign administrative status.',
+      });
+    }
+
+    const existingActiveApplication = await Business.findOne({
+      owner: req.user!._id,
+      status: { $in: ['draft', 'pending', 'under_review', 'changes_requested'] },
+      isDeleted: { $ne: true },
+    });
+    if (existingActiveApplication) {
+      return res.status(409).json({
+        success: false,
+        message: 'You already have an active merchant onboarding application in progress.',
+        data: { applicationId: String(existingActiveApplication._id), status: existingActiveApplication.status },
+      });
+    }
+
     const {
       name,
       tagline,
@@ -208,6 +652,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       category,
       phone,
       email,
+      website,
       address,
       city,
       state,
@@ -219,6 +664,10 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       logo,
       coverImage,
       minOrderAmount,
+      applicantDetails,
+      registrationDetails,
+      documents,
+      saveAsDraft,
     } = req.body;
 
     if (!name || !category || !phone || !address || !city) {
@@ -230,7 +679,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 
     let baseSlug = slugify(name) || 'business';
     let finalSlug = baseSlug;
-    let counter = 1;
+    let counter = 2;
 
     while (await Business.findOne({ slug: finalSlug })) {
       finalSlug = `${baseSlug}-${counter}`;
@@ -249,8 +698,30 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 
     const cleanCity = city.trim();
     const cleanState = state?.trim() || '';
-    const cleanPostal = postalCode?.trim() || '';
     const cleanCountry = country?.trim() || 'India';
+    const rawPostal = postalCode?.trim() || '';
+    const cleanPostal = isIndiaCountry(cleanCountry) ? rawPostal.replace(/\s+/g, '') : rawPostal;
+
+    const postalErr = validateOptionalPostal(cleanPostal, cleanCountry);
+    if (postalErr) {
+      return res.status(400).json({ success: false, message: postalErr });
+    }
+
+    const validatedDocuments = [];
+    if (documents !== undefined) {
+      if (!Array.isArray(documents) || documents.length > 5) {
+        return res.status(400).json({ success: false, message: 'Up to 5 supporting verification documents are allowed.' });
+      }
+      for (const entry of documents) {
+        const docCheck = validateVerificationDocumentPayload(entry);
+        if (!docCheck.valid) {
+          return res.status(400).json({ success: false, message: docCheck.message });
+        }
+        validatedDocuments.push({ ...docCheck.doc, uploadedAt: new Date() });
+      }
+    }
+
+    const targetStatus = saveAsDraft === true || req.body?.status === 'draft' ? 'draft' : 'pending';
 
     let finalLat: number | null = null;
     let finalLng: number | null = null;
@@ -279,6 +750,36 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       }
     }
 
+    const cleanApplicantDetails = {
+      fullName:
+        typeof applicantDetails?.fullName === 'string' && applicantDetails.fullName.trim()
+          ? applicantDetails.fullName.trim()
+          : req.user!.name,
+      email:
+        typeof applicantDetails?.email === 'string' && applicantDetails.email.trim()
+          ? applicantDetails.email.trim().toLowerCase()
+          : req.user!.email,
+      phone:
+        typeof applicantDetails?.phone === 'string' && applicantDetails.phone.trim()
+          ? applicantDetails.phone.trim()
+          : phone.trim(),
+    };
+
+    const cleanRegistrationDetails = {
+      registrationNumber:
+        typeof registrationDetails?.registrationNumber === 'string'
+          ? registrationDetails.registrationNumber.trim()
+          : '',
+      licenseType:
+        typeof registrationDetails?.licenseType === 'string'
+          ? registrationDetails.licenseType.trim()
+          : '',
+      taxId:
+        typeof registrationDetails?.taxId === 'string'
+          ? registrationDetails.taxId.trim()
+          : '',
+    };
+
     const newBusiness = await Business.create({
       owner: req.user!._id,
       name: name.trim(),
@@ -288,6 +789,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       category: category.trim(),
       phone: phone.trim(),
       email: email?.trim() || req.user!.email,
+      website: typeof website === 'string' ? website.trim() : '',
       address: address.trim(),
       city: cleanCity,
       state: cleanState,
@@ -295,8 +797,20 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       country: cleanCountry,
       latitude: finalLat,
       longitude: finalLng,
+      applicantDetails: cleanApplicantDetails,
+      registrationDetails: cleanRegistrationDetails,
+      documents: validatedDocuments,
       openingHours: openingHours || defaultHours,
-      status: 'pending',
+      status: targetStatus,
+      submittedAt: targetStatus === 'pending' ? new Date() : null,
+      statusAudit: [
+        {
+          status: targetStatus,
+          reason: targetStatus === 'draft' ? 'Draft saved by applicant' : 'Application submitted by applicant',
+          changedBy: req.user!.email,
+          changedAt: new Date(),
+        },
+      ],
       rating: 0,
       reviewCount: 0,
       logo: logo || '',
@@ -306,34 +820,190 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       minOrderAmount: Number(minOrderAmount) || 0,
     });
 
-    if (req.user!.role === 'customer') {
-      const { User } = await import('../db/db.js');
-      await User.findByIdAndUpdate(req.user!._id, { role: 'owner' });
+    // Applicant intentionally remains a customer until an administrator approves the application.
+    if (targetStatus === 'pending') {
+      await Notification.create({
+        user: req.user!._id,
+        title: 'Merchant Application Submitted',
+        message: `Your storefront application for "${newBusiness.name}" is now pending administrator verification.`,
+        type: 'message',
+        relatedId: String(newBusiness._id),
+        isRead: false,
+      });
     }
+
+    const cleanCreated = await Business.findById(newBusiness._id);
 
     return res.status(201).json({
       success: true,
-      message: 'Business created successfully.',
-      data: newBusiness,
+      message: targetStatus === 'draft' ? 'Application draft saved.' : 'Merchant application submitted successfully.',
+      data: cleanCreated || newBusiness,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Update business
+const PROTECTED_BUSINESS_FIELDS = new Set([
+  '_id',
+  'id',
+  'owner',
+  'status',
+  'statusReason',
+  'statusAudit',
+  'rating',
+  'reviewCount',
+  'slug',
+  'isDeleted',
+  'deletedAt',
+  'deletedBy',
+  'createdAt',
+  'updatedAt',
+  'commissionRate',
+  'settlementConfig',
+]);
+
+const ALLOWED_BUSINESS_UPDATE_FIELDS = new Set([
+  'name',
+  'tagline',
+  'description',
+  'category',
+  'phone',
+  'email',
+  'website',
+  'address',
+  'city',
+  'state',
+  'postalCode',
+  'country',
+  'latitude',
+  'longitude',
+  'openingHours',
+  'logo',
+  'coverImage',
+  'deliveryAvailable',
+  'pickupAvailable',
+  'minOrderAmount',
+  'contactVisibility',
+  'policies',
+  'isOpen', // accepted from existing UI forms as a computed-property no-op
+]);
+
+// Update business (Owning Merchant or Admin profile edits; status changes belong to /api/admin/businesses/:id/status)
 router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
   try {
     const business = await Business.findById(req.params.id);
-    if (!business) {
+    if (!business || business.isDeleted) {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    if (req.user!.role !== 'admin' && business.owner.toString() !== req.user!._id.toString()) {
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
     }
 
-    const updates = { ...req.body };
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ success: false, message: 'Invalid update payload.' });
+    }
+
+    for (const key of Object.keys(body)) {
+      if (PROTECTED_BUSINESS_FIELDS.has(key)) {
+        return res.status(403).json({
+          success: false,
+          message: `Forbidden. Protected business field "${key}" cannot be modified through this endpoint.`,
+        });
+      }
+      if (!ALLOWED_BUSINESS_UPDATE_FIELDS.has(key)) {
+        return res.status(400).json({
+          success: false,
+          message: `Field "${key}" is not a valid editable business profile field.`,
+        });
+      }
+    }
+
+    const updates: Record<string, any> = {};
+
+    const requiredNonEmptyStrings = ['name', 'category', 'phone', 'address', 'city'] as const;
+    for (const field of requiredNonEmptyStrings) {
+      if (body[field] !== undefined) {
+        if (typeof body[field] !== 'string' || !body[field].trim()) {
+          return res.status(400).json({ success: false, message: `${field} must be a non-empty string.` });
+        }
+        updates[field] = body[field].trim();
+      }
+    }
+
+    const optionalStrings = ['tagline', 'description', 'website', 'state', 'postalCode', 'country', 'logo', 'coverImage'] as const;
+    for (const field of optionalStrings) {
+      if (body[field] !== undefined) {
+        if (typeof body[field] !== 'string') {
+          return res.status(400).json({ success: false, message: `${field} must be a string.` });
+        }
+        updates[field] = field === 'logo' || field === 'coverImage' ? body[field] : body[field].trim();
+      }
+    }
+
+    if (body.email !== undefined) {
+      if (typeof body.email !== 'string') {
+        return res.status(400).json({ success: false, message: 'email must be a string.' });
+      }
+      const trimmedEmail = body.email.trim();
+      if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+      }
+      updates.email = trimmedEmail;
+    }
+
+    if (body.deliveryAvailable !== undefined) {
+      if (typeof body.deliveryAvailable !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'deliveryAvailable must be a boolean.' });
+      }
+      updates.deliveryAvailable = body.deliveryAvailable;
+    }
+
+    if (body.pickupAvailable !== undefined) {
+      if (typeof body.pickupAvailable !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'pickupAvailable must be a boolean.' });
+      }
+      updates.pickupAvailable = body.pickupAvailable;
+    }
+
+    if (body.minOrderAmount !== undefined) {
+      const parsedMin = Number(body.minOrderAmount);
+      if (typeof body.minOrderAmount !== 'number' || !Number.isFinite(parsedMin) || parsedMin < 0) {
+        return res.status(400).json({ success: false, message: 'minOrderAmount must be a non-negative number.' });
+      }
+      updates.minOrderAmount = Number(parsedMin.toFixed(2));
+    }
+
+    if (body.openingHours !== undefined) {
+      if (!body.openingHours || typeof body.openingHours !== 'object' || Array.isArray(body.openingHours)) {
+        return res.status(400).json({ success: false, message: 'openingHours must be a valid schedule object.' });
+      }
+      updates.openingHours = body.openingHours;
+    }
+
+    if (body.contactVisibility !== undefined) {
+      if (!body.contactVisibility || typeof body.contactVisibility !== 'object' || Array.isArray(body.contactVisibility)) {
+        return res.status(400).json({ success: false, message: 'contactVisibility must be a settings object.' });
+      }
+      updates.contactVisibility = {
+        showPhone: body.contactVisibility.showPhone !== false,
+        showEmail: body.contactVisibility.showEmail !== false,
+        showAddress: body.contactVisibility.showAddress !== false,
+      };
+    }
+
+    if (body.policies !== undefined) {
+      if (!body.policies || typeof body.policies !== 'object' || Array.isArray(body.policies)) {
+        return res.status(400).json({ success: false, message: 'policies must be an object.' });
+      }
+      updates.policies = {
+        returnPolicy: typeof body.policies.returnPolicy === 'string' ? body.policies.returnPolicy.trim().slice(0, 1000) : '',
+        cancellationPolicy: typeof body.policies.cancellationPolicy === 'string' ? body.policies.cancellationPolicy.trim().slice(0, 1000) : '',
+        deliveryInfo: typeof body.policies.deliveryInfo === 'string' ? body.policies.deliveryInfo.trim().slice(0, 1000) : '',
+      };
+    }
 
     const effectiveAddress = (updates.address !== undefined ? updates.address : business.address) || '';
     const effectiveCity = (updates.city !== undefined ? updates.city : business.city) || '';
@@ -341,8 +1011,8 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
     const effectivePostal = (updates.postalCode !== undefined ? updates.postalCode : business.postalCode) || '';
     const effectiveCountry = (updates.country !== undefined ? updates.country : business.country) || 'India';
 
-    const parsedLat = updates.latitude !== undefined && updates.latitude !== null && updates.latitude !== '' ? Number(updates.latitude) : null;
-    const parsedLng = updates.longitude !== undefined && updates.longitude !== null && updates.longitude !== '' ? Number(updates.longitude) : null;
+    const parsedLat = body.latitude !== undefined && body.latitude !== null && body.latitude !== '' ? Number(body.latitude) : null;
+    const parsedLng = body.longitude !== undefined && body.longitude !== null && body.longitude !== '' ? Number(body.longitude) : null;
 
     const hasValidExplicitCoords = isValidCoordinate(parsedLat, parsedLng) && !isSanFranciscoPlaceholder(parsedLat, parsedLng, effectiveCity);
     const addressChanged = (updates.address && updates.address !== business.address) || (updates.city && updates.city !== business.city);
@@ -371,7 +1041,11 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       }
     }
 
-    const updated = await Business.findByIdAndUpdate(req.params.id, updates, { new: true });
+    const updated = await Business.findByIdAndUpdate(
+      req.params.id,
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
     return res.json({
       success: true,
       message: 'Business profile updated successfully.',
@@ -382,26 +1056,59 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
   }
 });
 
-// Delete business
+// Soft-delete / archive business while preserving historical order records
 router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
   try {
     const business = await Business.findById(req.params.id);
-    if (!business) {
+    if (!business || business.isDeleted) {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    if (req.user!.role !== 'admin' && business.owner.toString() !== req.user!._id.toString()) {
+    const isAdmin = isAdminRole(req.user!.role);
+    if (!isAdmin && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
     }
 
-    await Business.findByIdAndDelete(req.params.id);
-    await Product.deleteMany({ business: req.params.id });
-    await Service.deleteMany({ business: req.params.id });
-    await Review.deleteMany({ business: req.params.id });
+    const preservedOrdersCount = await Order.countDocuments({ business: String(business._id) });
+    const archiveReason = isAdmin ? 'Business archived by administrator' : 'Business deleted by owner';
+
+    business.isDeleted = true;
+    business.deletedAt = new Date();
+    business.deletedBy = String(req.user!._id);
+    business.status = 'suspended';
+    business.statusReason = archiveReason;
+    business.deliveryAvailable = false;
+    business.pickupAvailable = false;
+    if (!business.statusAudit) {
+      business.statusAudit = [];
+    }
+    business.statusAudit.push({
+      status: 'suspended',
+      reason: archiveReason,
+      changedBy: req.user!.email || req.user!.name || String(req.user!._id),
+      changedAt: new Date(),
+    });
+    await business.save();
+
+    // Deactivate catalog & offers without destroying historical order references
+    await Promise.all([
+      Product.updateMany({ business: String(business._id) }, { isAvailable: false }),
+      Service.updateMany({ business: String(business._id) }, { isAvailable: false }),
+      Offer.updateMany({ business: String(business._id) }, { isActive: false }),
+    ]);
 
     return res.json({
       success: true,
-      message: 'Business and associated inventory deleted successfully.',
+      message:
+        preservedOrdersCount > 0
+          ? 'Business archived and deactivated while preserving historical order records.'
+          : 'Business archived and deactivated successfully.',
+      data: {
+        _id: business._id,
+        isDeleted: true,
+        status: business.status,
+        preservedOrdersCount,
+      },
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });

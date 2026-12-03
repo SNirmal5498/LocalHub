@@ -1,17 +1,79 @@
 import { Router, Response } from 'express';
 import { Offer, Business } from '../db/db.js';
-import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
+import { isAdminRole } from '../middleware/rbac.js';
 import { formatCurrency } from '../utils/currency.js';
+import { isOfferCurrentlyValid } from '../utils/offerHelpers.js';
 
 const router = Router();
 
-// Get offers by business
-router.get('/business/:businessId', async (req, res) => {
+// Get marketplace-wide currently active & valid offers from approved active storefronts
+router.get('/', async (req, res) => {
   try {
-    const offers = await Offer.find({ business: req.params.businessId, isActive: true });
+    const limit = Math.min(24, Math.max(1, parseInt(String(req.query.limit || '6'), 10) || 6));
+    const activeBusinesses = await Business.find({
+      status: 'active',
+      isDeleted: { $ne: true },
+    });
+
+    const bizMap = new Map<string, any>(activeBusinesses.map(b => [String(b._id), b]));
+    const activeBizIds = Array.from(bizMap.keys());
+    if (activeBizIds.length === 0) {
+      return res.json({ success: true, data: [], count: 0 });
+    }
+
+    const candidateOffers = await Offer.find({
+      business: { $in: activeBizIds },
+      isActive: true,
+    }).sort({ createdAt: -1 });
+
+    const now = new Date();
+    const validOffers = candidateOffers
+      .filter(o => isOfferCurrentlyValid(o, now))
+      .slice(0, limit)
+      .map(o => {
+        const doc = typeof (o as any).toObject === 'function' ? (o as any).toObject() : { ...o };
+        const biz = bizMap.get(String(doc.business));
+        return {
+          ...doc,
+          businessName: biz?.name || 'Local Store',
+          businessSlug: biz?.slug || '',
+          businessCity: biz?.city || '',
+          businessLogo: biz?.logo || '',
+        };
+      });
+
     return res.json({
       success: true,
-      data: offers,
+      data: validOffers,
+      count: validOffers.length,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get valid offers by business (excludes expired offers and unapproved storefronts for public callers)
+router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const business = await Business.findById(req.params.businessId);
+    if (!business || business.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+
+    const isPrivilegedViewer =
+      req.user && (isAdminRole(req.user.role) || String(business.owner) === String(req.user._id));
+    if (business.status !== 'active' && !isPrivilegedViewer) {
+      return res.status(404).json({ success: false, message: 'Business offers unavailable.' });
+    }
+
+    const offers = await Offer.find({ business: req.params.businessId, isActive: true });
+    const now = new Date();
+    const filtered = isPrivilegedViewer ? offers : offers.filter(o => isOfferCurrentlyValid(o, now));
+
+    return res.json({
+      success: true,
+      data: filtered,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -94,8 +156,11 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    if (req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to add offers for this business.' });
+    }
+    if (!isAdminRole(req.user!.role) && business.status !== 'active') {
+      return res.status(403).json({ success: false, message: 'Storefront must be approved and active before managing offers.' });
     }
 
     const newOffer = await Offer.create({
@@ -132,14 +197,25 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
     }
 
     const business = await Business.findById(offer.business);
-    if (business && req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (!business) {
+      return res.status(404).json({ success: false, message: 'Associated business not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to edit this offer.' });
     }
+    if (!isAdminRole(req.user!.role) && business.status !== 'active') {
+      return res.status(403).json({ success: false, message: 'Storefront must be approved and active before managing offers.' });
+    }
 
+    if (req.body?.business !== undefined && String(req.body.business) !== String(offer.business)) {
+      return res.status(403).json({ success: false, message: 'Forbidden. Cannot reassign offer to another business.' });
+    }
+
+    const { business: _b, _id: _id, createdAt: _c, updatedAt: _u, ...safeBody } = req.body || {};
     const updated = await Offer.findByIdAndUpdate(req.params.id, {
-      ...req.body,
-      ...(req.body.couponCode ? { couponCode: req.body.couponCode.trim().toUpperCase() } : {}),
-      ...(req.body.discountValue !== undefined ? { discountValue: Number(req.body.discountValue) } : {}),
+      ...safeBody,
+      ...(safeBody.couponCode ? { couponCode: String(safeBody.couponCode).trim().toUpperCase() } : {}),
+      ...(safeBody.discountValue !== undefined ? { discountValue: Number(safeBody.discountValue) } : {}),
     });
 
     return res.json({
@@ -161,7 +237,10 @@ router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (r
     }
 
     const business = await Business.findById(offer.business);
-    if (business && req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (!business) {
+      return res.status(404).json({ success: false, message: 'Associated business not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to delete this offer.' });
     }
 

@@ -21,6 +21,7 @@ import messageRoutes from './server/routes/message.routes.js';
 import categoryRoutes from './server/routes/category.routes.js';
 import uploadRoutes from './server/routes/upload.routes.js';
 import { connectMongo } from './server/db/mongo.js';
+import { getJwtSecret } from './server/middleware/auth.js';
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
@@ -61,6 +62,9 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 async function startServer() {
   try {
+    // Validate required JWT secret configuration at startup
+    getJwtSecret();
+
     // Connect to real MongoDB via Mongoose
     await connectMongo();
 

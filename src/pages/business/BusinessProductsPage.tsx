@@ -3,8 +3,9 @@ import { useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Business, Product } from '../../types/index.js';
 import { ImageWithFallback } from '../../components/common/ImageWithFallback.js';
-import { Plus, Edit2, Trash2, Check, X, AlertCircle, Package, Image as ImageIcon } from 'lucide-react';
+import { Plus, Edit2, Trash2, Check, X, AlertCircle, Package, Image as ImageIcon, Layers } from 'lucide-react';
 import { formatCurrency } from '../../utils/currency.js';
+import { VariantManagerModal } from '../../components/business/VariantManagerModal.js';
 
 export const BusinessProductsPage: React.FC = () => {
   const { business } = useOutletContext<{ business: Business }>();
@@ -15,6 +16,8 @@ export const BusinessProductsPage: React.FC = () => {
   // Modal State
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [variantModalProduct, setVariantModalProduct] = useState<Product | null>(null);
+  const [configureVariantsNext, setConfigureVariantsNext] = useState(false);
 
   // Form State
   const [name, setName] = useState('');
@@ -65,6 +68,7 @@ export const BusinessProductsPage: React.FC = () => {
     setImageUrl('');
     setIsAvailable(true);
     setSku('');
+    setConfigureVariantsNext(false);
     setError(null);
     setModalOpen(true);
   };
@@ -80,6 +84,7 @@ export const BusinessProductsPage: React.FC = () => {
     setImageUrl(prod.images?.[0] || '');
     setIsAvailable(prod.isAvailable);
     setSku(prod.sku || '');
+    setConfigureVariantsNext(false);
     setError(null);
     setModalOpen(true);
   };
@@ -118,7 +123,10 @@ export const BusinessProductsPage: React.FC = () => {
 
     if (res.success) {
       setModalOpen(false);
-      loadProducts();
+      await loadProducts();
+      if (!editingProduct && configureVariantsNext && res.data) {
+        setVariantModalProduct(res.data as Product);
+      }
     } else {
       setError(res.message || 'Failed to save product.');
     }
@@ -212,11 +220,19 @@ export const BusinessProductsPage: React.FC = () => {
                           <span className="font-bold text-neutral-900 dark:text-white block">
                             {prod.name}
                           </span>
-                          {prod.sku && (
-                            <span className="text-[10px] font-mono text-neutral-400">
-                              SKU: {prod.sku}
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                            {prod.sku && (
+                              <span className="text-[10px] font-mono text-neutral-400">
+                                SKU: {prod.sku}
+                              </span>
+                            )}
+                            {prod.hasVariants && prod.variants && prod.variants.length > 0 && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                <Layers className="w-2.5 h-2.5" />
+                                {prod.variants.length} Variant{prod.variants.length === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -226,7 +242,18 @@ export const BusinessProductsPage: React.FC = () => {
                     </td>
 
                     <td className="py-3 px-4 font-bold text-neutral-900 dark:text-white tabular-nums">
-                      {formatCurrency(prod.price)}
+                      {prod.hasVariants &&
+                      prod.minVariantPrice !== null &&
+                      prod.minVariantPrice !== undefined &&
+                      prod.maxVariantPrice !== null &&
+                      prod.maxVariantPrice !== undefined &&
+                      prod.minVariantPrice !== prod.maxVariantPrice ? (
+                        <span>
+                          {formatCurrency(prod.minVariantPrice)} – {formatCurrency(prod.maxVariantPrice)}
+                        </span>
+                      ) : (
+                        formatCurrency(prod.price)
+                      )}
                     </td>
 
                     <td className="py-3 px-4 tabular-nums">
@@ -256,7 +283,15 @@ export const BusinessProductsPage: React.FC = () => {
                       </button>
                     </td>
 
-                    <td className="py-3 px-4 text-right space-x-2">
+                    <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+                      <button
+                        onClick={() => setVariantModalProduct(prod)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50"
+                        title="Manage product variants"
+                      >
+                        <Layers className="w-3 h-3" />
+                        <span>Variants</span>
+                      </button>
                       <button
                         onClick={() => openEditModal(prod)}
                         className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
@@ -462,6 +497,39 @@ export const BusinessProductsPage: React.FC = () => {
                 </label>
               </div>
 
+              {editingProduct?.hasVariants ? (
+                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-3">
+                  <div className="text-[11px] text-amber-900 dark:text-amber-200">
+                    <span className="font-bold block">This product uses variants</span>
+                    Variant pricing and stock are managed individually per option.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingProduct;
+                      setModalOpen(false);
+                      setVariantModalProduct(target);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 text-neutral-950 font-bold text-[11px] shrink-0"
+                  >
+                    Manage Variants
+                  </button>
+                </div>
+              ) : !editingProduct && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id="configureVariantsNext"
+                    checked={configureVariantsNext}
+                    onChange={e => setConfigureVariantsNext(e.target.checked)}
+                    className="rounded text-amber-500 focus:ring-amber-500"
+                  />
+                  <label htmlFor="configureVariantsNext" className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    Add product variants (Size, Colour, Weight, etc.) right after saving
+                  </label>
+                </div>
+              )}
+
               <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
                 <button
                   type="button"
@@ -481,6 +549,17 @@ export const BusinessProductsPage: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {variantModalProduct && (
+        <VariantManagerModal
+          product={variantModalProduct}
+          onClose={() => setVariantModalProduct(null)}
+          onProductUpdated={updated => {
+            setVariantModalProduct(updated);
+            setProducts(prev => prev.map(p => (p._id === updated._id ? updated : p)));
+          }}
+        />
       )}
     </div>
   );

@@ -4,6 +4,31 @@ import { User } from '../models/User.js';
 import { Category } from '../models/Category.js';
 
 let isConnected = false;
+let cachedTxSupport: { connectionId: number; supported: boolean } | null = null;
+
+/**
+ * Checks whether the connected MongoDB deployment supports multi-document ACID transactions
+ * (requires a replica set member or a mongos sharded router).
+ */
+export async function supportsMongoTransactions(): Promise<boolean> {
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+    cachedTxSupport = null;
+    return false;
+  }
+
+  if (cachedTxSupport && cachedTxSupport.connectionId === mongoose.connection.id) {
+    return cachedTxSupport.supported;
+  }
+
+  try {
+    const info = await mongoose.connection.db.admin().command({ hello: 1 });
+    const supported = Boolean(info?.setName) || info?.msg === 'isdbgrid';
+    cachedTxSupport = { connectionId: mongoose.connection.id, supported };
+    return supported;
+  } catch {
+    return false;
+  }
+}
 
 export async function connectMongo(): Promise<void> {
   if (isConnected) return;

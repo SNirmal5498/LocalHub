@@ -82,16 +82,22 @@ export const ContactBusinessModal: React.FC<ContactBusinessModalProps> = ({
         </div>
 
         {/* Quick Contact Info */}
-        <div className="grid grid-cols-2 gap-2 my-4 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 text-xs">
-          <div className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
-            <Phone className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className="truncate">{business.phone}</span>
+        {(business.phone || business.email) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 my-4 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 text-xs">
+            {business.phone && (
+              <div className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                <Phone className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="truncate">{business.phone}</span>
+              </div>
+            )}
+            {business.email && (
+              <div className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                <Mail className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="truncate">{business.email}</span>
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
-            <Mail className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className="truncate">{business.email}</span>
-          </div>
-        </div>
+        )}
 
         {success ? (
           <div className="py-8 text-center space-y-2">

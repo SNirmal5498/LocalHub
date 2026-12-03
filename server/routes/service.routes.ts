@@ -1,13 +1,27 @@
 import { Router, Response } from 'express';
 import { Service, Business } from '../db/db.js';
-import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
+import { isAdminRole } from '../middleware/rbac.js';
 
 const router = Router();
 
-// Get services by business
-router.get('/business/:businessId', async (req, res) => {
+// Get services by business (enforces approved storefront status and active services for public callers)
+router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const services = await Service.find({ business: req.params.businessId });
+    const business = await Business.findById(req.params.businessId);
+    if (!business || business.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+    const isPrivilegedViewer =
+      req.user && (isAdminRole(req.user.role) || String(business.owner) === String(req.user._id));
+    if (business.status !== 'active' && !isPrivilegedViewer) {
+      return res.status(404).json({ success: false, message: 'Business services unavailable.' });
+    }
+    const queryFilter: Record<string, any> = { business: req.params.businessId };
+    if (!isPrivilegedViewer) {
+      queryFilter.isAvailable = true;
+    }
+    const services = await Service.find(queryFilter);
     return res.json({
       success: true,
       data: services,
@@ -31,8 +45,11 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    if (req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to add services to this business.' });
+    }
+    if (!isAdminRole(req.user!.role) && business.status !== 'active') {
+      return res.status(403).json({ success: false, message: 'Storefront must be approved and active before managing services.' });
     }
 
     const newService = await Service.create({
@@ -65,13 +82,24 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
     }
 
     const business = await Business.findById(service.business);
-    if (business && req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (!business) {
+      return res.status(404).json({ success: false, message: 'Associated business not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to edit this service.' });
     }
+    if (!isAdminRole(req.user!.role) && business.status !== 'active') {
+      return res.status(403).json({ success: false, message: 'Storefront must be approved and active before managing services.' });
+    }
 
+    if (req.body?.business !== undefined && String(req.body.business) !== String(service.business)) {
+      return res.status(403).json({ success: false, message: 'Forbidden. Cannot reassign service to another business.' });
+    }
+
+    const { business: _b, _id: _id, createdAt: _c, updatedAt: _u, ...safeBody } = req.body || {};
     const updated = await Service.findByIdAndUpdate(req.params.id, {
-      ...req.body,
-      ...(req.body.price !== undefined ? { price: Number(req.body.price) } : {}),
+      ...safeBody,
+      ...(safeBody.price !== undefined ? { price: Number(safeBody.price) } : {}),
     });
 
     return res.json({
@@ -93,7 +121,10 @@ router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (r
     }
 
     const business = await Business.findById(service.business);
-    if (business && req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (!business) {
+      return res.status(404).json({ success: false, message: 'Associated business not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to delete this service.' });
     }
 

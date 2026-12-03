@@ -9,6 +9,7 @@ import {
   Star,
   Tags,
   BarChart,
+  Settings,
   Menu,
   X,
   ArrowLeft,
@@ -27,6 +28,7 @@ export const AdminDashboardLayout: React.FC = () => {
     { label: 'Platform Orders', icon: ShoppingBag, path: '/admin/orders' },
     { label: 'Review Moderation', icon: Star, path: '/admin/reviews' },
     { label: 'Categories', icon: Tags, path: '/admin/categories' },
+    { label: 'Settings', icon: Settings, path: '/admin/settings' },
   ];
 
   return (
@@ -46,7 +48,7 @@ export const AdminDashboardLayout: React.FC = () => {
               <Shield className="w-4 h-4" />
             </span>
             <span className="font-bold text-sm tracking-wide">
-              LocalHub Platform SuperAdmin
+              {user?.role === 'superadmin' ? 'LocalHub Platform SuperAdmin' : 'LocalHub Admin Console'}
             </span>
           </Link>
         </div>

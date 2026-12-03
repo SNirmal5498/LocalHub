@@ -103,7 +103,7 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({
     if (target.closest('a') || target.closest('button')) {
       return;
     }
-    navigate(`/business/${business.slug}`);
+    navigate(`/store/${business.slug}`);
   };
 
   const handleDirectionsClick = (e: React.MouseEvent) => {
@@ -170,7 +170,7 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({
           <div>
             <div className="flex items-start justify-between gap-2">
               <Link
-                to={`/business/${business.slug}`}
+                to={`/store/${business.slug}`}
                 className="text-lg font-bold text-neutral-900 dark:text-neutral-100 group-hover:text-amber-500 transition-colors line-clamp-1 focus:outline-hidden"
               >
                 {business.name}
@@ -248,7 +248,7 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({
 
           {/* Primary View Storefront Button */}
           <Link
-            to={`/business/${business.slug}`}
+            to={`/store/${business.slug}`}
             className="w-full py-2.5 px-4 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-bold flex items-center justify-center gap-2 hover:bg-amber-500 hover:text-neutral-950 dark:hover:bg-amber-400 dark:hover:text-neutral-950 transition-all duration-200 shadow-xs focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500"
           >
             <span>View Storefront</span>

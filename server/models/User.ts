@@ -1,27 +1,76 @@
 import mongoose, { Schema } from 'mongoose';
 
+export type UserStatus = 'active' | 'suspended' | 'disabled';
+
+export interface IUserAddress {
+  _id?: string;
+  fullName: string;
+  phone: string;
+  houseNumber: string;
+  street: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  landmark?: string;
+  addressType: 'Home' | 'Work' | 'Other';
+  label?: string;
+  isDefault?: boolean;
+}
+
 export interface IUser {
   _id: string;
   name: string;
   email: string;
   phone?: string;
   password: string;
-  role: 'customer' | 'owner' | 'business_owner' | 'admin';
+  role: 'customer' | 'owner' | 'business_owner' | 'admin' | 'superadmin';
+  status?: UserStatus;
   profileImage?: string;
   favorites: string[];
+  addresses?: IUserAddress[];
+  tokenVersion?: number;
+  passwordResetTokenHash?: string | null;
+  passwordResetExpiresAt?: Date | null;
+  passwordChangedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const AddressSchema = new Schema<IUserAddress>(
+  {
+    _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
+    fullName: { type: String, required: true, trim: true },
+    phone: { type: String, required: true, trim: true },
+    houseNumber: { type: String, required: true, trim: true },
+    street: { type: String, required: true, trim: true },
+    city: { type: String, required: true, trim: true },
+    state: { type: String, required: true, trim: true },
+    postalCode: { type: String, required: true, trim: true },
+    country: { type: String, required: true, default: 'India', trim: true },
+    landmark: { type: String, default: '', trim: true },
+    addressType: { type: String, enum: ['Home', 'Work', 'Other'], default: 'Home' },
+    label: { type: String, default: '', trim: true },
+    isDefault: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
 
 const UserSchema = new Schema<IUser>({
   _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   phone: { type: String, default: '' },
-  password: { type: String, required: true },
-  role: { type: String, enum: ['customer', 'owner', 'business_owner', 'admin'], default: 'customer' },
+  password: { type: String, required: true, select: false },
+  role: { type: String, enum: ['customer', 'owner', 'business_owner', 'admin', 'superadmin'], default: 'customer' },
+  status: { type: String, enum: ['active', 'suspended', 'disabled'], default: 'active', index: true },
   profileImage: { type: String, default: '' },
   favorites: [{ type: String }],
+  addresses: { type: [AddressSchema], default: [] },
+  tokenVersion: { type: Number, default: 0 },
+  passwordResetTokenHash: { type: String, default: null, select: false, index: true },
+  passwordResetExpiresAt: { type: Date, default: null, select: false },
+  passwordChangedAt: { type: Date, default: null },
 }, {
   timestamps: true,
   toJSON: { virtuals: true },

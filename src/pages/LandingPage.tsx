@@ -1,9 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Business, Category } from '../types/index.js';
+import { useAuth } from '../context/AuthContext.js';
+import { Business, Category, Offer, Product } from '../types/index.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { RatingStars } from '../components/common/RatingStars.js';
+import { ProductCard } from '../components/storefront/ProductCard.js';
+import { formatCurrency } from '../utils/currency.js';
+import { getUserCurrentLocation, formatDistance } from '../utils/location.js';
 import {
   Search,
   Store,
@@ -15,49 +19,133 @@ import {
   ArrowRight,
   TrendingUp,
   MapPin,
-  Clock,
   ShieldCheck,
-  CheckCircle2,
   ChevronRight,
   Zap,
+  Tag,
+  Clock,
+  Compass,
+  AlertTriangle,
+  RefreshCw,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+
   const [searchQuery, setSearchQuery] = useState('');
   const [featuredBusinesses, setFeaturedBusinesses] = useState<Business[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [recentProducts, setRecentProducts] = useState<Product[]>([]);
+  const [popularProducts, setPopularProducts] = useState<Product[]>([]);
+  const [activeOffers, setActiveOffers] = useState<Offer[]>([]);
+  const [nearbyBusinesses, setNearbyBusinesses] = useState<Business[]>([]);
+  const [locatingNearby, setLocatingNearby] = useState(false);
+  const [nearbyNote, setNearbyNote] = useState<string | null>(null);
+  const [copiedOfferId, setCopiedOfferId] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
+
+  const loadHomepageData = useCallback(async () => {
+    setLoading(true);
+    setLoadErrors([]);
+    try {
+      const [bizRes, catRes, recentRes, popularRes, offersRes] = await Promise.all([
+        api.getBusinesses({ sort: 'rating', limit: 6 }),
+        api.getCategories(),
+        api.getMarketplaceProducts({ sort: 'recent', limit: 8 }),
+        api.getMarketplaceProducts({ sort: 'popular', limit: 4 }),
+        api.getActiveOffers({ limit: 4 }),
+      ]);
+
+      const errs: string[] = [];
+
+      if (bizRes.success && Array.isArray(bizRes.data)) {
+        setFeaturedBusinesses(bizRes.data);
+      } else {
+        setFeaturedBusinesses([]);
+        errs.push('featured businesses');
+      }
+
+      if (catRes.success && Array.isArray(catRes.data)) {
+        setCategories(catRes.data);
+      } else {
+        setCategories([]);
+        errs.push('categories');
+      }
+
+      if (recentRes.success && Array.isArray(recentRes.data)) {
+        setRecentProducts(recentRes.data);
+      } else {
+        setRecentProducts([]);
+        errs.push('products');
+      }
+
+      if (popularRes.success && Array.isArray(popularRes.data)) {
+        setPopularProducts(popularRes.data);
+      } else {
+        setPopularProducts([]);
+      }
+
+      if (offersRes.success && Array.isArray(offersRes.data)) {
+        setActiveOffers(offersRes.data);
+      } else {
+        setActiveOffers([]);
+      }
+
+      setLoadErrors(errs);
+    } catch {
+      setLoadErrors(['marketplace data']);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    async function loadData() {
-      try {
-        const [bizRes, catRes] = await Promise.all([
-          api.getBusinesses({ sort: 'rating' }),
-          api.getCategories(),
-        ]);
-        if (bizRes.success && bizRes.data) {
-          setFeaturedBusinesses(bizRes.data.slice(0, 3));
-        }
-        if (catRes.success && catRes.data) {
-          setCategories(catRes.data);
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadData();
-  }, []);
+    loadHomepageData();
+  }, [loadHomepageData]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    if (searchQuery.trim()) {
-      navigate(`/businesses?q=${encodeURIComponent(searchQuery.trim())}`);
-    } else {
-      navigate('/businesses');
+    const trimmed = searchQuery.trim();
+    navigate(trimmed ? `/products?q=${encodeURIComponent(trimmed)}` : '/products');
+  };
+
+  const handleFindNearby = async () => {
+    if (locatingNearby) return;
+    setLocatingNearby(true);
+    setNearbyNote(null);
+    const coords = await getUserCurrentLocation(5000);
+    if (!coords) {
+      setLocatingNearby(false);
+      setNearbyNote('Location permission unavailable. Browse storefronts by city or category instead.');
+      return;
     }
+
+    const res = await api.getBusinesses({
+      sort: 'distance',
+      lat: coords.latitude,
+      lng: coords.longitude,
+      limit: 3,
+    });
+    setLocatingNearby(false);
+
+    if (res.success && Array.isArray(res.data) && res.data.length > 0) {
+      setNearbyBusinesses(res.data);
+    } else {
+      setNearbyBusinesses([]);
+      setNearbyNote('No verified businesses with map coordinates were found near your location yet.');
+    }
+  };
+
+  const handleCopyCoupon = (offer: Offer) => {
+    if (!offer.couponCode) return;
+    navigator.clipboard.writeText(offer.couponCode);
+    setCopiedOfferId(offer._id);
+    setTimeout(() => setCopiedOfferId(null), 2000);
   };
 
   const getCategoryIcon = (iconName?: string, catName?: string) => {
@@ -84,25 +172,41 @@ export const LandingPage: React.FC = () => {
     return <Store className="w-5 h-5 text-neutral-500" />;
   };
 
+  const merchantCtaHref =
+    user && ['owner', 'business_owner'].includes(user.role)
+      ? '/business/dashboard'
+      : user && user.role === 'customer'
+        ? (user.ownedBusinessesSummary?.count || 0) > 0
+          ? '/merchant/status'
+          : '/merchant/apply'
+        : '/business/register';
+
+  const merchantCtaLabel =
+    user && ['owner', 'business_owner'].includes(user.role)
+      ? 'Open Merchant Portal'
+      : user && user.role === 'customer' && (user.ownedBusinessesSummary?.count || 0) > 0
+        ? 'Check Application Status'
+        : 'Become a Merchant';
+
   return (
-    <div className="space-y-16 sm:space-y-24 pb-16">
-      {/* Hero Section */}
+    <div className="space-y-16 sm:space-y-20 pb-16">
+      {/* B. Hero Section */}
       <section className="relative pt-12 sm:pt-20 pb-8 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
         <div className="text-center max-w-3xl mx-auto space-y-6">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs font-semibold">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>The Modern Marketplace for Neighbourhood Commerce</span>
+            <span>Discover Trusted Neighbourhood Commerce on LocalHub</span>
           </div>
 
           <h1 className="text-4xl sm:text-6xl font-black tracking-tight text-neutral-900 dark:text-white leading-[1.1] text-balance">
-            Bring Your Local Business Online
+            Shop Local Products &amp; Verified Stores Near You
           </h1>
 
           <p className="text-base sm:text-lg text-neutral-600 dark:text-neutral-300 leading-relaxed max-w-2xl mx-auto text-balance">
-            Create your digital storefront, showcase your products and services, connect with local customers, and grow your business — without building or maintaining a separate website.
+            Explore fresh neighbourhood baked goods, electronics repairs, boutiques, groceries, and special local offers — for fast pickup or direct doorstep delivery.
           </p>
 
-          {/* Interactive Search Bar */}
+          {/* Prominent Search Bar */}
           <form
             onSubmit={handleSearch}
             className="pt-2 max-w-xl mx-auto flex items-center bg-white dark:bg-neutral-900 p-2 rounded-2xl border border-neutral-300 dark:border-neutral-700 shadow-lg focus-within:ring-2 focus-within:ring-amber-500"
@@ -114,7 +218,8 @@ export const LandingPage: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search bakery cakes, mobile repair, clothes, salons..."
+              placeholder="Search products, bakeries, repairs, shops, or cities..."
+              aria-label="Search marketplace products and businesses"
               className="flex-1 px-3 py-2 text-sm bg-transparent border-none text-neutral-900 dark:text-white focus:outline-hidden"
             />
             <button
@@ -131,20 +236,39 @@ export const LandingPage: React.FC = () => {
               to="/businesses"
               className="px-6 py-3 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 font-bold text-sm hover:opacity-90 transition-opacity flex items-center gap-2 shadow-md"
             >
-              Explore Businesses <ArrowRight className="w-4 h-4" />
+              Explore Stores &amp; Products <ArrowRight className="w-4 h-4" />
             </Link>
 
             <Link
-              to="/business/register"
+              to={merchantCtaHref}
               className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-colors flex items-center gap-2"
             >
-              <Store className="w-4 h-4" /> Create Your Business
+              <Store className="w-4 h-4" /> {merchantCtaLabel}
             </Link>
           </div>
         </div>
       </section>
 
-      {/* Business Categories Row */}
+      {/* Non-blocking API error alert with retry */}
+      {loadErrors.length > 0 && !loading && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Some marketplace sections ({loadErrors.join(', ')}) could not be loaded cleanly.</span>
+            </div>
+            <button
+              type="button"
+              onClick={loadHomepageData}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-neutral-950 font-bold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Retry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* C. Category Discovery */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between mb-6">
           <div>
@@ -152,7 +276,7 @@ export const LandingPage: React.FC = () => {
               Browse by Category
             </h2>
             <p className="text-xs text-neutral-500">
-              Find verified independent stores and service artisans
+              Find verified independent stores and local products
             </p>
           </div>
           <Link
@@ -172,20 +296,17 @@ export const LandingPage: React.FC = () => {
               </div>
             ))}
           </div>
+        ) : categories.length === 0 ? (
+          <div className="p-8 text-center rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500">
+            No active categories available right now. Check back soon or explore all stores directly.
+          </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {(categories.length > 0 ? categories : [
-              { _id: 'cat-1', name: 'Food & Bakery', slug: 'food-bakery', icon: 'Cake', isActive: true },
-              { _id: 'cat-2', name: 'Tech & Repairs', slug: 'tech-repairs', icon: 'Wrench', isActive: true },
-              { _id: 'cat-3', name: 'Apparel & Boutique', slug: 'apparel-boutique', icon: 'Shirt', isActive: true },
-              { _id: 'cat-4', name: 'Beauty & Wellness', slug: 'beauty-wellness', icon: 'Sparkles', isActive: true },
-              { _id: 'cat-5', name: 'Home & Crafts', slug: 'home-crafts', icon: 'Store', isActive: true },
-              { _id: 'cat-6', name: 'Grocery & Artisanal', slug: 'grocery-artisanal', icon: 'Store', isActive: true },
-            ]).map(cat => (
+            {categories.slice(0, 6).map(cat => (
               <Link
                 key={cat._id}
-                to={`/businesses?category=${encodeURIComponent(cat.name)}`}
-                className="group p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 hover:border-amber-500/80 dark:hover:border-amber-500/80 transition-all flex flex-col items-center text-center space-y-2.5 shadow-2xs hover:shadow-xs"
+                to={`/categories/${cat.slug}`}
+                className="group p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 hover:border-amber-500/80 dark:hover:border-amber-500/80 transition-all flex flex-col items-center text-center space-y-2 shadow-2xs hover:shadow-xs"
               >
                 <div className="p-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 group-hover:bg-amber-50 dark:group-hover:bg-amber-950/40 transition-colors">
                   {getCategoryIcon(cat.icon, cat.name)}
@@ -193,55 +314,65 @@ export const LandingPage: React.FC = () => {
                 <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors line-clamp-1">
                   {cat.name}
                 </span>
+                <span className="text-[11px] text-neutral-400">
+                  {typeof cat.productCount === 'number' && cat.productCount > 0
+                    ? `${cat.productCount} product${cat.productCount === 1 ? '' : 's'}`
+                    : `${cat.businessCount || 0} store${(cat.businessCount || 0) === 1 ? '' : 's'}`}
+                </span>
               </Link>
             ))}
           </div>
         )}
       </section>
 
-      {/* Featured Local Stores */}
+      {/* D. Featured Businesses (Approved & Active Only) */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between mb-8">
+        <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-white">
-              Featured Neighbourhood Storefronts
+              Featured Verified Storefronts
             </h2>
             <p className="text-xs sm:text-sm text-neutral-500">
-              Handcrafted goods, same-day repairs, and artisanal foods ready for local pickup or delivery
+              Approved local shops and service providers ready for pickup or neighbourhood delivery
             </p>
           </div>
           <Link
             to="/businesses"
-            className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
+            className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 shrink-0"
           >
             View all <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 
-        {featuredBusinesses.length === 0 ? (
-          <div className="py-16 text-center rounded-3xl border border-dashed border-neutral-200 dark:border-neutral-800 p-8 space-y-3">
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {[1, 2, 3].map(i => (
+              <div key={i} className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 overflow-hidden animate-pulse">
+                <div className="aspect-16/9 bg-neutral-200 dark:bg-neutral-800" />
+                <div className="p-5 space-y-3">
+                  <div className="h-4 w-1/2 bg-neutral-200 dark:bg-neutral-800 rounded" />
+                  <div className="h-3 w-full bg-neutral-200 dark:bg-neutral-800 rounded" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : featuredBusinesses.length === 0 ? (
+          <div className="py-14 text-center rounded-3xl border border-dashed border-neutral-200 dark:border-neutral-800 p-8 space-y-3">
             <Store className="w-10 h-10 mx-auto text-neutral-400" />
             <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-              No businesses found.
+              No active businesses listed yet
             </h3>
             <p className="text-xs text-neutral-500 max-w-md mx-auto">
-              Be the first local merchant, bakery, or service shop to launch an online storefront in your neighbourhood.
+              Verified neighbourhood stores will appear here once approved.
             </p>
-            <div className="pt-2">
-              <Link
-                to="/register"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs transition-colors shadow-xs"
-              >
-                Register Your Business <ArrowRight className="w-4 h-4" />
-              </Link>
-            </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {featuredBusinesses.map(biz => (
-              <div
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {featuredBusinesses.slice(0, 6).map(biz => (
+              <Link
                 key={biz._id}
-                className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 overflow-hidden flex flex-col group hover:border-neutral-300 dark:hover:border-neutral-700 transition-all"
+                to={`/store/${biz.slug}`}
+                className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 overflow-hidden flex flex-col group hover:border-amber-500/60 dark:hover:border-amber-500/60 transition-all shadow-2xs hover:shadow-sm"
               >
                 <div className="relative aspect-16/9 bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
                   <ImageWithFallback
@@ -253,13 +384,24 @@ export const LandingPage: React.FC = () => {
                   <div className="absolute top-3 right-3 px-2 py-0.5 rounded-md bg-white/90 dark:bg-neutral-900/90 text-neutral-900 dark:text-white text-[11px] font-bold shadow-xs">
                     {biz.isOpen ? 'Open Now' : 'Closed'}
                   </div>
+                  {biz.logo && (
+                    <div className="absolute bottom-3 left-3 w-10 h-10 rounded-xl overflow-hidden bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 shadow-sm">
+                      <img src={biz.logo} alt={`${biz.name} logo`} className="w-full h-full object-cover" />
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs text-neutral-500">
                       <span>{biz.category}</span>
-                      <RatingStars rating={biz.rating} reviewCount={biz.reviewCount} size="sm" />
+                      {(biz.reviewCount || 0) > 0 && (biz.rating || 0) > 0 ? (
+                        <RatingStars rating={biz.rating} reviewCount={biz.reviewCount} size="sm" />
+                      ) : (
+                        <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                          Verified Store
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="font-bold text-lg text-neutral-900 dark:text-white group-hover:text-amber-500 transition-colors">
@@ -274,16 +416,193 @@ export const LandingPage: React.FC = () => {
                   <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
                     <div className="flex items-center gap-1.5 text-xs text-neutral-500">
                       <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      <span className="truncate max-w-[140px]">{biz.city}, {biz.state}</span>
+                      <span className="truncate max-w-[160px]">
+                        {biz.city}{biz.state ? `, ${biz.state}` : ''}
+                      </span>
                     </div>
 
-                    <Link
-                      to={`/business/${biz.slug}`}
-                      className="px-3.5 py-1.5 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 dark:hover:text-black transition-colors"
-                    >
+                    <span className="px-3.5 py-1.5 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold group-hover:bg-amber-500 group-hover:text-black dark:group-hover:bg-amber-400 transition-colors">
                       View Store
-                    </Link>
+                    </span>
                   </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* G1. Genuine Order-Ranked Popular Products (shown only when real sales history exists) */}
+      {popularProducts.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                <TrendingUp className="w-5 h-5 text-amber-500" />
+                Popular Products
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-500">
+                Most ordered available items from verified neighbourhood shops
+              </p>
+            </div>
+            <Link
+              to="/products?sort=popular"
+              className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
+            >
+              View all popular <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {popularProducts.map(prod => (
+              <ProductCard
+                key={prod._id}
+                product={prod}
+                badgeText={prod.soldCount ? `${prod.soldCount} ordered` : undefined}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* E & G2. Featured & Recently Added Products */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-white">
+              Fresh Marketplace Products
+            </h2>
+            <p className="text-xs sm:text-sm text-neutral-500">
+              In-stock items newly added by approved local merchants in {formatCurrency(0).charAt(0)} INR
+            </p>
+          </div>
+          <Link
+            to="/products?sort=recent"
+            className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
+          >
+            Explore all products <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {[1, 2, 3, 4].map(i => (
+              <div key={i} className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 overflow-hidden animate-pulse">
+                <div className="aspect-4/3 bg-neutral-200 dark:bg-neutral-800" />
+                <div className="p-4 space-y-2.5">
+                  <div className="h-3 w-1/3 bg-neutral-200 dark:bg-neutral-800 rounded" />
+                  <div className="h-4 w-3/4 bg-neutral-200 dark:bg-neutral-800 rounded" />
+                  <div className="h-6 w-1/2 bg-neutral-200 dark:bg-neutral-800 rounded pt-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : recentProducts.length === 0 ? (
+          <div className="p-10 text-center rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500">
+            No purchasable products are available right now. Check back soon as local stores update inventory.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {recentProducts.slice(0, 8).map(prod => (
+              <ProductCard key={prod._id} product={prod} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* F. Active Offers and Promotions */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+              <Tag className="w-5 h-5 text-amber-500" />
+              Active Offers &amp; Promotions
+            </h2>
+            <p className="text-xs sm:text-sm text-neutral-500">
+              Valid coupons and specials currently active across local storefronts
+            </p>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {[1, 2].map(i => (
+              <div key={i} className="h-28 rounded-2xl bg-neutral-200 dark:bg-neutral-800 animate-pulse" />
+            ))}
+          </div>
+        ) : activeOffers.length === 0 ? (
+          <div className="p-8 text-center rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500">
+            No active promotions available at the moment.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {activeOffers.map(offer => (
+              <div
+                key={offer._id}
+                className="rounded-2xl border border-dashed border-amber-300 dark:border-amber-800/80 bg-amber-50/50 dark:bg-amber-950/20 p-5 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5" />
+                      {offer.discountType === 'percentage'
+                        ? `${offer.discountValue}% Off`
+                        : `${formatCurrency(offer.discountValue)} Flat Discount`}
+                    </span>
+
+                    {offer.couponCode && (
+                      <div className="flex items-center gap-1">
+                        <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100">
+                          {offer.couponCode}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCoupon(offer)}
+                          className="p-1 text-neutral-400 hover:text-amber-600"
+                          title="Copy coupon code"
+                        >
+                          {copiedOfferId === offer._id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <h3 className="font-bold text-sm text-neutral-900 dark:text-white">
+                    {offer.title}
+                  </h3>
+                  {offer.description && (
+                    <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2">
+                      {offer.description}
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-amber-200/60 dark:border-amber-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {offer.businessName && (
+                      <span className="font-semibold text-neutral-700 dark:text-neutral-300 flex items-center gap-1">
+                        <Store className="w-3 h-3 text-amber-500" /> {offer.businessName}
+                      </span>
+                    )}
+                    {offer.endDate && (
+                      <span className="flex items-center gap-1">
+                        <Clock className="w-3 h-3" /> Expires {new Date(offer.endDate).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
+
+                  {offer.businessSlug && (
+                    <Link
+                      to={`/store/${offer.businessSlug}`}
+                      className="font-bold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
+                    >
+                      Visit Store <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  )}
                 </div>
               </div>
             ))}
@@ -291,15 +610,67 @@ export const LandingPage: React.FC = () => {
         )}
       </section>
 
-      {/* Features Section */}
-      <section className="bg-neutral-100/70 dark:bg-neutral-900/50 py-16 border-y border-neutral-200/80 dark:border-neutral-800">
+      {/* G3. Nearby Businesses (Real Geolocation Only, Opt-In) */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 space-y-5 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-black text-neutral-900 dark:text-white flex items-center gap-2">
+                <Compass className="w-5 h-5 text-amber-500" />
+                Nearby Storefronts
+              </h2>
+              <p className="text-xs text-neutral-500">
+                Use your current location to measure distance to verified local storefronts
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleFindNearby}
+              disabled={locatingNearby}
+              className="px-4 py-2 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 font-bold text-xs inline-flex items-center gap-1.5 hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 transition-colors disabled:opacity-50"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              {locatingNearby ? 'Detecting Location...' : nearbyBusinesses.length > 0 ? 'Refresh Nearby' : 'Find Nearby Stores'}
+            </button>
+          </div>
+
+          {nearbyNote && (
+            <p className="text-xs text-neutral-500">{nearbyNote}</p>
+          )}
+
+          {nearbyBusinesses.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {nearbyBusinesses.map(biz => (
+                <Link
+                  key={biz._id}
+                  to={`/store/${biz.slug}`}
+                  className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 hover:border-amber-500/70 transition-colors flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="font-bold text-sm text-neutral-900 dark:text-white truncate">{biz.name}</h3>
+                    <p className="text-[11px] text-neutral-500 truncate">{biz.category} · {biz.city}</p>
+                  </div>
+                  {typeof biz.distanceKm === 'number' && (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-bold text-[11px] shrink-0">
+                      {formatDistance(biz.distanceKm)}
+                    </span>
+                  )}
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Merchant Value Features Section */}
+      <section className="bg-neutral-100/70 dark:bg-neutral-900/50 py-14 border-y border-neutral-200/80 dark:border-neutral-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-2xl mx-auto space-y-3 mb-12">
+          <div className="text-center max-w-2xl mx-auto space-y-3 mb-10">
             <h2 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white">
-              Everything Your Business Needs to Thrive
+              Built for Neighbourhood Commerce
             </h2>
             <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400">
-              A comprehensive commerce stack tailored specifically for local brick-and-mortar stores and service providers.
+              Connecting local buyers with verified community merchants through seamless ordering and real-time pickup or delivery.
             </p>
           </div>
 
@@ -309,22 +680,10 @@ export const LandingPage: React.FC = () => {
                 <Store className="w-5 h-5" />
               </div>
               <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                Digital Storefront
+                Verified Digital Storefronts
               </h3>
               <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                A custom URL (/business/your-name), operating hours, photo gallery, location map, and full contact details.
-              </p>
-            </div>
-
-            <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-600 flex items-center justify-center font-bold">
-                <ShoppingBag className="w-5 h-5" />
-              </div>
-              <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                Products & Services
-              </h3>
-              <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                Add catalog items with photos, real-time inventory tracking, promotional discounts, and service bookings.
+                Every featured business passes platform onboarding verification before listing publicly.
               </p>
             </div>
 
@@ -333,10 +692,10 @@ export const LandingPage: React.FC = () => {
                 <Zap className="w-5 h-5" />
               </div>
               <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                Live Order Management
+                Live Stock &amp; Fast Fulfilment
               </h3>
               <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                Receive customer orders instantly with pickup and delivery options, step-by-step status transitions, and customer notifications.
+                Accurate real-time inventory availability with clear pickup and local delivery options.
               </p>
             </div>
 
@@ -345,90 +704,12 @@ export const LandingPage: React.FC = () => {
                 <ShieldCheck className="w-5 h-5" />
               </div>
               <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                Verified Reviews & Trust
+                Authentic Customer Reviews
               </h3>
               <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                Collect authentic customer ratings and respond directly to build long-term neighbourhood loyalty.
+                Transparent store ratings from local orders help you choose trusted community shops.
               </p>
             </div>
-
-            <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 flex items-center justify-center font-bold">
-                <TrendingUp className="w-5 h-5" />
-              </div>
-              <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                Business Analytics
-              </h3>
-              <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                Track gross sales, daily order trends, repeat customers, and popular items with clean visual Recharts.
-              </p>
-            </div>
-
-            <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center font-bold">
-                <MapPin className="w-5 h-5" />
-              </div>
-              <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                OpenStreetMap Discovery
-              </h3>
-              <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                Interactive neighbourhood map locator allowing nearby customers to discover you and get 1-click driving directions.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* How It Works */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="text-center max-w-2xl mx-auto space-y-2 mb-12">
-          <h2 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white">
-            How LocalHub Works
-          </h2>
-          <p className="text-xs sm:text-sm text-neutral-500">
-            Four simple steps from signup to receiving your first neighbourhood order
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-            <span className="text-3xl font-black text-amber-500 font-mono">01</span>
-            <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-              Create Your Business
-            </h3>
-            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Register in under 2 minutes. Enter your business name, address, hours, and branding.
-            </p>
-          </div>
-
-          <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-            <span className="text-3xl font-black text-amber-500 font-mono">02</span>
-            <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-              Add Products & Services
-            </h3>
-            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              List baked goods, apparel, tech repair menus, or salon appointments with pricing.
-            </p>
-          </div>
-
-          <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-            <span className="text-3xl font-black text-amber-500 font-mono">03</span>
-            <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-              Share Your Storefront
-            </h3>
-            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Share your direct store link on Instagram, WhatsApp, or Google Business profile.
-            </p>
-          </div>
-
-          <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-3">
-            <span className="text-3xl font-black text-amber-500 font-mono">04</span>
-            <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-              Fulfill Orders & Connect
-            </h3>
-            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Accept orders, update preparation status, and receive ratings from satisfied local patrons.
-            </p>
           </div>
         </div>
       </section>
@@ -441,14 +722,14 @@ export const LandingPage: React.FC = () => {
               Ready to take your local business online?
             </h2>
             <p className="text-neutral-400 text-xs sm:text-base leading-relaxed text-balance">
-              Join dozens of passionate bakeries, repair technicians, and neighbourhood boutiques thriving on LocalHub today.
+              Apply to launch your verified digital storefront and accept neighbourhood orders in minutes.
             </p>
             <div className="pt-4 flex flex-wrap items-center justify-center gap-3">
               <Link
-                to="/business/register"
+                to={merchantCtaHref}
                 className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-colors"
               >
-                Create Your Business Now
+                {merchantCtaLabel}
               </Link>
               <Link
                 to="/businesses"

@@ -42,4 +42,6 @@ const ReviewSchema = new Schema<IReview>({
   toObject: { virtuals: true },
 });
 
+ReviewSchema.index({ business: 1, status: 1, createdAt: -1 });
+
 export const Review = mongoose.models.Review || mongoose.model<IReview>('Review', ReviewSchema);

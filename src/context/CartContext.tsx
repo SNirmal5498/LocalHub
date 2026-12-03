@@ -1,10 +1,38 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Product } from '../types/index.js';
+import { Product, ProductVariant } from '../types/index.js';
 import { api } from '../services/api.js';
 
 export interface CartItem {
   product: Product;
+  variant?: ProductVariant | null;
   quantity: number;
+}
+
+export function getCartItemKey(productId: string, variantId?: string | null): string {
+  return variantId ? `${productId}::${variantId}` : productId;
+}
+
+export function getCartItemUnitPrice(item: CartItem): { price: number; originalPrice: number; hasDiscount: boolean } {
+  if (item.variant) {
+    const hasDiscount =
+      item.variant.discountPrice !== null &&
+      item.variant.discountPrice !== undefined &&
+      item.variant.discountPrice < item.variant.price;
+    return {
+      price: hasDiscount ? Number(item.variant.discountPrice) : Number(item.variant.price),
+      originalPrice: Number(item.variant.price),
+      hasDiscount,
+    };
+  }
+  const hasDiscount =
+    item.product.discountPrice !== null &&
+    item.product.discountPrice !== undefined &&
+    item.product.discountPrice < item.product.price;
+  return {
+    price: hasDiscount ? Number(item.product.discountPrice) : Number(item.product.price),
+    originalPrice: Number(item.product.price),
+    hasDiscount,
+  };
 }
 
 interface CartContextType {
@@ -18,9 +46,14 @@ interface CartContextType {
   total: number;
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
-  addToCart: (product: Product, quantity?: number, businessName?: string) => { success: boolean; message?: string };
-  updateQuantity: (productId: string, quantity: number) => void;
-  removeFromCart: (productId: string) => void;
+  addToCart: (
+    product: Product,
+    quantity?: number,
+    businessName?: string,
+    variant?: ProductVariant | null
+  ) => { success: boolean; message?: string };
+  updateQuantity: (itemKey: string, quantity: number) => void;
+  removeFromCart: (itemKey: string) => void;
   clearCart: () => void;
   applyCoupon: (code: string) => Promise<{ success: boolean; message?: string; discount?: number }>;
   removeCoupon: () => void;
@@ -75,62 +108,109 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [items, businessId, businessName]);
 
   const subtotal = items.reduce((sum, item) => {
-    const price = item.product.discountPrice !== null && item.product.discountPrice !== undefined
-      ? item.product.discountPrice
-      : item.product.price;
+    const { price } = getCartItemUnitPrice(item);
     return sum + price * item.quantity;
   }, 0);
 
   const total = Math.max(0, subtotal - discount);
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
-  const addToCart = (product: Product, quantity = 1, bName?: string) => {
+  const addToCart = (
+    product: Product,
+    quantity = 1,
+    bName?: string,
+    variant?: ProductVariant | null
+  ) => {
+    const productHasVariants = Boolean(
+      product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+    );
+
     if (!product.isAvailable) {
+      return { success: false, message: 'This item is currently unavailable.' };
+    }
+
+    if (productHasVariants) {
+      if (!variant) {
+        return { success: false, message: 'Please select a variant before adding to cart.' };
+      }
+      if (variant.isActive === false || variant.stock <= 0) {
+        return { success: false, message: `Selected variant "${variant.name}" is out of stock.` };
+      }
+    } else if (product.stock !== undefined && product.stock <= 0) {
       return { success: false, message: 'This item is currently out of stock.' };
     }
 
+    const normalizedVariant = productHasVariants ? variant || null : null;
+    const maxStock = normalizedVariant ? normalizedVariant.stock : product.stock;
+
     // Check if adding from another business
     if (businessId && businessId !== product.business && items.length > 0) {
-      setItems([{ product, quantity }]);
+      if (maxStock !== undefined && quantity > maxStock) {
+        return {
+          success: false,
+          message: `Only ${maxStock} unit${maxStock === 1 ? '' : 's'} available in stock.`,
+        };
+      }
+      setItems([{ product, variant: normalizedVariant, quantity }]);
       setBusinessId(product.business);
-      setBusinessName(bName || 'Local Store');
+      setBusinessName(bName || product.businessName || 'Local Store');
       setCouponCode(null);
       setDiscount(0);
       setIsCartOpen(true);
-      return { success: true, message: `Cart updated with items from ${bName || 'new store'}.` };
+      return {
+        success: true,
+        message: `Cart updated with items from ${bName || product.businessName || 'new store'}.`,
+      };
+    }
+
+    const targetKey = getCartItemKey(product._id, normalizedVariant?._id);
+    const existing = items.find(
+      item => getCartItemKey(item.product._id, item.variant?._id) === targetKey
+    );
+    const desiredQty = (existing?.quantity || 0) + quantity;
+    if (maxStock !== undefined && desiredQty > maxStock) {
+      return {
+        success: false,
+        message: `Only ${maxStock} unit${maxStock === 1 ? '' : 's'} available in stock.`,
+      };
     }
 
     setBusinessId(product.business);
     if (bName) setBusinessName(bName);
 
     setItems(prev => {
-      const existing = prev.find(item => item.product._id === product._id);
-      if (existing) {
-        const newQty = existing.quantity + quantity;
-        if (product.stock !== undefined && newQty > product.stock) {
+      const existingPrev = prev.find(
+        item => getCartItemKey(item.product._id, item.variant?._id) === targetKey
+      );
+      if (existingPrev) {
+        const newQty = existingPrev.quantity + quantity;
+        if (maxStock !== undefined && newQty > maxStock) {
           return prev;
         }
         return prev.map(item =>
-          item.product._id === product._id ? { ...item, quantity: newQty } : item
+          getCartItemKey(item.product._id, item.variant?._id) === targetKey
+            ? { ...item, product, variant: normalizedVariant, quantity: newQty }
+            : item
         );
       }
-      return [...prev, { product, quantity }];
+      return [...prev, { product, variant: normalizedVariant, quantity }];
     });
 
     setIsCartOpen(true);
     return { success: true };
   };
 
-  const updateQuantity = (productId: string, quantity: number) => {
+  const updateQuantity = (itemKey: string, quantity: number) => {
     if (quantity <= 0) {
-      removeFromCart(productId);
+      removeFromCart(itemKey);
       return;
     }
 
     setItems(prev =>
       prev.map(item => {
-        if (item.product._id === productId) {
-          const maxStock = item.product.stock;
+        const currentKey = getCartItemKey(item.product._id, item.variant?._id);
+        if (currentKey === itemKey) {
+          const maxStock = item.variant ? item.variant.stock : item.product.stock;
           if (maxStock !== undefined && quantity > maxStock) {
             return item;
           }
@@ -141,8 +221,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
-  const removeFromCart = (productId: string) => {
-    setItems(prev => prev.filter(item => item.product._id !== productId));
+  const removeFromCart = (itemKey: string) => {
+    setItems(prev =>
+      prev.filter(item => getCartItemKey(item.product._id, item.variant?._id) !== itemKey)
+    );
   };
 
   const clearCart = () => {

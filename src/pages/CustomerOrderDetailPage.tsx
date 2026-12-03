@@ -49,7 +49,7 @@ export const CustomerOrderDetailPage: React.FC = () => {
     setCancelling(true);
     setCancelError(null);
 
-    const res = await api.updateOrderStatus(order._id, 'Cancelled');
+    const res = await api.cancelOrder(order._id);
     setCancelling(false);
 
     if (res.success && res.data) {
@@ -79,7 +79,10 @@ export const CustomerOrderDetailPage: React.FC = () => {
     );
   }
 
-  const timelineSteps = ['Pending', 'Accepted', 'Preparing', 'Ready', 'Completed'];
+  const timelineSteps =
+    order.deliveryType === 'delivery'
+      ? ['Pending', 'Accepted', 'Preparing', 'Ready', 'Out for Delivery', 'Completed']
+      : ['Pending', 'Accepted', 'Preparing', 'Ready', 'Completed'];
   const currentStepIndex = timelineSteps.indexOf(order.orderStatus);
 
   return (
@@ -184,6 +187,16 @@ export const CustomerOrderDetailPage: React.FC = () => {
                   <h4 className="font-semibold text-neutral-900 dark:text-white">
                     {item.name}
                   </h4>
+                  {(item.variantName || item.variantOptions || item.variantSku) && (
+                    <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 mt-0.5">
+                      {item.variantOptions && Object.keys(item.variantOptions).length > 0
+                        ? Object.entries(item.variantOptions)
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join(' · ')
+                        : item.variantName}
+                      {item.variantSku ? ` · SKU: ${item.variantSku}` : ''}
+                    </p>
+                  )}
                   <p className="text-neutral-500">
                     Qty: {item.quantity} × {formatCurrency(item.price)}
                   </p>

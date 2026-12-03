@@ -106,7 +106,7 @@ export const CustomerFavoritesPage: React.FC = () => {
                 </div>
 
                 <Link
-                  to={`/business/${biz.slug}`}
+                  to={`/store/${biz.slug}`}
                   className="w-full py-2 text-center rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-semibold hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 dark:hover:text-black transition-colors"
                 >
                   View Storefront

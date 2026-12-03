@@ -24,4 +24,6 @@ const CategorySchema = new Schema<ICategory>({
   toObject: { virtuals: true },
 });
 
+CategorySchema.index({ isActive: 1, name: 1 });
+
 export const Category = mongoose.models.Category || mongoose.model<ICategory>('Category', CategorySchema);

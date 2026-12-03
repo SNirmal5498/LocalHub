@@ -34,9 +34,11 @@ export const BusinessDashboardPage: React.FC = () => {
   const [recentOrders, setRecentOrders] = useState<Order[]>([]);
   const [recentReviews, setRecentReviews] = useState<Review[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadData = async () => {
     if (!business) return;
+    setError(null);
     try {
       const [anaRes, ordRes, revRes] = await Promise.all([
         api.getBusinessAnalytics(business._id),
@@ -44,8 +46,19 @@ export const BusinessDashboardPage: React.FC = () => {
         api.getReviewsByBusiness(business._id),
       ]);
 
-      if (anaRes.success && anaRes.data) setAnalytics(anaRes.data);
-      if (ordRes.success && ordRes.data) setRecentOrders(ordRes.data.slice(0, 5));
+      if (anaRes.success && anaRes.data) {
+        setAnalytics(anaRes.data);
+      } else if (!anaRes.success) {
+        setError(anaRes.message || 'Unable to load store analytics.');
+      }
+
+      if (ordRes.success && ordRes.data) {
+        setRecentOrders(ordRes.data.slice(0, 5));
+      } else if (!ordRes.success) {
+        setRecentOrders([]);
+        setError(ordRes.message || 'Unable to load store orders.');
+      }
+
       if (revRes.success && revRes.data) setRecentReviews(revRes.data.slice(0, 3));
     } catch (err) {
       console.error(err);
@@ -59,9 +72,12 @@ export const BusinessDashboardPage: React.FC = () => {
   }, [business?._id]);
 
   const handleUpdateStatus = async (orderId: string, status: string) => {
+    setError(null);
     const res = await api.updateOrderStatus(orderId, status);
     if (res.success) {
       loadData();
+    } else {
+      setError(res.message || 'Unable to update order status.');
     }
   };
 
@@ -107,6 +123,13 @@ export const BusinessDashboardPage: React.FC = () => {
           + Add New Product
         </Link>
       </div>
+
+      {error && (
+        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* Review pending notification banner */}
       {business.status === 'pending' && (
@@ -383,7 +406,17 @@ export const BusinessDashboardPage: React.FC = () => {
                         </button>
                       )}
 
-                      {order.orderStatus === 'Ready' && (
+                      {order.orderStatus === 'Ready' && order.deliveryType === 'delivery' && (
+                        <button
+                          onClick={() => handleUpdateStatus(order._id, 'Out for Delivery')}
+                          className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-semibold text-[11px]"
+                        >
+                          Out for Delivery
+                        </button>
+                      )}
+
+                      {((order.orderStatus === 'Ready' && order.deliveryType !== 'delivery') ||
+                        order.orderStatus === 'Out for Delivery') && (
                         <button
                           onClick={() => handleUpdateStatus(order._id, 'Completed')}
                           className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"

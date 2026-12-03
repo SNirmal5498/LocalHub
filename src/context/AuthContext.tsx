@@ -1,13 +1,18 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { User, UserRole } from '../types/index.js';
-import { api } from '../services/api.js';
+import { User } from '../types/index.js';
+import { api, clearAuthTokens, setAuthTokens } from '../services/api.js';
 
 interface AuthContextType {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<{ success: boolean; message?: string; data?: { token: string; user: User } }>;
-  register: (data: any) => Promise<{ success: boolean; message?: string; data?: { token: string; user: User } }>;
+  login: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; message?: string; data?: { token: string; refreshToken?: string; user: User } }>;
+  register: (
+    data: any
+  ) => Promise<{ success: boolean; message?: string; data?: { token: string; refreshToken?: string; user: User } }>;
   logout: () => void;
   updateUser: (updatedUser: User) => void;
 }
@@ -20,6 +25,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    const handleAuthExpired = () => {
+      clearAuthTokens();
+      localStorage.removeItem('localhub_selected_business_id');
+      setToken(null);
+      setUser(null);
+    };
+
+    const handleTokenRefreshed = (event: Event) => {
+      const detail = (event as CustomEvent<{ token?: string; user?: User }>).detail;
+      if (detail?.token) {
+        setToken(detail.token);
+      }
+      if (detail?.user) {
+        setUser(detail.user);
+      }
+    };
+
+    window.addEventListener('localhub:auth-expired', handleAuthExpired);
+    window.addEventListener('localhub:token-refreshed', handleTokenRefreshed);
+    return () => {
+      window.removeEventListener('localhub:auth-expired', handleAuthExpired);
+      window.removeEventListener('localhub:token-refreshed', handleTokenRefreshed);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     async function loadUser() {
       if (!token) {
         setIsLoading(false);
@@ -27,30 +59,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         const res = await api.getMe();
+        if (!active) return;
         if (res.success && res.data) {
           setUser(res.data);
         } else {
-          localStorage.removeItem('localhub_token');
+          clearAuthTokens();
           setToken(null);
           setUser(null);
         }
-      } catch (err) {
-        localStorage.removeItem('localhub_token');
+      } catch {
+        if (!active) return;
+        clearAuthTokens();
         setToken(null);
         setUser(null);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     }
     loadUser();
+    return () => {
+      active = false;
+    };
   }, [token]);
 
   const login = async (email: string, password: string) => {
-    setIsLoading(true);
     const res = await api.login({ email, password });
-    setIsLoading(false);
     if (res.success && res.data) {
-      localStorage.setItem('localhub_token', res.data.token);
+      setAuthTokens(res.data.token, res.data.refreshToken);
       setToken(res.data.token);
       setUser(res.data.user);
       return { success: true, data: res.data };
@@ -59,11 +94,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const register = async (data: any) => {
-    setIsLoading(true);
     const res = await api.register(data);
-    setIsLoading(false);
     if (res.success && res.data) {
-      localStorage.setItem('localhub_token', res.data.token);
+      setAuthTokens(res.data.token, res.data.refreshToken);
       setToken(res.data.token);
       setUser(res.data.user);
       return { success: true, data: res.data };
@@ -72,9 +105,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
-    localStorage.removeItem('localhub_token');
+    const refreshToken = localStorage.getItem('localhub_refresh_token');
+    clearAuthTokens();
+    localStorage.removeItem('localhub_selected_business_id');
     setToken(null);
     setUser(null);
+    if (refreshToken) {
+      void api.logout(refreshToken);
+    }
   };
 
   const updateUser = (updatedUser: User) => {

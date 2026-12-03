@@ -219,7 +219,7 @@ export const MapViewer: React.FC<MapViewerProps> = ({
             📍 ${biz.address}, ${biz.city}${biz.state ? `, ${biz.state}` : ''}
           </div>
           <div style="display: flex; gap: 6px;">
-            <a href="/business/${biz.slug}" style="
+            <a href="/store/${biz.slug}" style="
               flex: 1;
               display: block;
               text-align: center;

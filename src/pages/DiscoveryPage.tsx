@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Business, Category } from '../types/index.js';
+import { Business, Category, Product } from '../types/index.js';
 import { BusinessCard, getCategoryIcon } from '../components/common/BusinessCard.js';
 import { BusinessCardSkeleton } from '../components/common/BusinessCardSkeleton.js';
 import { MerchantPromoCard, CategoryQuickNavCard } from '../components/common/ExploreCompanionCards.js';
+import { ProductCard } from '../components/storefront/ProductCard.js';
 import { MapViewer } from '../components/common/MapViewer.js';
 import {
   calculateDistanceKm,
@@ -35,6 +36,7 @@ export const DiscoveryPage: React.FC = () => {
 
   // Primary data states
   const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [matchingProducts, setMatchingProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -106,11 +108,29 @@ export const DiscoveryPage: React.FC = () => {
     if (sort && sort !== 'distance') params.sort = sort;
 
     try {
-      const res = await api.getBusinesses(params);
+      const shouldFetchProducts =
+        Boolean(query.trim()) || (Boolean(selectedCategory) && selectedCategory !== 'All Categories');
+      const [res, prodRes] = await Promise.all([
+        api.getBusinesses(params),
+        shouldFetchProducts
+          ? api.getMarketplaceProducts({
+              q: query.trim() || undefined,
+              category: selectedCategory !== 'All Categories' ? selectedCategory : undefined,
+              limit: 8,
+            })
+          : Promise.resolve({ success: true, data: [] as Product[] }),
+      ]);
+
       if (res.success && res.data) {
         setBusinesses(res.data);
       } else {
         setError(res.message || 'Unable to retrieve businesses. Please check your connection.');
+      }
+
+      if (prodRes.success && Array.isArray(prodRes.data)) {
+        setMatchingProducts(prodRes.data);
+      } else {
+        setMatchingProducts([]);
       }
     } catch (err: any) {
       setError(err.message || 'Network error occurred while fetching businesses.');
@@ -591,7 +611,7 @@ export const DiscoveryPage: React.FC = () => {
             <span>Try Again</span>
           </button>
         </div>
-      ) : displayedBusinesses.length === 0 ? (
+      ) : displayedBusinesses.length === 0 && matchingProducts.length === 0 ? (
         /* Empty State */
         <div className="py-20 text-center space-y-5 rounded-3xl border border-dashed border-neutral-300 dark:border-neutral-800 bg-white/50 dark:bg-neutral-900/40 p-8 max-w-2xl mx-auto shadow-xs">
           <div className="w-16 h-16 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
@@ -636,7 +656,33 @@ export const DiscoveryPage: React.FC = () => {
       ) : (
         /* Responsive Business Cards Grid (Desktop 3 cols, Tablet 2 cols, Mobile 1 col) */
         <div className="space-y-10">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {matchingProducts.length > 0 && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white">
+                  Matching Products ({matchingProducts.length})
+                </h2>
+                <Link
+                  to={`/products?${new URLSearchParams({
+                    ...(query.trim() ? { q: query.trim() } : {}),
+                    ...(selectedCategory !== 'All Categories' ? { category: selectedCategory } : {}),
+                  }).toString()}`}
+                  className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
+                >
+                  <span>Filter &amp; sort all products</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {matchingProducts.map(prod => (
+                  <ProductCard key={prod._id} product={prod} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {displayedBusinesses.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {/* Real Business Cards */}
             {displayedBusinesses.map(biz => (
               <BusinessCard
@@ -660,7 +706,8 @@ export const DiscoveryPage: React.FC = () => {
             {displayedBusinesses.length === 2 && (
               <MerchantPromoCard city={primaryCity} />
             )}
-          </div>
+            </div>
+          )}
 
           {/* Bottom Merchant Invitation Banner (when 3+ businesses exist) */}
           {displayedBusinesses.length >= 3 && (

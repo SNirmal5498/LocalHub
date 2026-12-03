@@ -18,7 +18,8 @@ A production-style **MERN Stack digital platform** enabling small and local busi
 
 ### 🛍️ For Customers & Local Patrons
 - **Neighbourhood Store Discovery**: Search by business name, product keywords, service procedures, or category.
-- **Interactive OpenStreetMap with Leaflet**: Interactive map pins for local discovery with 1-click driving directions.
+- **Interactive OpenStreetMap with Leaflet**: Interactive map pins for local discov
+ery with 1-click driving directions.
 - **Smart Filters & Sorting**: Filter by category, open now, minimum rating (4.0+, 4.5+), and sort by rating or name.
 - **Shopping Bag & Coupon Discounts**: Add products to cart, apply merchant coupon codes with instant backend verification, and choose between In-Store Pickup or Doorstep Local Delivery.
 - **Live Order Tracking**: Visual progress bar tracking order status from pending to preparation and ready for pickup.

@@ -12,7 +12,10 @@ import { CartDrawer } from './components/common/CartDrawer.js';
 import { LandingPage } from './pages/LandingPage.js';
 import { DiscoveryPage } from './pages/DiscoveryPage.js';
 import { CategoriesPage } from './pages/CategoriesPage.js';
+import { CategoryDetailPage } from './pages/CategoryDetailPage.js';
 import { StorefrontPage } from './pages/StorefrontPage.js';
+import { ProductSearchPage } from './pages/ProductSearchPage.js';
+import { ProductDetailPage } from './pages/ProductDetailPage.js';
 import { CheckoutPage } from './pages/CheckoutPage.js';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage.js';
 import { CustomerOrdersPage } from './pages/CustomerOrdersPage.js';
@@ -21,12 +24,18 @@ import { CustomerFavoritesPage } from './pages/CustomerFavoritesPage.js';
 import { CustomerProfilePage } from './pages/CustomerProfilePage.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { RegisterPage } from './pages/RegisterPage.js';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage.js';
+import { ResetPasswordPage } from './pages/ResetPasswordPage.js';
 import { AboutPage } from './pages/AboutPage.js';
 import { ContactPage } from './pages/ContactPage.js';
+import { UnauthorizedPage } from './pages/UnauthorizedPage.js';
+import { NotFoundPage } from './pages/NotFoundPage.js';
 
 import { BusinessDashboardLayout } from './components/layout/BusinessDashboardLayout.js';
 import { BusinessDashboardPage } from './pages/business/BusinessDashboardPage.js';
 import { BusinessCreatePage } from './pages/business/BusinessCreatePage.js';
+import { BusinessStatusPage } from './pages/business/BusinessStatusPage.js';
+import { MerchantApplicationStatusPage } from './pages/business/MerchantApplicationStatusPage.js';
 import { BusinessProfilePage } from './pages/business/BusinessProfilePage.js';
 import { BusinessProductsPage } from './pages/business/BusinessProductsPage.js';
 import { BusinessServicesPage } from './pages/business/BusinessServicesPage.js';
@@ -40,27 +49,47 @@ import { BusinessSettingsPage } from './pages/business/BusinessSettingsPage.js';
 import { AdminDashboardLayout } from './components/layout/AdminDashboardLayout.js';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage.js';
 import { AdminBusinessesPage } from './pages/admin/AdminBusinessesPage.js';
+import { AdminBusinessDetailPage } from './pages/admin/AdminBusinessDetailPage.js';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage.js';
 import { AdminOrdersPage } from './pages/admin/AdminOrdersPage.js';
 import { AdminReviewsPage } from './pages/admin/AdminReviewsPage.js';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage.js';
+import { AdminSettingsPage } from './pages/admin/AdminSettingsPage.js';
 
 // Route guard for business owners
 const RequireOwner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
   if (isLoading) return null;
-  if (!user || (user.role !== 'owner' && user.role !== 'business_owner' && user.role !== 'admin')) {
-    return <Navigate to="/login?redirect=/business/dashboard" replace />;
+  if (!user) {
+    const target = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${target}`} replace />;
+  }
+  if (!['owner', 'business_owner', 'admin', 'superadmin'].includes(user.role)) {
+    return (
+      <PublicLayout>
+        <UnauthorizedPage requiredLabel="verified merchants" />
+      </PublicLayout>
+    );
   }
   return <>{children}</>;
 };
 
-// Route guard for superadmin
+// Route guard for admin & superadmin
 const RequireAdmin: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
   if (isLoading) return null;
-  if (!user || user.role !== 'admin') {
-    return <Navigate to="/login?redirect=/admin/dashboard" replace />;
+  if (!user) {
+    const target = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${target}`} replace />;
+  }
+  if (user.role !== 'admin' && user.role !== 'superadmin') {
+    return (
+      <PublicLayout>
+        <UnauthorizedPage requiredLabel="platform administrators" />
+      </PublicLayout>
+    );
   }
   return <>{children}</>;
 };
@@ -68,9 +97,11 @@ const RequireAdmin: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 // Route guard for customers
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
   if (isLoading) return null;
   if (!user) {
-    return <Navigate to="/login" replace />;
+    const target = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${target}`} replace />;
   }
   return <>{children}</>;
 };
@@ -125,10 +156,42 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/categories/:slug"
+                  element={
+                    <PublicLayout>
+                      <CategoryDetailPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
+                  path="/store/:slug"
+                  element={
+                    <PublicLayout>
+                      <StorefrontPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
                   path="/business/:slug"
                   element={
                     <PublicLayout>
                       <StorefrontPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
+                  path="/products"
+                  element={
+                    <PublicLayout>
+                      <ProductSearchPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
+                  path="/products/:id"
+                  element={
+                    <PublicLayout>
+                      <ProductDetailPage />
                     </PublicLayout>
                   }
                 />
@@ -201,6 +264,22 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/forgot-password"
+                  element={
+                    <PublicLayout>
+                      <ForgotPasswordPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
+                  path="/reset-password"
+                  element={
+                    <PublicLayout>
+                      <ResetPasswordPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
                   path="/register"
                   element={
                     <PublicLayout>
@@ -233,13 +312,33 @@ export default function App() {
                   }
                 />
 
-                {/* Business Registration for New Owner */}
+                {/* Merchant Onboarding Application & Status (for authenticated Customers & Applicants) */}
                 <Route
                   path="/business/new"
                   element={
                     <RequireAuth>
                       <PublicLayout>
                         <BusinessCreatePage />
+                      </PublicLayout>
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/merchant/apply"
+                  element={
+                    <RequireAuth>
+                      <PublicLayout>
+                        <BusinessCreatePage />
+                      </PublicLayout>
+                    </RequireAuth>
+                  }
+                />
+                <Route
+                  path="/merchant/status"
+                  element={
+                    <RequireAuth>
+                      <PublicLayout>
+                        <MerchantApplicationStatusPage />
                       </PublicLayout>
                     </RequireAuth>
                   }
@@ -256,6 +355,7 @@ export default function App() {
                 >
                   <Route index element={<Navigate to="/business/dashboard" replace />} />
                   <Route path="dashboard" element={<BusinessDashboardPage />} />
+                  <Route path="status" element={<BusinessStatusPage />} />
                   <Route path="profile" element={<BusinessProfilePage />} />
                   <Route path="products" element={<BusinessProductsPage />} />
                   <Route path="services" element={<BusinessServicesPage />} />
@@ -279,14 +379,31 @@ export default function App() {
                   <Route index element={<Navigate to="/admin/dashboard" replace />} />
                   <Route path="dashboard" element={<AdminDashboardPage />} />
                   <Route path="businesses" element={<AdminBusinessesPage />} />
+                  <Route path="businesses/:id" element={<AdminBusinessDetailPage />} />
                   <Route path="users" element={<AdminUsersPage />} />
                   <Route path="orders" element={<AdminOrdersPage />} />
                   <Route path="reviews" element={<AdminReviewsPage />} />
                   <Route path="categories" element={<AdminCategoriesPage />} />
+                  <Route path="settings" element={<AdminSettingsPage />} />
                 </Route>
 
-                {/* Fallback */}
-                <Route path="*" element={<Navigate to="/" replace />} />
+                {/* Unauthorized & Not Found */}
+                <Route
+                  path="/unauthorized"
+                  element={
+                    <PublicLayout>
+                      <UnauthorizedPage />
+                    </PublicLayout>
+                  }
+                />
+                <Route
+                  path="*"
+                  element={
+                    <PublicLayout>
+                      <NotFoundPage />
+                    </PublicLayout>
+                  }
+                />
               </Routes>
             </BrowserRouter>
           </NotificationProvider>

@@ -47,7 +47,10 @@ export const OrderConfirmationPage: React.FC = () => {
     );
   }
 
-  const timelineSteps = ['Pending', 'Accepted', 'Preparing', 'Ready', 'Completed'];
+  const timelineSteps =
+    order.deliveryType === 'delivery'
+      ? ['Pending', 'Accepted', 'Preparing', 'Ready', 'Out for Delivery', 'Completed']
+      : ['Pending', 'Accepted', 'Preparing', 'Ready', 'Completed'];
   const currentStepIndex = timelineSteps.indexOf(order.orderStatus);
 
   return (

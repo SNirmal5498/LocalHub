@@ -1,0 +1,929 @@
+import { Business, Category, Offer, Order, Product } from '../db/db.js';
+import { escapeRegex, isOfferCurrentlyValid } from '../utils/offerHelpers.js';
+import { computeProductSummaryFromVariants } from '../utils/variantValidation.js';
+
+export const MAX_PRICE_BOUND = 100_000_000;
+export const ALLOWED_PRODUCT_SORTS = new Set([
+  'relevance',
+  'recent',
+  'price_asc',
+  'price_desc',
+  'rating',
+  'popular',
+]);
+
+export function slugifyCategory(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function doesProductMatchCategory(
+  productCategory: string | undefined | null,
+  businessCategory: string | undefined | null,
+  targetName: string,
+  targetSlug: string,
+  inactiveCheck?: (cat?: string | null) => boolean
+): boolean {
+  const rawProdCat = (productCategory || '').trim();
+  const isDefaultProdCat = !rawProdCat || rawProdCat.toLowerCase() === 'general';
+
+  if (inactiveCheck && rawProdCat && inactiveCheck(rawProdCat)) {
+    return false;
+  }
+
+  if (!isDefaultProdCat) {
+    return doesCategoryMatch(rawProdCat, targetName, targetSlug);
+  }
+
+  if (inactiveCheck && businessCategory && inactiveCheck(businessCategory)) {
+    return false;
+  }
+  return doesCategoryMatch(businessCategory, targetName, targetSlug);
+}
+
+export function doesCategoryMatch(value: string | undefined | null, targetName: string, targetSlug: string): boolean {
+  if (!value) return false;
+  const vLower = value.toLowerCase().trim();
+  const vSlug = slugifyCategory(vLower);
+  const tLower = targetName.toLowerCase().trim();
+  const tSlug = targetSlug.toLowerCase().trim();
+  return (
+    vLower === tLower ||
+    (tSlug !== '' && (vSlug === tSlug || vLower === tSlug))
+  );
+}
+
+function buildActiveOfferMaps(offers: any[], now = new Date()) {
+  const storeWideOfferMap = new Map<string, any>();
+  const productOfferMap = new Map<string, any>();
+
+  for (const offer of offers) {
+    if (!isOfferCurrentlyValid(offer, now)) continue;
+    const bizId = String(offer.business);
+    const targetedIds = Array.isArray(offer.applicableProducts)
+      ? offer.applicableProducts.map((id: any) => String(id)).filter(Boolean)
+      : [];
+
+    if (targetedIds.length === 0) {
+      if (!storeWideOfferMap.has(bizId)) {
+        storeWideOfferMap.set(bizId, offer);
+      }
+    } else {
+      for (const prodId of targetedIds) {
+        if (!productOfferMap.has(prodId)) {
+          productOfferMap.set(prodId, offer);
+        }
+      }
+    }
+  }
+
+  return { storeWideOfferMap, productOfferMap };
+}
+
+function formatOfferLabel(offer: any): string {
+  if (!offer) return '';
+  return offer.discountType === 'percentage'
+    ? `${offer.discountValue}% Off${offer.couponCode ? ` (${offer.couponCode})` : ''}`
+    : `₹${offer.discountValue} Off${offer.couponCode ? ` (${offer.couponCode})` : ''}`;
+}
+
+export interface MarketplaceProductQueryParams {
+  q?: any;
+  category?: any;
+  business?: any;
+  businessId?: any;
+  minPrice?: any;
+  maxPrice?: any;
+  minRating?: any;
+  inStock?: any;
+  onSale?: any;
+  sort?: any;
+  limit?: any;
+  page?: any;
+  includeFacets?: any;
+}
+
+export interface MarketplaceProductQueryResult {
+  statusCode: number;
+  body: Record<string, any>;
+}
+
+/**
+ * Shared MongoDB aggregation query for public marketplace product search,
+ * category browsing, filtering, sorting, and pagination.
+ */
+export async function queryMarketplaceProducts(
+  params: MarketplaceProductQueryParams
+): Promise<MarketplaceProductQueryResult> {
+  const {
+    q,
+    category,
+    business,
+    businessId,
+    minPrice,
+    maxPrice,
+    minRating,
+    inStock = 'true',
+    onSale,
+    sort,
+    limit = '12',
+    page = '1',
+    includeFacets,
+  } = params;
+
+  const trimmedQ = typeof q === 'string' ? q.trim().replace(/\s+/g, ' ') : '';
+  const requestedBusinessId =
+    typeof business === 'string' && business.trim()
+      ? business.trim()
+      : typeof businessId === 'string' && businessId.trim()
+        ? businessId.trim()
+        : '';
+
+  // Validate numeric price bounds strictly
+  let parsedMinPrice: number | null = null;
+  if (minPrice !== undefined && String(minPrice).trim() !== '') {
+    const val = Number(minPrice);
+    if (!Number.isFinite(val) || val < 0 || val > MAX_PRICE_BOUND) {
+      return {
+        statusCode: 400,
+        body: { success: false, message: 'Minimum price must be a valid non-negative number.' },
+      };
+    }
+    parsedMinPrice = val;
+  }
+
+  let parsedMaxPrice: number | null = null;
+  if (maxPrice !== undefined && String(maxPrice).trim() !== '') {
+    const val = Number(maxPrice);
+    if (!Number.isFinite(val) || val < 0 || val > MAX_PRICE_BOUND) {
+      return {
+        statusCode: 400,
+        body: { success: false, message: 'Maximum price must be a valid non-negative number.' },
+      };
+    }
+    parsedMaxPrice = val;
+  }
+
+  if (parsedMinPrice !== null && parsedMaxPrice !== null && parsedMinPrice > parsedMaxPrice) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Minimum price cannot be greater than maximum price.' },
+    };
+  }
+
+  // Validate optional seller minimum rating
+  let parsedMinRating: number | null = null;
+  if (minRating !== undefined && String(minRating).trim() !== '') {
+    const val = Number(minRating);
+    if (!Number.isFinite(val) || val < 1 || val > 5) {
+      return {
+        statusCode: 400,
+        body: { success: false, message: 'Minimum rating must be between 1 and 5.' },
+      };
+    }
+    parsedMinRating = val;
+  }
+
+  // Validate sort key
+  const rawSort = typeof sort === 'string' ? sort.trim() : '';
+  if (rawSort && !ALLOWED_PRODUCT_SORTS.has(rawSort)) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Invalid sort option requested.' },
+    };
+  }
+  let effectiveSort = rawSort || (trimmedQ ? 'relevance' : 'recent');
+  if (effectiveSort === 'relevance' && !trimmedQ) {
+    effectiveSort = 'recent';
+  }
+
+  const parsedLimit = Math.min(48, Math.max(1, parseInt(String(limit), 10) || 12));
+  const parsedPage = Math.max(1, parseInt(String(page), 10) || 1);
+  const onlyInStock = inStock !== 'false' && inStock !== 'all';
+
+  // Load approved active businesses and inactive categories in parallel
+  const [activeBusinesses, inactiveCategories] = await Promise.all([
+    Business.find({
+      status: 'active',
+      isDeleted: { $ne: true },
+    })
+      .select('_id name slug category city state rating reviewCount')
+      .lean(),
+    Category.find({ isActive: false }).select('name slug').lean(),
+  ]);
+
+  const bizMap = new Map<string, any>();
+  for (const biz of activeBusinesses) {
+    bizMap.set(String(biz._id), biz);
+  }
+  const allActiveBizIds = Array.from(bizMap.keys());
+
+  const isCategoryInactive = (catVal?: string | null): boolean => {
+    if (!catVal || inactiveCategories.length === 0) return false;
+    return inactiveCategories.some(ic =>
+      doesCategoryMatch(catVal, ic.name, ic.slug || slugifyCategory(ic.name))
+    );
+  };
+
+  const emptyFacets =
+    includeFacets === 'true'
+      ? {
+          categories: [] as string[],
+          businesses: [] as Array<{ _id: string; name: string; slug: string }>,
+          hasRatings: false,
+          hasOffers: false,
+          priceRange: { min: 0, max: 0 },
+        }
+      : undefined;
+
+  if (allActiveBizIds.length === 0) {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        data: [],
+        count: 0,
+        total: 0,
+        totalPages: 0,
+        page: parsedPage,
+        limit: parsedLimit,
+        ...(emptyFacets ? { facets: emptyFacets } : {}),
+      },
+    };
+  }
+
+  // Fetch currently valid offers across approved stores
+  const now = new Date();
+  const rawActiveOffers = await Offer.find({
+    business: { $in: allActiveBizIds },
+    isActive: true,
+  })
+    .select('_id business title discountType discountValue couponCode applicableProducts isActive startDate endDate')
+    .lean();
+  const { storeWideOfferMap, productOfferMap } = buildActiveOfferMaps(rawActiveOffers, now);
+  const storeWideOfferBizIds = Array.from(storeWideOfferMap.keys());
+  const specificOfferProductIds = Array.from(productOfferMap.keys());
+
+  // Determine exact category values present in products that correspond to inactive Category records
+  const allDistinctProductCats = (await Product.distinct('category', {
+    business: { $in: allActiveBizIds },
+    isAvailable: true,
+  })) as string[];
+  const inactiveProductCatValues = allDistinctProductCats.filter(c => isCategoryInactive(c));
+
+  // Resolve requested category filter (checking for inactive category exposure)
+  let requestedCatTarget = '';
+  let requestedCatSlug = '';
+  if (typeof category === 'string' && category.trim() && category !== 'all' && category !== 'All Categories') {
+    requestedCatTarget = decodeURIComponent(category).trim().toLowerCase();
+    requestedCatSlug = slugifyCategory(requestedCatTarget);
+  }
+
+  // Build optional sidebar facets dynamically from real approved inventory (excluding inactive categories)
+  let facets: any = undefined;
+  if (includeFacets === 'true') {
+    const scopeBizIdsForFacets = requestedCatTarget
+      ? activeBusinesses
+          .filter(b => doesCategoryMatch(b.category, requestedCatTarget, requestedCatSlug))
+          .map(b => String(b._id))
+      : allActiveBizIds;
+
+    const facetBizFilter =
+      requestedBusinessId && bizMap.has(requestedBusinessId)
+        ? requestedBusinessId
+        : { $in: allActiveBizIds };
+
+    const facetAnd: Record<string, any>[] = [
+      { business: facetBizFilter },
+      { isAvailable: true },
+    ];
+    if (onlyInStock) {
+      facetAnd.push({
+        $or: [
+          { hasVariants: { $ne: true }, stock: { $gt: 0 } },
+          { variants: { $elemMatch: { isActive: true, stock: { $gt: 0 } } } },
+        ],
+      });
+    }
+    if (inactiveProductCatValues.length > 0) {
+      facetAnd.push({ category: { $nin: inactiveProductCatValues } });
+    }
+    if (requestedCatTarget) {
+      const catMatches = allDistinctProductCats.filter(
+        c => !isCategoryInactive(c) && doesCategoryMatch(c, requestedCatTarget, requestedCatSlug)
+      );
+      const catOr: any[] = [];
+      if (catMatches.length > 0) catOr.push({ category: { $in: catMatches } });
+      if (scopeBizIdsForFacets.length > 0) {
+        catOr.push({
+          business: { $in: scopeBizIdsForFacets },
+          category: { $in: ['', 'General', 'general', null] },
+        });
+      }
+      if (catOr.length > 0) facetAnd.push({ $or: catOr });
+      else facetAnd.push({ _id: null });
+    }
+    const facetProductMatch: Record<string, any> = { $and: facetAnd };
+
+    const [scopedDistinctCats, distinctBizIds, priceAgg, discountedCount] = await Promise.all([
+      Product.distinct('category', facetProductMatch),
+      Product.distinct('business', facetProductMatch),
+      Product.aggregate([
+        { $match: facetProductMatch },
+        {
+          $addFields: {
+            _activeVariantPrices: {
+              $map: {
+                input: {
+                  $filter: {
+                    input: { $ifNull: ['$variants', []] },
+                    as: 'v',
+                    cond: { $eq: ['$$v.isActive', true] },
+                  },
+                },
+                as: 'av',
+                in: {
+                  $cond: [
+                    { $and: [{ $ne: ['$$av.discountPrice', null] }, { $gte: ['$$av.discountPrice', 0] }] },
+                    '$$av.discountPrice',
+                    '$$av.price',
+                  ],
+                },
+              },
+            },
+          },
+        },
+        {
+          $addFields: {
+            effectiveMinPrice: {
+              $cond: [
+                { $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }] },
+                { $min: '$_activeVariantPrices' },
+                {
+                  $cond: [
+                    { $and: [{ $ne: ['$discountPrice', null] }, { $gte: ['$discountPrice', 0] }] },
+                    '$discountPrice',
+                    '$price',
+                  ],
+                },
+              ],
+            },
+            effectiveMaxPrice: {
+              $cond: [
+                { $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }] },
+                { $max: '$_activeVariantPrices' },
+                {
+                  $cond: [
+                    { $and: [{ $ne: ['$discountPrice', null] }, { $gte: ['$discountPrice', 0] }] },
+                    '$discountPrice',
+                    '$price',
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            minPrice: { $min: '$effectiveMinPrice' },
+            maxPrice: { $max: '$effectiveMaxPrice' },
+          },
+        },
+      ]),
+      Product.countDocuments({
+        $and: [
+          ...facetAnd,
+          {
+            $or: [
+              { discountPrice: { $ne: null }, $expr: { $lt: ['$discountPrice', '$price'] } },
+              { variants: { $elemMatch: { isActive: true, discountPrice: { $ne: null } } } },
+            ],
+          },
+        ],
+      }),
+    ]);
+
+    const categories = (scopedDistinctCats as string[])
+      .map(c => (c || '').trim())
+      .filter(c => c && !isCategoryInactive(c))
+      .sort((a, b) => a.localeCompare(b));
+
+    const storeSet = new Set((distinctBizIds as string[]).map(String));
+    const businesses = activeBusinesses
+      .filter(b => storeSet.has(String(b._id)))
+      .map(b => ({ _id: String(b._id), name: b.name, slug: b.slug }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const hasRatings = activeBusinesses.some(
+      b =>
+        storeSet.has(String(b._id)) &&
+        (b.reviewCount || 0) > 0 &&
+        (b.rating || 0) > 0
+    );
+    const hasOffers =
+      storeWideOfferBizIds.some(id => storeSet.has(id)) ||
+      specificOfferProductIds.length > 0 ||
+      discountedCount > 0;
+    const stats = priceAgg[0] || { minPrice: 0, maxPrice: 0 };
+
+    facets = {
+      categories,
+      businesses,
+      hasRatings,
+      hasOffers,
+      priceRange: {
+        min: Math.floor(Number(stats.minPrice) || 0),
+        max: Math.ceil(Number(stats.maxPrice) || 0),
+      },
+    };
+  }
+
+  // Prevent inactive categories from exposing products through direct ?category=... requests
+  if (requestedCatTarget && isCategoryInactive(requestedCatTarget)) {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        data: [],
+        count: 0,
+        total: 0,
+        totalPages: 0,
+        page: parsedPage,
+        limit: parsedLimit,
+        inactiveCategory: true,
+        ...(facets ? { facets } : {}),
+      },
+    };
+  }
+
+  // Apply business filter and reliable seller rating filter before querying products
+  let eligibleBizIds = allActiveBizIds;
+  if (requestedBusinessId) {
+    if (!bizMap.has(requestedBusinessId)) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          data: [],
+          count: 0,
+          total: 0,
+          totalPages: 0,
+          page: parsedPage,
+          limit: parsedLimit,
+          ...(facets ? { facets } : {}),
+        },
+      };
+    }
+    eligibleBizIds = [requestedBusinessId];
+  }
+
+  if (parsedMinRating !== null) {
+    eligibleBizIds = eligibleBizIds.filter(id => {
+      const b = bizMap.get(id);
+      return b && (b.reviewCount || 0) > 0 && (b.rating || 0) >= parsedMinRating!;
+    });
+  }
+
+  if (eligibleBizIds.length === 0) {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        data: [],
+        count: 0,
+        total: 0,
+        totalPages: 0,
+        page: parsedPage,
+        limit: parsedLimit,
+        ...(facets ? { facets } : {}),
+      },
+    };
+  }
+
+  // Build MongoDB match stages without loading the full catalog into memory
+  const matchAnd: Record<string, any>[] = [
+    { business: { $in: eligibleBizIds } },
+    { isAvailable: true },
+  ];
+  if (onlyInStock) {
+    matchAnd.push({
+      $or: [
+        { hasVariants: { $ne: true }, stock: { $gt: 0 } },
+        { variants: { $elemMatch: { isActive: true, stock: { $gt: 0 } } } },
+      ],
+    });
+  }
+  if (inactiveProductCatValues.length > 0) {
+    matchAnd.push({ category: { $nin: inactiveProductCatValues } });
+  }
+
+  // If sorting by popular sales, aggregate real non-cancelled Order quantities in MongoDB
+  const soldCounts = new Map<string, number>();
+  if (effectiveSort === 'popular') {
+    const orderSales = await Order.aggregate([
+      {
+        $match: {
+          business: { $in: eligibleBizIds },
+          orderStatus: { $nin: ['Cancelled', 'Rejected'] },
+        },
+      },
+      { $unwind: '$items' },
+      {
+        $group: {
+          _id: '$items.product',
+          soldCount: { $sum: { $ifNull: ['$items.quantity', 1] } },
+        },
+      },
+      { $match: { soldCount: { $gt: 0 } } },
+    ]);
+
+    for (const row of orderSales) {
+      if (row._id) {
+        soldCounts.set(String(row._id), Number(row.soldCount) || 0);
+      }
+    }
+
+    if (soldCounts.size === 0) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          data: [],
+          count: 0,
+          total: 0,
+          totalPages: 0,
+          page: parsedPage,
+          limit: parsedLimit,
+          ...(facets ? { facets } : {}),
+        },
+      };
+    }
+
+    matchAnd.push({ _id: { $in: Array.from(soldCounts.keys()) } });
+  }
+
+  // Category filter matching either product category or owning storefront category (for default/general items or category match)
+  if (requestedCatTarget) {
+    const matchedProductCats = allDistinctProductCats.filter(
+      cat => !isCategoryInactive(cat) && doesCategoryMatch(cat, requestedCatTarget, requestedCatSlug)
+    );
+    const catMatchingBizIds = eligibleBizIds.filter(id =>
+      doesCategoryMatch(bizMap.get(id)?.category, requestedCatTarget, requestedCatSlug)
+    );
+
+    const catClauses: Record<string, any>[] = [];
+    if (matchedProductCats.length > 0) {
+      catClauses.push({ category: { $in: matchedProductCats } });
+    }
+    if (catMatchingBizIds.length > 0) {
+      catClauses.push({
+        business: { $in: catMatchingBizIds },
+        category: { $in: ['', 'General', 'general', null] },
+      });
+    }
+
+    if (catClauses.length === 0) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          data: [],
+          count: 0,
+          total: 0,
+          totalPages: 0,
+          page: parsedPage,
+          limit: parsedLimit,
+          ...(facets ? { facets } : {}),
+        },
+      };
+    }
+    matchAnd.push({ $or: catClauses });
+  }
+
+  // Offers / discounts filter
+  if (onSale === 'true') {
+    const saleClauses: Record<string, any>[] = [
+      {
+        $and: [
+          { discountPrice: { $ne: null } },
+          { $expr: { $lt: ['$discountPrice', '$price'] } },
+        ],
+      },
+      {
+        variants: { $elemMatch: { isActive: true, discountPrice: { $ne: null } } },
+      },
+    ];
+    if (storeWideOfferBizIds.length > 0) {
+      saleClauses.push({ business: { $in: storeWideOfferBizIds } });
+    }
+    if (specificOfferProductIds.length > 0) {
+      saleClauses.push({ _id: { $in: specificOfferProductIds } });
+    }
+    matchAnd.push({ $or: saleClauses });
+  }
+
+  // Case-insensitive partial keyword search across name, description, sku, variant SKU/name, tags, category, and seller name
+  let namePhraseMatchBizIds: string[] = [];
+  if (trimmedQ) {
+    const phraseRx = new RegExp(escapeRegex(trimmedQ), 'i');
+    namePhraseMatchBizIds = eligibleBizIds.filter(id => phraseRx.test(bizMap.get(id)?.name || ''));
+
+    const terms = trimmedQ.split(/\s+/).filter(Boolean).slice(0, 6);
+    for (const term of terms) {
+      const termRx = new RegExp(escapeRegex(term), 'i');
+      const termBizIds = eligibleBizIds.filter(id => termRx.test(bizMap.get(id)?.name || ''));
+      const termClauses: Record<string, any>[] = [
+        { name: termRx },
+        { description: termRx },
+        { sku: termRx },
+        { 'variants.sku': termRx },
+        { 'variants.name': termRx },
+        { category: termRx },
+        { tags: termRx },
+      ];
+      if (termBizIds.length > 0) {
+        termClauses.push({ business: { $in: termBizIds } });
+      }
+      matchAnd.push({ $or: termClauses });
+    }
+  }
+
+  const pipeline: any[] = [
+    { $match: { $and: matchAnd } },
+    {
+      $addFields: {
+        _activeVariantPrices: {
+          $map: {
+            input: {
+              $filter: {
+                input: { $ifNull: ['$variants', []] },
+                as: 'v',
+                cond: { $eq: ['$$v.isActive', true] },
+              },
+            },
+            as: 'av',
+            in: {
+              $cond: [
+                { $and: [{ $ne: ['$$av.discountPrice', null] }, { $gte: ['$$av.discountPrice', 0] }] },
+                '$$av.discountPrice',
+                '$$av.price',
+              ],
+            },
+          },
+        },
+      },
+    },
+    {
+      $addFields: {
+        _hasActiveVariantPrices: {
+          $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }],
+        },
+        effectivePrice: {
+          $cond: [
+            { $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }] },
+            { $min: '$_activeVariantPrices' },
+            {
+              $cond: [
+                { $and: [{ $ne: ['$discountPrice', null] }, { $gte: ['$discountPrice', 0] }] },
+                '$discountPrice',
+                '$price',
+              ],
+            },
+          ],
+        },
+      },
+    },
+  ];
+
+  if (parsedMinPrice !== null || parsedMaxPrice !== null) {
+    const priceCond: Record<string, number> = {};
+    if (parsedMinPrice !== null) priceCond.$gte = parsedMinPrice;
+    if (parsedMaxPrice !== null) priceCond.$lte = parsedMaxPrice;
+    pipeline.push({
+      $match: {
+        $or: [
+          { _hasActiveVariantPrices: false, effectivePrice: priceCond },
+          { _hasActiveVariantPrices: true, _activeVariantPrices: { $elemMatch: priceCond } },
+        ],
+      },
+    });
+  }
+
+  if (effectiveSort === 'relevance' && trimmedQ) {
+    const phraseRegexStr = escapeRegex(trimmedQ);
+    const exactLower = trimmedQ.toLowerCase();
+    const searchTerms = trimmedQ.split(/\s+/).filter(Boolean).slice(0, 6);
+    const tokenBoosts = searchTerms.flatMap(term => {
+      const termRegexStr = escapeRegex(term);
+      return [
+        {
+          $cond: [
+            { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: termRegexStr, options: 'i' } },
+            18,
+            0,
+          ],
+        },
+        {
+          $cond: [
+            { $regexMatch: { input: { $ifNull: ['$sku', ''] }, regex: termRegexStr, options: 'i' } },
+            10,
+            0,
+          ],
+        },
+      ];
+    });
+    pipeline.push({
+      $addFields: {
+        relevanceScore: {
+          $add: [
+            { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$name', ''] } }, exactLower] }, 120, 0] },
+            {
+              $cond: [
+                { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: `^${phraseRegexStr}`, options: 'i' } },
+                60,
+                0,
+              ],
+            },
+            {
+              $cond: [
+                { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: phraseRegexStr, options: 'i' } },
+                35,
+                0,
+              ],
+            },
+            {
+              $cond: [
+                { $regexMatch: { input: { $ifNull: ['$sku', ''] }, regex: phraseRegexStr, options: 'i' } },
+                28,
+                0,
+              ],
+            },
+            ...tokenBoosts,
+            {
+              $cond: [
+                { $regexMatch: { input: { $ifNull: ['$category', ''] }, regex: phraseRegexStr, options: 'i' } },
+                15,
+                0,
+              ],
+            },
+            {
+              $cond: [
+                {
+                  $gt: [
+                    {
+                      $size: {
+                        $filter: {
+                          input: { $ifNull: ['$tags', []] },
+                          as: 'tagItem',
+                          cond: {
+                            $regexMatch: {
+                              input: { $toString: '$$tagItem' },
+                              regex: phraseRegexStr,
+                              options: 'i',
+                            },
+                          },
+                        },
+                      },
+                    },
+                    0,
+                  ],
+                },
+                15,
+                0,
+              ],
+            },
+            ...(namePhraseMatchBizIds.length > 0
+              ? [{ $cond: [{ $in: ['$business', namePhraseMatchBizIds] }, 12, 0] }]
+              : []),
+            {
+              $cond: [
+                { $regexMatch: { input: { $ifNull: ['$description', ''] }, regex: phraseRegexStr, options: 'i' } },
+                6,
+                0,
+              ],
+            },
+          ],
+        },
+      },
+    });
+    pipeline.push({ $sort: { relevanceScore: -1, createdAt: -1, _id: -1 } });
+  } else if (effectiveSort === 'price_asc') {
+    pipeline.push({ $sort: { effectivePrice: 1, _id: -1 } });
+  } else if (effectiveSort === 'price_desc') {
+    pipeline.push({ $sort: { effectivePrice: -1, _id: -1 } });
+  } else if (effectiveSort === 'rating') {
+    pipeline.push(
+      {
+        $lookup: {
+          from: Business.collection.name,
+          localField: 'business',
+          foreignField: '_id',
+          as: '_bizArr',
+        },
+      },
+      {
+        $addFields: {
+          _bizObj: { $arrayElemAt: ['$_bizArr', 0] },
+        },
+      },
+      {
+        $addFields: {
+          storeRating: {
+            $cond: [
+              { $gt: [{ $ifNull: ['$_bizObj.reviewCount', 0] }, 0] },
+              { $ifNull: ['$_bizObj.rating', 0] },
+              -1,
+            ],
+          },
+          storeReviewCount: { $ifNull: ['$_bizObj.reviewCount', 0] },
+        },
+      },
+      { $project: { _bizArr: 0, _bizObj: 0 } },
+      { $sort: { storeRating: -1, storeReviewCount: -1, createdAt: -1, _id: -1 } }
+    );
+  } else if (effectiveSort === 'popular') {
+    const branches = Array.from(soldCounts.entries()).map(([prodId, count]) => ({
+      case: { $eq: ['$_id', prodId] },
+      then: count,
+    }));
+    pipeline.push(
+      {
+        $addFields: {
+          soldCount: {
+            $switch: {
+              branches,
+              default: 0,
+            },
+          },
+        },
+      },
+      { $sort: { soldCount: -1, createdAt: -1, _id: -1 } }
+    );
+  } else {
+    pipeline.push({ $sort: { createdAt: -1, _id: -1 } });
+  }
+
+  const skip = (parsedPage - 1) * parsedLimit;
+  pipeline.push({
+    $facet: {
+      metadata: [{ $count: 'total' }],
+      items: [{ $skip: skip }, { $limit: parsedLimit }],
+    },
+  });
+
+  const aggResult = await Product.aggregate(pipeline);
+  const total = Number(aggResult[0]?.metadata?.[0]?.total || 0);
+  const rawItems = aggResult[0]?.items || [];
+
+  const enriched = rawItems.map((doc: any) => {
+    const biz = bizMap.get(String(doc.business));
+    const prodOffer = productOfferMap.get(String(doc._id)) || storeWideOfferMap.get(String(doc.business));
+    const hasRatingData = (biz?.reviewCount || 0) > 0 && (biz?.rating || 0) > 0;
+    const soldCount = soldCounts.get(String(doc._id)) || doc.soldCount || 0;
+    const { _activeVariantPrices, _hasActiveVariantPrices, ...cleanDoc } = doc;
+    const allVariants = Array.isArray(cleanDoc.variants) ? cleanDoc.variants : [];
+    const hasVariants = Boolean(cleanDoc.hasVariants && allVariants.length > 0);
+    const activeVariants = hasVariants ? allVariants.filter((v: any) => v.isActive !== false) : [];
+    const summary = hasVariants ? computeProductSummaryFromVariants(allVariants) : null;
+
+    return {
+      ...cleanDoc,
+      hasVariants,
+      variants: activeVariants,
+      variantAttributes: summary ? summary.variantAttributes : [],
+      minVariantPrice: summary ? summary.minVariantPrice : null,
+      maxVariantPrice: summary ? summary.maxVariantPrice : null,
+      businessName: biz?.name || 'Local Store',
+      businessSlug: biz?.slug || '',
+      businessCity: biz?.city || '',
+      businessState: biz?.state || '',
+      businessRating: hasRatingData ? Number(biz.rating) : 0,
+      businessReviewCount: hasRatingData ? Number(biz.reviewCount) : 0,
+      activeOfferTitle: prodOffer ? formatOfferLabel(prodOffer) : null,
+      activeOfferCode: prodOffer?.couponCode || null,
+      soldCount,
+    };
+  });
+
+  const totalPages = Math.ceil(total / parsedLimit);
+
+  return {
+    statusCode: 200,
+    body: {
+      success: true,
+      data: enriched,
+      count: enriched.length,
+      total,
+      totalPages,
+      page: parsedPage,
+      limit: parsedLimit,
+      sort: effectiveSort,
+      ...(facets ? { facets } : {}),
+    },
+  };
+}

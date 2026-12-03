@@ -1,49 +1,272 @@
+import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { User } from '../db/db.js';
-import { authenticateToken, AuthRequest, getJwtSecret } from '../middleware/auth.js';
+import { Business, PlatformSetting, RefreshToken, User } from '../db/db.js';
+import {
+  authenticateToken,
+  AuthRequest,
+  getJwtSecret,
+  getRefreshTokenSecret,
+} from '../middleware/auth.js';
+import { isMerchantRole } from '../middleware/rbac.js';
+import {
+  buildPasswordResetEmailContent,
+  getConfiguredFrontendUrl,
+  sendEmail,
+} from '../services/email.service.js';
+import {
+  enforceSingleDefaultAddress,
+  normalizePhoneDigitsCount,
+  validateAndNormalizeAddress,
+} from '../utils/addressValidation.js';
 
 const router = Router();
 
-// Register
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_REGEX = /^[+]?[0-9\s\-().]{10,15}$/;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+const ACCESS_TOKEN_EXPIRES_IN = (process.env.ACCESS_TOKEN_EXPIRES_IN || '15m') as jwt.SignOptions['expiresIn'];
+const REFRESH_TOKEN_EXPIRES_IN = (process.env.REFRESH_TOKEN_EXPIRES_IN || '7d') as jwt.SignOptions['expiresIn'];
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const RESET_WINDOW_MS = 15 * 60 * 1000;
+const FORGOT_MAX_PER_IP = 5;
+const FORGOT_MAX_PER_EMAIL = 5;
+const RESET_MAX_PER_IP = 10;
+
+const forgotIpBuckets = new Map<string, number[]>();
+const forgotEmailBuckets = new Map<string, number[]>();
+const resetIpBuckets = new Map<string, number[]>();
+
+function hitRateLimit(bucket: Map<string, number[]>, key: string, maxHits: number, windowMs: number): boolean {
+  const now = Date.now();
+  const recent = (bucket.get(key) || []).filter(ts => now - ts < windowMs);
+  if (recent.length >= maxHits) {
+    bucket.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  bucket.set(key, recent);
+  return true;
+}
+
+export function clearPasswordResetRateLimitsForTesting() {
+  forgotIpBuckets.clear();
+  forgotEmailBuckets.clear();
+  resetIpBuckets.clear();
+}
+
+function getResetExpiryMinutes(): number {
+  const raw = parseInt(process.env.PASSWORD_RESET_EXPIRES_MINUTES || '20', 10);
+  if (Number.isNaN(raw)) return 20;
+  return Math.min(30, Math.max(15, raw));
+}
+
+function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function sanitizeUser(user: any) {
+  const userObj = typeof user?.toObject === 'function' ? user.toObject() : { ...user };
+  const { password: _, __v: __, ...userWithoutPassword } = userObj;
+  return userWithoutPassword;
+}
+
+async function buildAuthUserPayload(user: any) {
+  const safeUser = sanitizeUser(user);
+
+  const owned = await Business.find({
+    owner: String(safeUser._id),
+    isDeleted: { $ne: true },
+  }).sort({ createdAt: 1 });
+
+  if (!isMerchantRole(safeUser.role) && owned.length === 0) {
+    return safeUser;
+  }
+
+  const activeCount = owned.filter((b: any) => b.status === 'active').length;
+  const pendingCount = owned.filter((b: any) => b.status === 'pending').length;
+  const underReviewCount = owned.filter((b: any) => b.status === 'under_review').length;
+  const changesRequestedCount = owned.filter((b: any) => b.status === 'changes_requested').length;
+  const draftCount = owned.filter((b: any) => b.status === 'draft').length;
+  const suspendedCount = owned.filter((b: any) => b.status === 'suspended').length;
+  const rejectedCount = owned.filter((b: any) => b.status === 'rejected').length;
+
+  const primary =
+    owned.find((b: any) => b.status === 'active') ||
+    owned.find((b: any) => b.status === 'changes_requested') ||
+    owned.find((b: any) => b.status === 'under_review') ||
+    owned.find((b: any) => b.status === 'pending') ||
+    owned.find((b: any) => b.status === 'draft') ||
+    owned[0] ||
+    null;
+
+  const primaryStatus = !primary
+    ? 'none'
+    : activeCount > 0
+      ? 'active'
+      : changesRequestedCount > 0
+        ? 'changes_requested'
+        : underReviewCount > 0
+          ? 'under_review'
+          : pendingCount > 0
+            ? 'pending'
+            : draftCount > 0
+              ? 'draft'
+              : suspendedCount > 0
+                ? 'suspended'
+                : 'rejected';
+
+  return {
+    ...safeUser,
+    ownedBusinessesSummary: {
+      count: owned.length,
+      activeCount,
+      pendingCount,
+      underReviewCount,
+      changesRequestedCount,
+      draftCount,
+      suspendedCount,
+      rejectedCount,
+      primaryBusinessId: primary ? String(primary._id) : null,
+      primaryStatus,
+      businesses: owned.map((b: any) => ({
+        _id: String(b._id),
+        name: b.name,
+        slug: b.slug,
+        status: b.status,
+        statusReason: b.statusReason || '',
+      })),
+    },
+  };
+}
+
+function validatePasswordStrength(password: unknown): string | null {
+  if (typeof password !== 'string' || !password) {
+    return 'Password is required.';
+  }
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.`;
+  }
+  if (!/[A-Za-z]/.test(password) || !/[0-9!@#$%^&*(),.?":{}|<>_\-\\[\]/~`+=;']/.test(password)) {
+    return 'Password must include at least one letter and one number or special character.';
+  }
+  return null;
+}
+
+function signAccessToken(userId: string, tokenVersion = 0): string {
+  // Minimal payload (identifier, token type & version); roles and status are loaded fresh from DB
+  return jwt.sign(
+    { id: String(userId), type: 'access', tokenVersion: Number(tokenVersion || 0) },
+    getJwtSecret(),
+    { algorithm: 'HS256', expiresIn: ACCESS_TOKEN_EXPIRES_IN }
+  );
+}
+
+async function issueTokenPair(userId: string, tokenVersion = 0, existingFamilyId?: string) {
+  const familyId = existingFamilyId || crypto.randomUUID();
+  const jti = crypto.randomUUID();
+  const accessToken = signAccessToken(userId, tokenVersion);
+  const refreshToken = jwt.sign(
+    { id: String(userId), jti, familyId, type: 'refresh' },
+    getRefreshTokenSecret(),
+    { algorithm: 'HS256', expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+  );
+
+  const tokenHash = hashToken(refreshToken);
+  const decoded = jwt.decode(refreshToken) as { exp?: number } | null;
+  const expiresAt = decoded?.exp ? new Date(decoded.exp * 1000) : new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+
+  await RefreshToken.create({
+    user: String(userId),
+    familyId,
+    tokenHash,
+    expiresAt,
+  });
+
+  return { accessToken, refreshToken, tokenHash, familyId };
+}
+
+async function revokeTokenFamily(familyId: string, reason: string) {
+  await RefreshToken.updateMany(
+    { familyId, revokedAt: null },
+    { $set: { revokedAt: new Date(), revokedReason: reason } }
+  );
+}
+
 // Register
 router.post('/register', async (req: Request, res: Response) => {
   try {
-    const { name, email, phone, password, role = 'customer', profileImage } = req.body;
-
-    // Validate name
-    if (!name || typeof name !== 'string' || name.trim().length < 2) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid full name (at least 2 characters).' });
+    const settings = await PlatformSetting.findOne({ key: 'global' });
+    if (settings && settings.allowNewRegistrations === false) {
+      return res.status(403).json({
+        success: false,
+        message: 'New account registrations are currently paused by the platform administrator.',
+      });
     }
 
-    // Validate email
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email || typeof email !== 'string' || !emailRegex.test(email.trim())) {
+    const { name, email, phone, password, role, profileImage } = req.body || {};
+
+    if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid full name (2 to 100 characters).',
+      });
+    }
+
+    if (typeof email !== 'string' || !email.trim() || email.trim().length > 254 || !EMAIL_REGEX.test(email.trim())) {
       return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
     }
 
-    // Validate password
-    if (!password || typeof password !== 'string' || password.length < 6) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      return res.status(400).json({ success: false, message: passwordError });
     }
 
-    // Sanitize and validate role (strictly allow only public roles)
-    const assignedRole = role === 'business_owner' ? 'business_owner' : 'customer';
+    // Strictly allow only public registration roles; reject admin/owner escalation attempts
+    let assignedRole: 'customer' | 'business_owner' = 'customer';
+    if (role !== undefined && role !== null && role !== '') {
+      if (role !== 'customer' && role !== 'business_owner') {
+        return res.status(403).json({
+          success: false,
+          message: 'Public registration only supports customer or business_owner roles.',
+        });
+      }
+      assignedRole = role;
+    }
 
-    // Validate phone number (required for merchants, optional but validated for customers)
+    if (phone !== undefined && phone !== null && typeof phone !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid phone number format.' });
+    }
+
     const cleanPhone = typeof phone === 'string' ? phone.trim() : '';
-    const phoneRegex = /^[+]?[0-9\s\-().]{10,15}$/;
-    if (assignedRole === 'business_owner' && (!cleanPhone || !phoneRegex.test(cleanPhone))) {
-      return res.status(400).json({ success: false, message: 'A valid 10-digit contact phone number is required for business owners.' });
-    } else if (cleanPhone && !phoneRegex.test(cleanPhone)) {
-      return res.status(400).json({ success: false, message: 'Please enter a valid phone number (e.g. +91 98765 43210).' });
+    if (assignedRole === 'business_owner' && (!cleanPhone || !PHONE_REGEX.test(cleanPhone))) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid 10-digit contact phone number is required for business owners.',
+      });
+    } else if (cleanPhone && !PHONE_REGEX.test(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid phone number (e.g. +91 98765 43210).',
+      });
+    }
+
+    if (profileImage !== undefined && typeof profileImage !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid profile image format.' });
     }
 
     const cleanEmail = email.toLowerCase().trim();
     const existingUser = await User.findOne({ email: cleanEmail });
     if (existingUser) {
-      return res.status(400).json({ success: false, message: 'An account with this email address already exists. Please sign in instead.' });
+      return res.status(409).json({
+        success: false,
+        message: 'An account with this email address already exists. Please sign in instead.',
+      });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -54,44 +277,63 @@ router.post('/register', async (req: Request, res: Response) => {
       phone: cleanPhone,
       password: hashedPassword,
       role: assignedRole,
-      profileImage: profileImage || '',
+      status: 'active',
+      profileImage: typeof profileImage === 'string' ? profileImage : '',
       favorites: [],
     });
 
-    const token = jwt.sign(
-      { id: user._id, email: user.email, role: user.role },
-      getJwtSecret(),
-      { expiresIn: '7d' }
+    const { accessToken, refreshToken } = await issueTokenPair(
+      String(user._id),
+      Number(user.tokenVersion || 0)
     );
 
-    const userObj = typeof (user as any).toObject === 'function' ? (user as any).toObject() : { ...user };
-    const { password: _, __v: __, ...userWithoutPassword } = userObj;
     return res.status(201).json({
       success: true,
       message: 'Account created successfully.',
       data: {
-        token,
-        user: userWithoutPassword,
+        token: accessToken,
+        refreshToken,
+        user: await buildAuthUserPayload(user),
       },
     });
   } catch (error: any) {
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'An account with this email address already exists. Please sign in instead.',
+      });
+    }
     console.error('Registration error:', error?.name || 'Error');
-    return res.status(500).json({ success: false, message: 'Unable to complete registration. Please try again later.' });
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to complete registration. Please try again later.',
+    });
   }
 });
 
 // Login
 router.post('/login', async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    if (!email || !password) {
-      return res.status(400).json({ success: false, message: 'Email and password are required.' });
+    if (
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      !email.trim() ||
+      !password ||
+      password.length > MAX_PASSWORD_LENGTH
+    ) {
+      return res.status(400).json({ success: false, message: 'Valid email and password are required.' });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase().trim() });
-    if (!user) {
-      return res.status(401).json({ success: false, message: 'Invalid credentials. User not found.' });
+    const cleanEmail = email.toLowerCase().trim();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+    }
+
+    const user = await User.findOne({ email: cleanEmail }).select('+password');
+    if (!user || !user.password) {
+      return res.status(401).json({ success: false, message: 'Invalid email or password.' });
     }
 
     const isMatch = await bcrypt.compare(password, user.password);
@@ -99,25 +341,348 @@ router.post('/login', async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, message: 'Invalid email or password.' });
     }
 
-    const token = jwt.sign(
-      { id: user._id, email: user.email, role: user.role },
-      getJwtSecret(),
-      { expiresIn: '7d' }
+    const accountStatus = user.status || 'active';
+    if (accountStatus !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your account has been suspended or disabled. Please contact support.',
+      });
+    }
+
+    const { accessToken, refreshToken } = await issueTokenPair(
+      String(user._id),
+      Number(user.tokenVersion || 0)
     );
 
-    const userObj = typeof (user as any).toObject === 'function' ? (user as any).toObject() : { ...user };
-    const { password: _, __v: __, ...userWithoutPassword } = userObj;
     return res.json({
       success: true,
       message: 'Signed in successfully.',
       data: {
-        token,
-        user: userWithoutPassword,
+        token: accessToken,
+        refreshToken,
+        user: await buildAuthUserPayload(user),
       },
     });
   } catch (error: any) {
-    console.error('Login error:', error);
+    console.error('Login error:', error?.name || 'Error');
     return res.status(500).json({ success: false, message: 'Server error during sign in.' });
+  }
+});
+
+// Refresh Access Token (with rotation & reuse detection)
+router.post('/refresh', async (req: Request, res: Response) => {
+  try {
+    const rawRefresh = req.body?.refreshToken;
+    if (typeof rawRefresh !== 'string' || !rawRefresh.trim()) {
+      return res.status(400).json({ success: false, message: 'Refresh token is required.' });
+    }
+
+    const refreshToken = rawRefresh.trim();
+
+    let decoded: { id?: string; familyId?: string; type?: string; exp?: number };
+    try {
+      decoded = jwt.verify(refreshToken, getRefreshTokenSecret(), {
+        algorithms: ['HS256'],
+      }) as { id?: string; familyId?: string; type?: string; exp?: number };
+    } catch (err: any) {
+      if (err?.name === 'TokenExpiredError') {
+        const expHash = hashToken(refreshToken);
+        await RefreshToken.updateOne(
+          { tokenHash: expHash, revokedAt: null },
+          { $set: { revokedAt: new Date(), revokedReason: 'Expired' } }
+        );
+        return res.status(401).json({ success: false, message: 'Refresh token expired. Please sign in again.' });
+      }
+      return res.status(401).json({ success: false, message: 'Invalid refresh token.' });
+    }
+
+    if (
+      !decoded ||
+      decoded.type !== 'refresh' ||
+      typeof decoded.id !== 'string' ||
+      typeof decoded.familyId !== 'string' ||
+      typeof decoded.exp !== 'number'
+    ) {
+      return res.status(401).json({ success: false, message: 'Invalid refresh token claims.' });
+    }
+
+    const tokenHash = hashToken(refreshToken);
+    const record = await RefreshToken.findOne({ tokenHash });
+    if (!record) {
+      return res.status(401).json({ success: false, message: 'Refresh session not found or revoked.' });
+    }
+
+    // Reuse detection: if a previously rotated or revoked token is presented again, revoke the whole family
+    if (record.revokedAt !== null && record.revokedAt !== undefined) {
+      await revokeTokenFamily(record.familyId, 'Refresh token reuse detected');
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token reuse detected. Session revoked. Please sign in again.',
+      });
+    }
+
+    if (record.expiresAt <= new Date()) {
+      await revokeTokenFamily(record.familyId, 'Refresh token expired');
+      return res.status(401).json({ success: false, message: 'Refresh token expired. Please sign in again.' });
+    }
+
+    const user = await User.findById(record.user);
+    if (!user) {
+      await revokeTokenFamily(record.familyId, 'User account not found');
+      return res.status(401).json({ success: false, message: 'User session invalid. Please sign in again.' });
+    }
+
+    if ((user.status || 'active') !== 'active') {
+      await revokeTokenFamily(record.familyId, 'User account suspended or disabled');
+      return res.status(403).json({
+        success: false,
+        message: 'Your account has been suspended or disabled. Please contact support.',
+      });
+    }
+
+    // Issue replacement token pair and atomically rotate current record
+    const newAccessToken = signAccessToken(String(user._id), Number(user.tokenVersion || 0));
+    const newRefreshToken = jwt.sign(
+      { id: String(user._id), jti: crypto.randomUUID(), familyId: record.familyId, type: 'refresh' },
+      getRefreshTokenSecret(),
+      { algorithm: 'HS256', expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+    );
+    const newHash = hashToken(newRefreshToken);
+    const newDecoded = jwt.decode(newRefreshToken) as { exp?: number } | null;
+    const newExpiresAt = newDecoded?.exp
+      ? new Date(newDecoded.exp * 1000)
+      : new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+
+    const rotated = await RefreshToken.findOneAndUpdate(
+      { _id: record._id, revokedAt: null },
+      { $set: { revokedAt: new Date(), replacedByHash: newHash, revokedReason: 'Rotated' } },
+      { returnDocument: 'after' }
+    );
+
+    if (!rotated) {
+      // Concurrent refresh attempt raced on the same token -> revoke entire family
+      await revokeTokenFamily(record.familyId, 'Concurrent refresh token reuse detected');
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token reuse detected. Session revoked. Please sign in again.',
+      });
+    }
+
+    await RefreshToken.create({
+      user: String(user._id),
+      familyId: record.familyId,
+      tokenHash: newHash,
+      expiresAt: newExpiresAt,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        token: newAccessToken,
+        refreshToken: newRefreshToken,
+        user: await buildAuthUserPayload(user),
+      },
+    });
+  } catch (error: any) {
+    console.error('Refresh token error:', error?.name || 'Error');
+    return res.status(500).json({ success: false, message: 'Unable to refresh authentication session.' });
+  }
+});
+
+// Logout (revokes current refresh session family)
+router.post('/logout', async (req: Request, res: Response) => {
+  try {
+    const rawRefresh = req.body?.refreshToken;
+    if (typeof rawRefresh === 'string' && rawRefresh.trim()) {
+      const tokenHash = hashToken(rawRefresh.trim());
+      const record = await RefreshToken.findOne({ tokenHash });
+      if (record) {
+        await revokeTokenFamily(record.familyId, 'User logout');
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: 'Signed out successfully.',
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: 'Unable to complete sign out.' });
+  }
+});
+
+// Logout from all sessions for the authenticated user
+router.post('/logout-all', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    await Promise.all([
+      RefreshToken.updateMany(
+        { user: String(req.user!._id), revokedAt: null },
+        { $set: { revokedAt: new Date(), revokedReason: 'User logged out all sessions' } }
+      ),
+      User.findByIdAndUpdate(String(req.user!._id), { $inc: { tokenVersion: 1 } }),
+    ]);
+    return res.json({
+      success: true,
+      message: 'Signed out of all active sessions.',
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: 'Unable to revoke sessions.' });
+  }
+});
+
+// Forgot Password (constant generic response prevents account enumeration)
+router.post('/forgot-password', async (req: Request, res: Response) => {
+  try {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!hitRateLimit(forgotIpBuckets, clientIp, FORGOT_MAX_PER_IP, RESET_WINDOW_MS)) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many password reset requests. Please try again in a few minutes.',
+      });
+    }
+
+    const rawEmail = req.body?.email;
+    if (typeof rawEmail !== 'string' || !rawEmail.trim() || rawEmail.trim().length > 254 || !EMAIL_REGEX.test(rawEmail.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid email address.',
+      });
+    }
+
+    const cleanEmail = rawEmail.toLowerCase().trim();
+    if (!hitRateLimit(forgotEmailBuckets, `${clientIp}:${cleanEmail}`, FORGOT_MAX_PER_EMAIL, RESET_WINDOW_MS)) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many password reset requests for this email. Please wait before trying again.',
+      });
+    }
+
+    const genericSuccess = {
+      success: true,
+      message: 'If an account with that email address exists, password reset instructions have been sent.',
+    };
+
+    const user = await User.findOne({ email: cleanEmail });
+    if (!user || (user.status || 'active') !== 'active') {
+      return res.json(genericSuccess);
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const expiresMinutes = getResetExpiryMinutes();
+    const expiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
+
+    await User.findByIdAndUpdate(String(user._id), {
+      $set: {
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: expiresAt,
+      },
+    });
+
+    const resetUrl = `${getConfiguredFrontendUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    const emailContent = buildPasswordResetEmailContent({
+      recipientName: user.name,
+      resetUrl,
+      expiresMinutes,
+    });
+
+    try {
+      const delivery = await sendEmail({
+        to: user.email,
+        ...emailContent,
+      });
+      if (!delivery.sent && delivery.configured) {
+        console.warn('[Auth] Password reset email delivery failed:', delivery.error || 'Unknown error');
+      }
+    } catch (deliveryErr: any) {
+      console.warn('[Auth] Password reset email delivery error:', deliveryErr?.message || 'Unknown error');
+    }
+
+    return res.json(genericSuccess);
+  } catch {
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to process password reset request. Please try again later.',
+    });
+  }
+});
+
+// Reset Password (atomic single-use verification + full session invalidation)
+router.post('/reset-password', async (req: Request, res: Response) => {
+  try {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!hitRateLimit(resetIpBuckets, clientIp, RESET_MAX_PER_IP, RESET_WINDOW_MS)) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many password reset attempts. Please try again later.',
+      });
+    }
+
+    const { token, password, confirmPassword } = req.body || {};
+
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid, expired, or already used password reset token.',
+      });
+    }
+
+    if (confirmPassword !== undefined && confirmPassword !== password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Passwords do not match.',
+      });
+    }
+
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      return res.status(400).json({
+        success: false,
+        message: passwordError,
+      });
+    }
+
+    const tokenHash = hashToken(token.trim());
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: { $gt: new Date() },
+        status: 'active',
+      },
+      {
+        $set: {
+          password: hashedPassword,
+          passwordResetTokenHash: null,
+          passwordResetExpiresAt: null,
+          passwordChangedAt: new Date(),
+        },
+        $inc: { tokenVersion: 1 },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!updatedUser) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid, expired, or already used password reset token.',
+      });
+    }
+
+    await RefreshToken.updateMany(
+      { user: String(updatedUser._id), revokedAt: null },
+      { $set: { revokedAt: new Date(), revokedReason: 'Password reset' } }
+    );
+
+    return res.json({
+      success: true,
+      message: 'Your password has been reset successfully. Please sign in with your new password.',
+    });
+  } catch {
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to reset password. Please try again later.',
+    });
   }
 });
 
@@ -128,11 +693,25 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res: Response) => 
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
-    const userObj = typeof (user as any).toObject === 'function' ? (user as any).toObject() : { ...user };
-    const { password: _, __v: __, ...userWithoutPassword } = userObj;
     return res.json({
       success: true,
-      data: userWithoutPassword,
+      data: await buildAuthUserPayload(user),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Alias: Get Profile
+router.get('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await User.findById(req.user!._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+    return res.json({
+      success: true,
+      data: await buildAuthUserPayload(user),
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -142,23 +721,324 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res: Response) => 
 // Update Profile
 router.put('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const { name, phone, profileImage } = req.body;
-    const updated = await User.findByIdAndUpdate(req.user!._id, {
-      ...(name ? { name: name.trim() } : {}),
-      ...(phone !== undefined ? { phone } : {}),
-      ...(profileImage !== undefined ? { profileImage } : {}),
-    }, { new: true });
+    const body = req.body || {};
+    const protectedFields = [
+      '_id',
+      'id',
+      'user',
+      'userId',
+      'owner',
+      'role',
+      'status',
+      'email',
+      'password',
+      'favorites',
+      'tokenVersion',
+      'passwordResetTokenHash',
+      'passwordResetExpiresAt',
+      'passwordChangedAt',
+    ];
+    for (const field of protectedFields) {
+      if (body[field] !== undefined) {
+        return res.status(403).json({
+          success: false,
+          message: `Protected field "${field}" cannot be modified through profile update.`,
+        });
+      }
+    }
+
+    const updates: Record<string, any> = {};
+
+    if (body.name !== undefined) {
+      if (typeof body.name !== 'string' || body.name.trim().length < 2 || body.name.trim().length > 100) {
+        return res.status(400).json({
+          success: false,
+          message: 'Name must be between 2 and 100 characters.',
+        });
+      }
+      updates.name = body.name.trim();
+    }
+
+    if (body.phone !== undefined) {
+      if (typeof body.phone !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid phone number.' });
+      }
+      const cleanPhone = body.phone.trim();
+      const digits = normalizePhoneDigitsCount(cleanPhone);
+      if (cleanPhone && (!PHONE_REGEX.test(cleanPhone) || digits < 10 || digits > 15)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter a valid phone number (10-15 digits).',
+        });
+      }
+      updates.phone = cleanPhone;
+    }
+
+    if (body.profileImage !== undefined) {
+      if (typeof body.profileImage !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid profile image.' });
+      }
+      updates.profileImage = body.profileImage;
+    }
+
+    if (body.addresses !== undefined) {
+      if (!Array.isArray(body.addresses) || body.addresses.length > 10) {
+        return res.status(400).json({ success: false, message: 'Addresses must be an array of at most 10 saved entries.' });
+      }
+      const sanitizedAddresses = [];
+      for (const entry of body.addresses) {
+        const result = validateAndNormalizeAddress(entry);
+        if (!result.valid) {
+          return res.status(400).json({
+            success: false,
+            message: result.message,
+          });
+        }
+        sanitizedAddresses.push({
+          ...result.address,
+          _id: result.address._id || crypto.randomUUID(),
+        });
+      }
+      updates.addresses = enforceSingleDefaultAddress(sanitizedAddresses);
+    }
+
+    const updated = await User.findByIdAndUpdate(
+      req.user!._id,
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
 
     if (!updated) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    const userObj = typeof (updated as any).toObject === 'function' ? (updated as any).toObject() : { ...updated };
-    const { password: _, __v: __, ...userWithoutPassword } = userObj;
     return res.json({
       success: true,
       message: 'Profile updated successfully.',
-      data: userWithoutPassword,
+      data: await buildAuthUserPayload(updated),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// -------------------------------------------------------------
+// Saved Delivery Address Endpoints (strictly scoped to req.user!._id)
+// -------------------------------------------------------------
+router.get('/addresses', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await User.findById(req.user!._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+    return res.json({
+      success: true,
+      data: user.addresses || [],
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/addresses', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    if (body.user !== undefined || body.userId !== undefined || body.customer !== undefined || body.owner !== undefined) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Address ownership cannot be specified or overridden by client.',
+      });
+    }
+
+    const user = await User.findById(req.user!._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const currentAddresses = Array.isArray(user.addresses) ? [...user.addresses] : [];
+    if (currentAddresses.length >= 10) {
+      return res.status(400).json({
+        success: false,
+        message: 'You can save at most 10 delivery addresses.',
+      });
+    }
+
+    const validation = validateAndNormalizeAddress(body, { preserveId: crypto.randomUUID() });
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+      });
+    }
+
+    const newAddress = validation.address;
+    let nextAddresses;
+    if (currentAddresses.length === 0) {
+      nextAddresses = [{ ...newAddress, isDefault: true }];
+    } else if (newAddress.isDefault) {
+      nextAddresses = [
+        ...currentAddresses.map(a => ({ ...(typeof (a as any).toObject === 'function' ? (a as any).toObject() : a), isDefault: false })),
+        { ...newAddress, isDefault: true },
+      ];
+    } else {
+      nextAddresses = enforceSingleDefaultAddress([
+        ...currentAddresses.map(a => (typeof (a as any).toObject === 'function' ? (a as any).toObject() : a)),
+        newAddress,
+      ]);
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user!._id,
+      { $set: { addresses: nextAddresses } },
+      { returnDocument: 'after' }
+    );
+
+    const savedAddress = (updatedUser?.addresses || []).find((a: any) => String(a._id) === String(newAddress._id)) || newAddress;
+
+    return res.status(201).json({
+      success: true,
+      message: 'Address added successfully.',
+      data: savedAddress,
+      addresses: updatedUser?.addresses || nextAddresses,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/addresses/:addressId', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    if (body.user !== undefined || body.userId !== undefined || body.customer !== undefined || body.owner !== undefined) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Address ownership cannot be specified or overridden by client.',
+      });
+    }
+
+    const user = await User.findById(req.user!._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const existingList = Array.isArray(user.addresses)
+      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
+      : [];
+
+    const idx = existingList.findIndex((a: any) => String(a._id) === String(req.params.addressId));
+    if (idx === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'Address not found.',
+      });
+    }
+
+    const validation = validateAndNormalizeAddress(body, { preserveId: String(existingList[idx]._id) });
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+      });
+    }
+
+    const updatedAddr = validation.address;
+    let nextList = existingList.map((addr: any, i: number) => {
+      if (i === idx) return updatedAddr;
+      return updatedAddr.isDefault ? { ...addr, isDefault: false } : addr;
+    });
+    nextList = enforceSingleDefaultAddress(nextList);
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user!._id,
+      { $set: { addresses: nextList } },
+      { returnDocument: 'after' }
+    );
+
+    const finalAddr = (updatedUser?.addresses || []).find((a: any) => String(a._id) === String(req.params.addressId));
+
+    return res.json({
+      success: true,
+      message: 'Address updated successfully.',
+      data: finalAddr,
+      addresses: updatedUser?.addresses || nextList,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.patch('/addresses/:addressId/default', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await User.findById(req.user!._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const existingList = Array.isArray(user.addresses)
+      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
+      : [];
+
+    const targetExists = existingList.some((a: any) => String(a._id) === String(req.params.addressId));
+    if (!targetExists) {
+      return res.status(404).json({
+        success: false,
+        message: 'Address not found.',
+      });
+    }
+
+    const nextList = existingList.map((a: any) => ({
+      ...a,
+      isDefault: String(a._id) === String(req.params.addressId),
+    }));
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user!._id,
+      { $set: { addresses: nextList } },
+      { returnDocument: 'after' }
+    );
+
+    return res.json({
+      success: true,
+      message: 'Default delivery address updated.',
+      addresses: updatedUser?.addresses || nextList,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/addresses/:addressId', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await User.findById(req.user!._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const existingList = Array.isArray(user.addresses)
+      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
+      : [];
+
+    const target = existingList.find((a: any) => String(a._id) === String(req.params.addressId));
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        message: 'Address not found.',
+      });
+    }
+
+    const remaining = existingList.filter((a: any) => String(a._id) !== String(req.params.addressId));
+    const nextList = enforceSingleDefaultAddress(remaining);
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user!._id,
+      { $set: { addresses: nextList } },
+      { returnDocument: 'after' }
+    );
+
+    return res.json({
+      success: true,
+      message: 'Address removed successfully.',
+      addresses: updatedUser?.addresses || nextList,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });

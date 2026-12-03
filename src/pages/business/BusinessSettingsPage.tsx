@@ -14,6 +14,9 @@ export const BusinessSettingsPage: React.FC = () => {
   const [deliveryAvailable, setDeliveryAvailable] = useState(business.deliveryAvailable !== false);
   const [pickupAvailable, setPickupAvailable] = useState(business.pickupAvailable !== false);
   const [isOpen, setIsOpen] = useState(business.isOpen !== false);
+  const [returnPolicy, setReturnPolicy] = useState(business.policies?.returnPolicy || '');
+  const [cancellationPolicy, setCancellationPolicy] = useState(business.policies?.cancellationPolicy || '');
+  const [deliveryInfo, setDeliveryInfo] = useState(business.policies?.deliveryInfo || '');
 
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
@@ -28,6 +31,11 @@ export const BusinessSettingsPage: React.FC = () => {
       deliveryAvailable,
       pickupAvailable,
       isOpen,
+      policies: {
+        returnPolicy: returnPolicy.trim(),
+        cancellationPolicy: cancellationPolicy.trim(),
+        deliveryInfo: deliveryInfo.trim(),
+      },
     });
 
     setSaving(false);
@@ -137,6 +145,58 @@ export const BusinessSettingsPage: React.FC = () => {
             <p className="text-[11px] text-neutral-400 mt-1">
               Orders below this subtotal will prompt customers to add more items.
             </p>
+          </div>
+        </div>
+
+        <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 space-y-4 shadow-xs">
+          <div>
+            <h3 className="font-bold text-sm text-neutral-900 dark:text-white">
+              Public Storefront Policies (Optional)
+            </h3>
+            <p className="text-[11px] text-neutral-500 mt-0.5">
+              Displayed verbatim in your storefront About &amp; Policies section when specified.
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Return &amp; Exchange Policy
+              </label>
+              <textarea
+                rows={2}
+                value={returnPolicy}
+                onChange={e => setReturnPolicy(e.target.value)}
+                placeholder="e.g. Sealed items may be exchanged within 7 days with receipt."
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Order Cancellation Policy
+              </label>
+              <textarea
+                rows={2}
+                value={cancellationPolicy}
+                onChange={e => setCancellationPolicy(e.target.value)}
+                placeholder="e.g. Custom cake orders cannot be cancelled once preparation begins."
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                Delivery &amp; Pickup Instructions
+              </label>
+              <textarea
+                rows={2}
+                value={deliveryInfo}
+                onChange={e => setDeliveryInfo(e.target.value)}
+                placeholder="e.g. Same-day evening deliveries within 5 km for orders placed before 3 PM."
+                className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
           </div>
         </div>
 

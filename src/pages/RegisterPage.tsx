@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.js';
+import { resolveDefaultHomeForUser } from '../utils/roleRouting.js';
 import {
   User,
   Store,
@@ -24,9 +25,15 @@ interface FormErrors {
 }
 
 export const RegisterPage: React.FC = () => {
-  const { register } = useAuth();
+  const { user, isLoading: authLoading, register } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      navigate(resolveDefaultHomeForUser(user), { replace: true });
+    }
+  }, [authLoading, user, navigate]);
 
   // Role state (defaults to business_owner if navigating directly to /business/register)
   const [role, setRole] = useState<'customer' | 'business_owner'>(() => {
@@ -47,6 +54,7 @@ export const RegisterPage: React.FC = () => {
   // Submission & Validation States
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
 
   // Phone validation regex (accepts standard 10-15 digit formats, optional +country code)
@@ -86,8 +94,12 @@ export const RegisterPage: React.FC = () => {
     // 4. Password
     if (!password) {
       errors.password = 'Password is required.';
-    } else if (password.length < 6) {
-      errors.password = 'Password must be at least 6 characters.';
+    } else if (password.length < 8) {
+      errors.password = 'Password must be at least 8 characters.';
+    } else if (password.length > 128) {
+      errors.password = 'Password cannot exceed 128 characters.';
+    } else if (!/[A-Za-z]/.test(password) || !/[0-9!@#$%^&*(),.?":{}|<>_\-\\[\]/~`+=;']/.test(password)) {
+      errors.password = 'Include at least one letter and one number or symbol.';
     }
 
     // 5. Confirm Password
@@ -112,6 +124,7 @@ export const RegisterPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || successMessage) return;
     setApiError(null);
 
     if (!validateForm()) {
@@ -136,14 +149,19 @@ export const RegisterPage: React.FC = () => {
         return;
       }
 
-      // Successful registration:
-      // Business owner navigates to store setup flow /business/new
-      // Customer navigates to local discovery /businesses
-      if (role === 'business_owner') {
-        navigate('/business/new');
-      } else {
-        navigate('/businesses');
-      }
+      setSuccessMessage(
+        role === 'business_owner'
+          ? 'Merchant account created! Redirecting to store setup...'
+          : 'Account created successfully! Redirecting...'
+      );
+
+      setTimeout(() => {
+        if (role === 'business_owner') {
+          navigate('/business/new');
+        } else {
+          navigate('/businesses');
+        }
+      }, 350);
     } catch (err: any) {
       setLoading(false);
       setApiError(err.message || 'An unexpected error occurred. Please try again.');
@@ -211,6 +229,17 @@ export const RegisterPage: React.FC = () => {
           autoComplete="off"
           className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/90 dark:border-neutral-800 p-6 sm:p-8 space-y-4 shadow-xl"
         >
+          {/* Top Success Banner */}
+          {successMessage && (
+            <div
+              role="status"
+              className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-400 text-xs flex items-center gap-2.5"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span className="font-semibold">{successMessage}</span>
+            </div>
+          )}
+
           {/* Top API Error Feedback Banner */}
           {apiError && (
             <div
@@ -363,7 +392,7 @@ export const RegisterPage: React.FC = () => {
                     setPassword(e.target.value);
                     if (fieldErrors.password) setFieldErrors(prev => ({ ...prev, password: undefined }));
                   }}
-                  placeholder="At least 6 characters"
+                  placeholder="At least 8 chars (letter + number)"
                   className={`w-full pl-10 pr-9 py-2.5 text-xs rounded-xl border bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white transition-colors focus:outline-hidden focus:ring-2 ${
                     fieldErrors.password
                       ? 'border-red-400 focus:ring-red-500'
@@ -431,7 +460,7 @@ export const RegisterPage: React.FC = () => {
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || Boolean(successMessage)}
             className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 mt-3 cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500"
           >
             {loading ? (

@@ -198,7 +198,7 @@ router.get('/business/:businessId', authenticateToken, requireRole('owner', 'adm
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    if (req.user!.role !== 'admin' && business.owner !== req.user!._id) {
+    if (req.user!.role !== 'admin' && req.user!.role !== 'superadmin' && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
     }
 
@@ -222,6 +222,20 @@ router.put('/:id/read', authenticateToken, requireRole('owner', 'admin'), async 
     const msg = await BusinessMessage.findById(req.params.id);
     if (!msg) {
       return res.status(404).json({ success: false, message: 'Message not found.' });
+    }
+
+    const isAdmin = req.user!.role === 'admin' || req.user!.role === 'superadmin';
+    if (!isAdmin) {
+      if (!msg.business || msg.business === 'platform') {
+        return res.status(403).json({ success: false, message: 'Forbidden. You do not own this message.' });
+      }
+      const business = await Business.findById(String(msg.business));
+      if (!business || business.isDeleted) {
+        return res.status(404).json({ success: false, message: 'Business not found.' });
+      }
+      if (String(business.owner) !== String(req.user!._id)) {
+        return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
+      }
     }
 
     const updated = await BusinessMessage.findByIdAndUpdate(req.params.id, { isRead: true });

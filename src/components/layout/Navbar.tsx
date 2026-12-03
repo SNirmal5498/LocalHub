@@ -32,6 +32,14 @@ export const Navbar: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
+  const [headerSearch, setHeaderSearch] = useState('');
+
+  const handleHeaderSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = headerSearch.trim();
+    setMobileMenuOpen(false);
+    navigate(trimmed ? `/products?q=${encodeURIComponent(trimmed)}` : '/products');
+  };
 
   const userDropdownRef = useRef<HTMLDivElement>(null);
   const notifDropdownRef = useRef<HTMLDivElement>(null);
@@ -55,10 +63,25 @@ export const Navbar: React.FC = () => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
+  const isMerchant = user && ['owner', 'business_owner'].includes(user.role);
+  const hasCustomerApplication = Boolean(
+    user && user.role === 'customer' && (user.ownedBusinessesSummary?.count || 0) > 0
+  );
+
   const navLinks = [
     { label: 'Explore', href: '/businesses' },
+    { label: 'Products', href: '/products' },
     { label: 'Categories', href: '/categories' },
-    { label: 'For Businesses', href: user?.role === 'owner' ? '/business/dashboard' : '/business/register' },
+    {
+      label: isMerchant ? 'Merchant Portal' : hasCustomerApplication ? 'Application Status' : 'Become a Merchant',
+      href: isMerchant
+        ? '/business/dashboard'
+        : hasCustomerApplication
+          ? '/merchant/status'
+          : user
+            ? '/merchant/apply'
+            : '/business/register',
+    },
     { label: 'About', href: '/about' },
     { label: 'Contact', href: '/contact' },
   ];
@@ -82,7 +105,9 @@ export const Navbar: React.FC = () => {
           {navLinks.map(link => {
             const isActive =
               location.pathname === link.href ||
-              (link.href === '/businesses' && (location.pathname === '/businesses' || location.pathname === '/explore'));
+              (link.href === '/businesses' && (location.pathname === '/businesses' || location.pathname === '/explore')) ||
+              (link.href === '/categories' && location.pathname.startsWith('/categories')) ||
+              (link.href === '/products' && location.pathname.startsWith('/products'));
             return (
               <Link
                 key={link.label}
@@ -99,12 +124,25 @@ export const Navbar: React.FC = () => {
 
         {/* Zone 3: Primary Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* Search trigger */}
+          {/* Header Inline Search */}
+          <form onSubmit={handleHeaderSearch} className="hidden lg:flex items-center bg-neutral-100 dark:bg-neutral-800 rounded-xl px-2.5 py-1 border border-neutral-200/80 dark:border-neutral-700 focus-within:ring-2 focus-within:ring-amber-500">
+            <Search className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+            <input
+              type="text"
+              value={headerSearch}
+              onChange={e => setHeaderSearch(e.target.value)}
+              placeholder="Search products or stores..."
+              aria-label="Search products or businesses"
+              className="w-44 bg-transparent border-none px-2 py-1 text-xs text-neutral-900 dark:text-white focus:outline-hidden"
+            />
+          </form>
+
+          {/* Compact Search Icon (tablet/mobile) */}
           <Link
-            to="/businesses"
-            className="p-2 text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500"
-            title="Search local shops & services"
-            aria-label="Search local shops and services"
+            to="/products"
+            className="lg:hidden p-2 text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500"
+            title="Search products & filters"
+            aria-label="Search marketplace products"
           >
             <Search className="w-4 h-4" />
           </Link>
@@ -186,7 +224,7 @@ export const Navbar: React.FC = () => {
                           onClick={() => {
                             if (!n.isRead) markAsRead(n._id);
                             if (n.type === 'order' && n.relatedId) {
-                              if (user.role === 'owner') navigate('/business/orders');
+                              if (user.role === 'owner' || user.role === 'business_owner') navigate('/business/orders');
                               else navigate(`/customer/orders/${n.relatedId}`);
                             }
                             setNotifDropdownOpen(false);
@@ -283,8 +321,22 @@ export const Navbar: React.FC = () => {
                     <UserIcon className="w-3.5 h-3.5 text-neutral-500" /> Profile & Settings
                   </Link>
 
+                  {/* Customer Onboarding Link */}
+                  {user.role === 'customer' && (
+                    <div className="border-t border-neutral-100 dark:border-neutral-800 my-1 pt-1">
+                      <Link
+                        to={hasCustomerApplication ? '/merchant/status' : '/merchant/apply'}
+                        onClick={() => setUserDropdownOpen(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-amber-600 dark:text-amber-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                      >
+                        <Store className="w-3.5 h-3.5" />
+                        {hasCustomerApplication ? 'Merchant Application' : 'Become a Merchant'}
+                      </Link>
+                    </div>
+                  )}
+
                   {/* Owner Specific */}
-                  {user.role === 'owner' && (
+                  {(user.role === 'owner' || user.role === 'business_owner') && (
                     <div className="border-t border-neutral-100 dark:border-neutral-800 my-1 pt-1">
                       <Link
                         to="/business/dashboard"
@@ -297,7 +349,7 @@ export const Navbar: React.FC = () => {
                   )}
 
                   {/* Admin Specific */}
-                  {user.role === 'admin' && (
+                  {(user.role === 'admin' || user.role === 'superadmin') && (
                     <div className="border-t border-neutral-100 dark:border-neutral-800 my-1 pt-1">
                       <Link
                         to="/admin/dashboard"
@@ -355,11 +407,32 @@ export const Navbar: React.FC = () => {
       {/* Mobile drawer */}
       {mobileMenuOpen && (
         <div className="md:hidden border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-4 pt-2 pb-6 space-y-3">
+          <form onSubmit={handleHeaderSearch} className="flex items-center gap-2 pt-1">
+            <div className="flex-1 flex items-center bg-neutral-100 dark:bg-neutral-800 rounded-xl px-3 py-2 border border-neutral-200 dark:border-neutral-700">
+              <Search className="w-4 h-4 text-neutral-400 shrink-0" />
+              <input
+                type="text"
+                value={headerSearch}
+                onChange={e => setHeaderSearch(e.target.value)}
+                placeholder="Search products or stores..."
+                className="flex-1 bg-transparent border-none pl-2 text-xs text-neutral-900 dark:text-white focus:outline-hidden"
+              />
+            </div>
+            <button
+              type="submit"
+              className="px-3 py-2 rounded-xl bg-amber-500 text-neutral-950 text-xs font-bold"
+            >
+              Go
+            </button>
+          </form>
+
           <nav className="flex flex-col space-y-1">
             {navLinks.map(link => {
               const isActive =
                 location.pathname === link.href ||
-                (link.href === '/businesses' && (location.pathname === '/businesses' || location.pathname === '/explore'));
+                (link.href === '/businesses' && (location.pathname === '/businesses' || location.pathname === '/explore')) ||
+                (link.href === '/categories' && location.pathname.startsWith('/categories')) ||
+                (link.href === '/products' && location.pathname.startsWith('/products'));
               return (
                 <Link
                   key={link.label}
@@ -374,6 +447,19 @@ export const Navbar: React.FC = () => {
                 </Link>
               );
             })}
+            {user && (
+              <>
+                <Link to="/customer/orders" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  My Orders
+                </Link>
+                <Link to="/customer/favorites" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  Saved Stores
+                </Link>
+                <Link to="/customer/profile" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  Profile & Addresses
+                </Link>
+              </>
+            )}
           </nav>
           <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between px-3">
             <span className="text-xs font-semibold text-neutral-500">Theme</span>

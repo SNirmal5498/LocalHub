@@ -73,8 +73,13 @@ export const Footer: React.FC = () => {
             </h4>
             <ul className="space-y-2">
               <li>
+                <Link to="/merchant/apply" className="hover:text-amber-500 transition-colors">
+                  Become a Merchant
+                </Link>
+              </li>
+              <li>
                 <Link to="/business/register" className="hover:text-amber-500 transition-colors">
-                  Create Your Digital Storefront
+                  Register Merchant Account
                 </Link>
               </li>
               <li>

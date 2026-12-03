@@ -25,7 +25,7 @@ import { formatCurrency } from '../../utils/currency.js';
 interface ActionModalState {
   isOpen: boolean;
   business: Business | null;
-  action: 'approve' | 'reject' | 'suspend' | 'reactivate' | null;
+  action: 'approve' | 'reject' | 'suspend' | 'reactivate' | 'request_changes' | null;
   reason: string;
   error?: string | null;
   loading: boolean;
@@ -88,7 +88,7 @@ export const AdminBusinessesPage: React.FC = () => {
 
   const openActionModal = (
     business: Business,
-    action: 'approve' | 'reject' | 'suspend' | 'reactivate'
+    action: 'approve' | 'reject' | 'suspend' | 'reactivate' | 'request_changes'
   ) => {
     setModalState({
       isOpen: true,
@@ -114,12 +114,12 @@ export const AdminBusinessesPage: React.FC = () => {
   const handleConfirmAction = async () => {
     if (!modalState.business || !modalState.action) return;
 
-    // Validate reason if rejecting or suspending
-    if (['reject', 'suspend'].includes(modalState.action)) {
+    // Validate reason if rejecting, suspending, or requesting changes
+    if (['reject', 'suspend', 'request_changes'].includes(modalState.action)) {
       if (!modalState.reason.trim() || modalState.reason.trim().length < 3) {
         setModalState(prev => ({
           ...prev,
-          error: 'Please provide a clear reason (minimum 3 characters) for this action.',
+          error: 'Please provide clear feedback or a reason (minimum 3 characters) for this action.',
         }));
         return;
       }
@@ -130,9 +130,11 @@ export const AdminBusinessesPage: React.FC = () => {
     const nextStatus =
       modalState.action === 'approve' || modalState.action === 'reactivate'
         ? 'active'
-        : modalState.action === 'reject'
-        ? 'rejected'
-        : 'suspended';
+        : modalState.action === 'request_changes'
+          ? 'changes_requested'
+          : modalState.action === 'reject'
+            ? 'rejected'
+            : 'suspended';
 
     const res = await api.updateBusinessStatus(
       modalState.business._id,
@@ -160,6 +162,12 @@ export const AdminBusinessesPage: React.FC = () => {
         return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800';
       case 'pending':
         return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400 border border-amber-200 dark:border-amber-800';
+      case 'under_review':
+        return 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-400 border border-sky-200 dark:border-sky-800';
+      case 'changes_requested':
+        return 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-400 border border-orange-200 dark:border-orange-800';
+      case 'draft':
+        return 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700';
       case 'rejected':
         return 'bg-neutral-200 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-300 border border-neutral-300 dark:border-neutral-700';
       case 'suspended':
@@ -224,9 +232,12 @@ export const AdminBusinessesPage: React.FC = () => {
           {[
             { id: 'all', label: 'All Stores' },
             { id: 'pending', label: 'Pending Approval' },
+            { id: 'under_review', label: 'Under Review' },
+            { id: 'changes_requested', label: 'Requires Changes' },
             { id: 'active', label: 'Active & Approved' },
             { id: 'suspended', label: 'Suspended' },
             { id: 'rejected', label: 'Rejected' },
+            { id: 'draft', label: 'Drafts' },
           ].map(tab => (
             <button
               key={tab.id}
@@ -285,7 +296,7 @@ export const AdminBusinessesPage: React.FC = () => {
                       <div className="font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
                         <span>{biz.name}</span>
                         <Link
-                          to={`/business/${biz.slug}`}
+                          to={`/store/${biz.slug}`}
                           target="_blank"
                           className="text-neutral-400 hover:text-sky-500"
                           title="View live storefront in new tab"
@@ -294,7 +305,7 @@ export const AdminBusinessesPage: React.FC = () => {
                         </Link>
                       </div>
                       <span className="text-[11px] text-neutral-400 font-mono block">
-                        /business/{biz.slug}
+                        /store/{biz.slug}
                       </span>
                       <span className="text-[10px] text-neutral-400">
                         Joined {new Date(biz.createdAt).toLocaleDateString()}
@@ -374,14 +385,27 @@ export const AdminBusinessesPage: React.FC = () => {
 
                     {/* Actions */}
                     <td className="py-3 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {biz.status === 'pending' && (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Link
+                          to={`/admin/businesses/${biz._id}`}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300 transition-colors"
+                        >
+                          Inspect
+                        </Link>
+
+                        {(biz.status === 'pending' || biz.status === 'under_review') && (
                           <>
                             <button
                               onClick={() => openActionModal(biz, 'approve')}
                               className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors flex items-center gap-1"
                             >
                               <Check className="w-3 h-3" /> Approve
+                            </button>
+                            <button
+                              onClick={() => openActionModal(biz, 'request_changes')}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 transition-colors"
+                            >
+                              Request Changes
                             </button>
                             <button
                               onClick={() => openActionModal(biz, 'reject')}
@@ -448,18 +472,23 @@ export const AdminBusinessesPage: React.FC = () => {
                 ' This will restore the store to active status and make it visible again to customers.'}
             </p>
 
-            {/* Mandatory Reason for Reject or Suspend */}
-            {['reject', 'suspend'].includes(modalState.action || '') && (
+            {/* Mandatory Reason for Reject, Suspend, or Request Changes */}
+            {['reject', 'suspend', 'request_changes'].includes(modalState.action || '') && (
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-neutral-800 dark:text-neutral-200">
-                  Moderation Reason <span className="text-red-500">*</span>
+                  {modalState.action === 'request_changes' ? 'Requested Changes Feedback' : 'Moderation Reason'}{' '}
+                  <span className="text-red-500">*</span>
                 </label>
                 <textarea
                   rows={3}
                   value={modalState.reason}
                   onChange={e => setModalState(prev => ({ ...prev, reason: e.target.value }))}
-                  placeholder={`Explain why this storefront is being ${
-                    modalState.action === 'reject' ? 'rejected' : 'suspended'
+                  placeholder={`Explain what needs attention or why this storefront is being ${
+                    modalState.action === 'reject'
+                      ? 'rejected'
+                      : modalState.action === 'request_changes'
+                        ? 'returned for changes'
+                        : 'suspended'
                   }...`}
                   className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />

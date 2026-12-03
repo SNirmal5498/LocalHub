@@ -23,48 +23,98 @@ import {
 } from 'lucide-react';
 
 export const BusinessDashboardLayout: React.FC = () => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
+  const [businesses, setBusinesses] = useState<Business[]>([]);
   const [business, setBusiness] = useState<Business | null>(null);
   const [loading, setLoading] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
+  const selectBusiness = (targetId: string) => {
+    const found = businesses.find(b => b._id === targetId);
+    if (!found) return;
+    localStorage.setItem('localhub_selected_business_id', found._id);
+    setBusiness(found);
+    if (found.status !== 'active') {
+      navigate('/business/status');
+    } else if (location.pathname === '/business/status') {
+      navigate('/business/dashboard');
+    }
+  };
+
   useEffect(() => {
-    async function fetchOwnerBusiness() {
+    let active = true;
+    async function fetchOwnerBusinesses() {
       try {
-        const res = await api.getMyBusiness();
-        if (res.success && res.data) {
-          setBusiness(res.data);
+        const listRes = await api.getMyBusinesses();
+        if (!active) return;
+
+        if (listRes.success && Array.isArray(listRes.data) && listRes.data.length > 0) {
+          const ownedList = listRes.data as Business[];
+          setBusinesses(ownedList);
+
+          const storedId = localStorage.getItem('localhub_selected_business_id');
+          const preferred =
+            ownedList.find(b => b._id === storedId) ||
+            ownedList.find(b => b.status === 'active') ||
+            ownedList[0];
+
+          localStorage.setItem('localhub_selected_business_id', preferred._id);
+          setBusiness(preferred);
         } else {
-          // If owner doesn't have a business yet, redirect to create business form
-          if (location.pathname !== '/business/new') {
-            navigate('/business/new');
+          // Fallback to single lookup or redirect to create business form
+          const singleRes = await api.getMyBusiness();
+          if (!active) return;
+          if (singleRes.success && singleRes.data) {
+            setBusinesses([singleRes.data]);
+            setBusiness(singleRes.data);
+          } else if (location.pathname !== '/business/new') {
+            navigate('/business/new', { replace: true });
           }
         }
       } catch (err) {
-        console.error('Error fetching owner business:', err);
+        console.error('Error fetching owner businesses:', err);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
-    fetchOwnerBusiness();
-  }, [location.pathname, navigate]);
+    fetchOwnerBusinesses();
+    return () => {
+      active = false;
+    };
+  }, [navigate]);
 
-  const navItems = [
-    { label: 'Overview', icon: LayoutDashboard, path: '/business/dashboard' },
-    { label: 'Store Profile', icon: Store, path: '/business/profile' },
-    { label: 'Products', icon: Package, path: '/business/products' },
-    { label: 'Services', icon: Wrench, path: '/business/services' },
-    { label: 'Offers & Coupons', icon: Tag, path: '/business/offers' },
-    { label: 'Orders', icon: ShoppingBag, path: '/business/orders' },
-    { label: 'Customer Reviews', icon: Star, path: '/business/reviews' },
-    { label: 'Analytics', icon: BarChart3, path: '/business/analytics' },
-    { label: 'Inquiries', icon: MessageSquare, path: '/business/messages' },
-    { label: 'Settings', icon: Settings, path: '/business/settings' },
-  ];
+  useEffect(() => {
+    if (!loading && business && business.status !== 'active') {
+      const allowedNonActivePaths = ['/business/status', '/business/profile', '/business/new'];
+      if (!allowedNonActivePaths.includes(location.pathname)) {
+        navigate('/business/status', { replace: true });
+      }
+    }
+  }, [loading, business, location.pathname, navigate]);
+
+  const isStoreActive = business?.status === 'active';
+
+  const navItems = isStoreActive
+    ? [
+        { label: 'Overview', icon: LayoutDashboard, path: '/business/dashboard' },
+        { label: 'Store Profile', icon: Store, path: '/business/profile' },
+        { label: 'Products', icon: Package, path: '/business/products' },
+        { label: 'Services', icon: Wrench, path: '/business/services' },
+        { label: 'Offers & Coupons', icon: Tag, path: '/business/offers' },
+        { label: 'Orders', icon: ShoppingBag, path: '/business/orders' },
+        { label: 'Customer Reviews', icon: Star, path: '/business/reviews' },
+        { label: 'Analytics', icon: BarChart3, path: '/business/analytics' },
+        { label: 'Inquiries', icon: MessageSquare, path: '/business/messages' },
+        { label: 'Settings', icon: Settings, path: '/business/settings' },
+      ]
+    : [
+        { label: 'Account Status', icon: LayoutDashboard, path: '/business/status' },
+        { label: 'Store Profile', icon: Store, path: '/business/profile' },
+      ];
 
   if (loading) {
     return (
@@ -95,19 +145,44 @@ export const BusinessDashboardLayout: React.FC = () => {
             </span>
           </Link>
 
-          {business && (
-            <div className="hidden lg:flex items-center gap-2 text-xs text-neutral-500 pl-3 border-l border-neutral-200 dark:border-neutral-700">
-              <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                {business.name}
-              </span>
-              <span>·</span>
-              <span className="capitalize">{business.category}</span>
+          {businesses.length > 1 ? (
+            <div className="hidden lg:flex items-center gap-2 pl-3 border-l border-neutral-200 dark:border-neutral-700">
+              <select
+                aria-label="Select business storefront"
+                value={business?._id || ''}
+                onChange={e => selectBusiness(e.target.value)}
+                className="text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 rounded-lg px-2.5 py-1.5 border border-neutral-200 dark:border-neutral-700"
+              >
+                {businesses.map(b => (
+                  <option key={b._id} value={b._id}>
+                    {b.name} ({b.status})
+                  </option>
+                ))}
+              </select>
             </div>
+          ) : (
+            business && (
+              <div className="hidden lg:flex items-center gap-2 text-xs text-neutral-500 pl-3 border-l border-neutral-200 dark:border-neutral-700">
+                <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                  {business.name}
+                </span>
+                <span>·</span>
+                <span className="capitalize">{business.category}</span>
+              </div>
+            )
           )}
         </div>
 
         <div className="flex items-center gap-3">
-          {business && (
+          <Link
+            to="/business/new"
+            className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>Add Store</span>
+          </Link>
+
+          {business && business.status === 'active' && (
             <Link
               to={`/business/${business.slug}`}
               target="_blank"
@@ -125,6 +200,16 @@ export const BusinessDashboardLayout: React.FC = () => {
           >
             Customer View
           </Link>
+
+          {user && (
+            <button
+              type="button"
+              onClick={logout}
+              className="text-xs font-semibold text-neutral-500 hover:text-red-600 transition-colors"
+            >
+              Sign Out
+            </button>
+          )}
         </div>
       </header>
 
@@ -251,7 +336,7 @@ export const BusinessDashboardLayout: React.FC = () => {
               </div>
             </div>
           )}
-          <Outlet context={{ business, setBusiness }} />
+          <Outlet context={{ business, setBusiness, businesses, selectBusiness }} />
         </main>
       </div>
     </div>

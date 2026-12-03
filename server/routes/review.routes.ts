@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { Review, Business, Order, Notification } from '../db/db.js';
-import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
+import { isAdminRole } from '../middleware/rbac.js';
 
 const router = Router();
 
@@ -18,17 +19,53 @@ async function updateBusinessRating(businessId: string) {
   await Business.findByIdAndUpdate(businessId, { rating, reviewCount });
 }
 
-// Get reviews for a business
-router.get('/business/:businessId', async (req, res) => {
+// Get reviews for a business (enforces approved active storefront for public callers + optional pagination)
+router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const reviews = await Review.find({
+    const business = await Business.findById(req.params.businessId);
+    if (!business || business.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+    const isPrivilegedViewer =
+      req.user && (isAdminRole(req.user.role) || String(business.owner) === String(req.user._id));
+    if (business.status !== 'active' && !isPrivilegedViewer) {
+      return res.status(404).json({ success: false, message: 'Business reviews unavailable.' });
+    }
+
+    const filter = {
       business: req.params.businessId,
       status: { $ne: 'hidden' },
-    }).sort({ createdAt: -1 });
+    };
+
+    const rawLimit = req.query.limit ? parseInt(String(req.query.limit), 10) : 0;
+    const parsedPage = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+
+    if (rawLimit > 0) {
+      const limit = Math.min(50, Math.max(1, rawLimit));
+      const skip = (parsedPage - 1) * limit;
+      const [reviews, total] = await Promise.all([
+        Review.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit),
+        Review.countDocuments(filter),
+      ]);
+      return res.json({
+        success: true,
+        data: reviews,
+        count: reviews.length,
+        total,
+        totalPages: Math.ceil(total / limit),
+        page: parsedPage,
+        limit,
+      });
+    }
+
+    const reviews = await Review.find(filter).sort({ createdAt: -1, _id: -1 });
     return res.json({
       success: true,
       data: reviews,
       count: reviews.length,
+      total: reviews.length,
+      totalPages: 1,
+      page: 1,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -50,11 +87,21 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
 
-    // Optional check: if orderId is provided, verify it belongs to this customer & completed
+    if (String(business.owner) === String(req.user!._id)) {
+      return res.status(403).json({ success: false, message: 'Business owners cannot review their own business.' });
+    }
+
+    // Optional check: if orderId is provided, verify it exists, belongs to this customer & business
     if (orderId) {
       const order = await Order.findById(orderId);
-      if (order && order.customer.toString() !== req.user!._id.toString()) {
+      if (!order) {
+        return res.status(404).json({ success: false, message: 'Order not found.' });
+      }
+      if (String(order.customer) !== String(req.user!._id)) {
         return res.status(403).json({ success: false, message: 'Order does not belong to you.' });
+      }
+      if (String(order.business) !== String(businessId)) {
+        return res.status(400).json({ success: false, message: 'Order does not belong to this business.' });
       }
     }
 
@@ -98,7 +145,7 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: Response) =>
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    if (review.customer.toString() !== req.user!._id.toString() && req.user!.role !== 'admin') {
+    if (review.customer.toString() !== req.user!._id.toString() && !isAdminRole(req.user!.role)) {
       return res.status(403).json({ success: false, message: 'You can only edit your own reviews.' });
     }
 
@@ -128,7 +175,7 @@ router.delete('/:id', authenticateToken, async (req: AuthRequest, res: Response)
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    if (review.customer.toString() !== req.user!._id.toString() && req.user!.role !== 'admin') {
+    if (review.customer.toString() !== req.user!._id.toString() && !isAdminRole(req.user!.role)) {
       return res.status(403).json({ success: false, message: 'You can only delete your own reviews.' });
     }
 
@@ -158,7 +205,10 @@ router.post('/:id/respond', authenticateToken, requireRole('owner', 'admin'), as
     }
 
     const business = await Business.findById(review.business);
-    if (business && req.user!.role !== 'admin' && business.owner.toString() !== req.user!._id.toString()) {
+    if (!business) {
+      return res.status(404).json({ success: false, message: 'Associated business not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
       return res.status(403).json({ success: false, message: 'Unauthorized to respond to reviews for this business.' });
     }
 
