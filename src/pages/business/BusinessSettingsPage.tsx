@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Business } from '../../types/index.js';
-import { Settings, CheckCircle2, AlertCircle, ShieldAlert } from 'lucide-react';
+import { Settings, CheckCircle2, AlertCircle, ShieldAlert, Truck, ArrowRight } from 'lucide-react';
 
 export const BusinessSettingsPage: React.FC = () => {
   const { business, setBusiness } = useOutletContext<{
@@ -11,6 +11,7 @@ export const BusinessSettingsPage: React.FC = () => {
   }>();
 
   const [minOrderAmount, setMinOrderAmount] = useState(String(business.minOrderAmount || '15'));
+  const [timezone, setTimezone] = useState(business.timezone || 'Asia/Kolkata');
   const [deliveryAvailable, setDeliveryAvailable] = useState(business.deliveryAvailable !== false);
   const [pickupAvailable, setPickupAvailable] = useState(business.pickupAvailable !== false);
   const [isOpen, setIsOpen] = useState(business.isOpen !== false);
@@ -28,6 +29,7 @@ export const BusinessSettingsPage: React.FC = () => {
 
     const res = await api.updateBusiness(business._id, {
       minOrderAmount: parseFloat(minOrderAmount) || 0,
+      timezone,
       deliveryAvailable,
       pickupAvailable,
       isOpen,
@@ -131,20 +133,63 @@ export const BusinessSettingsPage: React.FC = () => {
             </label>
           </div>
 
-          <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800">
-            <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-              Minimum Order Subtotal (₹)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              value={minOrderAmount}
-              onChange={e => setMinOrderAmount(e.target.value)}
-              className="w-48 p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-            />
-            <p className="text-[11px] text-neutral-400 mt-1">
-              Orders below this subtotal will prompt customers to add more items.
-            </p>
+          <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                Minimum Order Subtotal (₹)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                value={minOrderAmount}
+                onChange={e => setMinOrderAmount(e.target.value)}
+                className="w-48 p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+              />
+              <p className="text-[11px] text-neutral-400 mt-1">
+                Orders below this subtotal will prompt customers to add more items.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                Store Reporting Timezone
+              </label>
+              <select
+                value={timezone}
+                onChange={e => setTimezone(e.target.value)}
+                className="w-full max-w-xs p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="Asia/Kolkata">Asia/Kolkata (IST, UTC+05:30)</option>
+                <option value="UTC">UTC</option>
+                <option value="Asia/Dubai">Asia/Dubai (GST)</option>
+                <option value="Asia/Singapore">Asia/Singapore (SGT)</option>
+                <option value="Europe/London">Europe/London</option>
+                <option value="America/New_York">America/New_York</option>
+                <option value="America/Los_Angeles">America/Los_Angeles</option>
+                <option value="Australia/Sydney">Australia/Sydney</option>
+              </select>
+              <p className="text-[11px] text-neutral-400 mt-1">
+                Used for analytics date filters and daily/monthly sales rollups.
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 bg-amber-50/50 dark:bg-amber-950/10 p-4 rounded-2xl border border-amber-200/70 dark:border-amber-900/40">
+            <div className="space-y-0.5">
+              <span className="font-bold text-xs text-neutral-900 dark:text-white flex items-center gap-1.5">
+                <Truck className="w-4 h-4 text-amber-500" />
+                Delivery Zones, Distance Fees &amp; Free Thresholds
+              </span>
+              <span className="text-[11px] text-neutral-500 block">
+                Manage PIN codes, local areas, km radius rings, and per-zone delivery pricing.
+              </span>
+            </div>
+            <Link
+              to="/business/delivery"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs transition-colors"
+            >
+              Manage Delivery Zones <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
         </div>
 

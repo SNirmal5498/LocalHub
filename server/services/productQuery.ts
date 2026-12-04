@@ -60,28 +60,49 @@ export function doesCategoryMatch(value: string | undefined | null, targetName: 
 function buildActiveOfferMaps(offers: any[], now = new Date()) {
   const storeWideOfferMap = new Map<string, any>();
   const productOfferMap = new Map<string, any>();
+  const categoryOfferMap = new Map<string, Map<string, any>>();
 
   for (const offer of offers) {
     if (!isOfferCurrentlyValid(offer, now)) continue;
     const bizId = String(offer.business);
-    const targetedIds = Array.isArray(offer.applicableProducts)
+    const targetedProdIds = Array.isArray(offer.applicableProducts)
       ? offer.applicableProducts.map((id: any) => String(id)).filter(Boolean)
       : [];
+    const targetedCats = Array.isArray(offer.applicableCategories)
+      ? offer.applicableCategories.map((c: any) => String(c).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const effectiveScope =
+      offer.scope === 'products' || (targetedProdIds.length > 0 && offer.scope !== 'categories')
+        ? 'products'
+        : offer.scope === 'categories' || targetedCats.length > 0
+          ? 'categories'
+          : 'storewide';
 
-    if (targetedIds.length === 0) {
-      if (!storeWideOfferMap.has(bizId)) {
-        storeWideOfferMap.set(bizId, offer);
-      }
-    } else {
-      for (const prodId of targetedIds) {
+    if (effectiveScope === 'products') {
+      for (const prodId of targetedProdIds) {
         if (!productOfferMap.has(prodId)) {
           productOfferMap.set(prodId, offer);
         }
       }
+    } else if (effectiveScope === 'categories') {
+      let bizCatMap = categoryOfferMap.get(bizId);
+      if (!bizCatMap) {
+        bizCatMap = new Map<string, any>();
+        categoryOfferMap.set(bizId, bizCatMap);
+      }
+      for (const catToken of targetedCats) {
+        if (!bizCatMap.has(catToken)) {
+          bizCatMap.set(catToken, offer);
+        }
+      }
+    } else {
+      if (!storeWideOfferMap.has(bizId)) {
+        storeWideOfferMap.set(bizId, offer);
+      }
     }
   }
 
-  return { storeWideOfferMap, productOfferMap };
+  return { storeWideOfferMap, productOfferMap, categoryOfferMap };
 }
 
 function formatOfferLabel(offer: any): string {
@@ -262,15 +283,21 @@ export async function queryMarketplaceProducts(
     business: { $in: allActiveBizIds },
     isActive: true,
   })
-    .select('_id business title discountType discountValue couponCode applicableProducts isActive startDate endDate')
+    .select(
+      '_id business title discountType discountValue scope couponCode applicableProducts applicableCategories usageLimit usedCount isActive startDate endDate'
+    )
     .lean();
-  const { storeWideOfferMap, productOfferMap } = buildActiveOfferMaps(rawActiveOffers, now);
+  const { storeWideOfferMap, productOfferMap, categoryOfferMap } = buildActiveOfferMaps(
+    rawActiveOffers,
+    now
+  );
   const storeWideOfferBizIds = Array.from(storeWideOfferMap.keys());
   const specificOfferProductIds = Array.from(productOfferMap.keys());
 
   // Determine exact category values present in products that correspond to inactive Category records
   const allDistinctProductCats = (await Product.distinct('category', {
     business: { $in: allActiveBizIds },
+    isDeleted: { $ne: true },
     isAvailable: true,
   })) as string[];
   const inactiveProductCatValues = allDistinctProductCats.filter(c => isCategoryInactive(c));
@@ -299,11 +326,13 @@ export async function queryMarketplaceProducts(
 
     const facetAnd: Record<string, any>[] = [
       { business: facetBizFilter },
+      { isDeleted: { $ne: true } },
       { isAvailable: true },
     ];
     if (onlyInStock) {
       facetAnd.push({
         $or: [
+          { hasVariants: { $ne: true }, trackInventory: false },
           { hasVariants: { $ne: true }, stock: { $gt: 0 } },
           { variants: { $elemMatch: { isActive: true, stock: { $gt: 0 } } } },
         ],
@@ -428,6 +457,7 @@ export async function queryMarketplaceProducts(
     const hasOffers =
       storeWideOfferBizIds.some(id => storeSet.has(id)) ||
       specificOfferProductIds.length > 0 ||
+      Array.from(categoryOfferMap.keys()).some(id => storeSet.has(id)) ||
       discountedCount > 0;
     const stats = priceAgg[0] || { minPrice: 0, maxPrice: 0 };
 
@@ -508,11 +538,13 @@ export async function queryMarketplaceProducts(
   // Build MongoDB match stages without loading the full catalog into memory
   const matchAnd: Record<string, any>[] = [
     { business: { $in: eligibleBizIds } },
+    { isDeleted: { $ne: true } },
     { isAvailable: true },
   ];
   if (onlyInStock) {
     matchAnd.push({
       $or: [
+        { hasVariants: { $ne: true }, trackInventory: false },
         { hasVariants: { $ne: true }, stock: { $gt: 0 } },
         { variants: { $elemMatch: { isActive: true, stock: { $gt: 0 } } } },
       ],
@@ -624,6 +656,16 @@ export async function queryMarketplaceProducts(
     if (specificOfferProductIds.length > 0) {
       saleClauses.push({ _id: { $in: specificOfferProductIds } });
     }
+    for (const [catBizId, bizCatMap] of categoryOfferMap.entries()) {
+      const catTargets = Array.from(bizCatMap.keys());
+      if (catTargets.length > 0) {
+        const catOr: Record<string, any>[] = [{ categoryId: { $in: catTargets } }];
+        for (const t of catTargets) {
+          catOr.push({ category: new RegExp(`^${escapeRegex(t)}$`, 'i') });
+        }
+        saleClauses.push({ business: catBizId, $or: catOr });
+      }
+    }
     matchAnd.push({ $or: saleClauses });
   }
 
@@ -639,7 +681,9 @@ export async function queryMarketplaceProducts(
       const termBizIds = eligibleBizIds.filter(id => termRx.test(bizMap.get(id)?.name || ''));
       const termClauses: Record<string, any>[] = [
         { name: termRx },
+        { shortDescription: termRx },
         { description: termRx },
+        { brand: termRx },
         { sku: termRx },
         { 'variants.sku': termRx },
         { 'variants.name': termRx },
@@ -882,7 +926,18 @@ export async function queryMarketplaceProducts(
 
   const enriched = rawItems.map((doc: any) => {
     const biz = bizMap.get(String(doc.business));
-    const prodOffer = productOfferMap.get(String(doc._id)) || storeWideOfferMap.get(String(doc.business));
+    const bizIdStr = String(doc.business);
+    const bizCats = categoryOfferMap.get(bizIdStr);
+    const catOffer =
+      bizCats &&
+      ((doc.categoryId && bizCats.get(String(doc.categoryId).toLowerCase())) ||
+        (doc.category &&
+          (bizCats.get(String(doc.category).trim().toLowerCase()) ||
+            bizCats.get(slugifyCategory(String(doc.category))))));
+    const prodOffer =
+      productOfferMap.get(String(doc._id)) ||
+      catOffer ||
+      storeWideOfferMap.get(bizIdStr);
     const hasRatingData = (biz?.reviewCount || 0) > 0 && (biz?.rating || 0) > 0;
     const soldCount = soldCounts.get(String(doc._id)) || doc.soldCount || 0;
     const { _activeVariantPrices, _hasActiveVariantPrices, ...cleanDoc } = doc;
@@ -926,4 +981,106 @@ export async function queryMarketplaceProducts(
       ...(facets ? { facets } : {}),
     },
   };
+}
+
+/**
+ * Shared batch hydration for publicly accessible products (used by Recently Viewed
+ * and stateless guest lookup). Filters out deleted, inactive, inactive-category,
+ * and non-active/suspended-store products while keeping current prices, variants, and ratings.
+ */
+export async function hydrateAccessibleProductsByIds(orderedIds: string[]) {
+  const uniqueIds = Array.from(
+    new Set(orderedIds.map(id => String(id || '').trim()).filter(Boolean))
+  ).slice(0, 50);
+
+  if (uniqueIds.length === 0) {
+    return new Map<string, any>();
+  }
+
+  const [products, inactiveCategories] = await Promise.all([
+    Product.find({ _id: { $in: uniqueIds }, isDeleted: { $ne: true }, isAvailable: true }).lean(),
+    Category.find({ isActive: false }).select('name slug').lean(),
+  ]);
+
+  if (products.length === 0) {
+    return new Map<string, any>();
+  }
+
+  const isCategoryInactive = (catVal?: string | null) =>
+    Boolean(catVal) &&
+    inactiveCategories.some(ic =>
+      doesCategoryMatch(catVal, ic.name, ic.slug || slugifyCategory(ic.name))
+    );
+
+  const bizIds = Array.from(
+    new Set(products.map((p: any) => String(p.business || '')).filter(Boolean))
+  );
+
+  const businesses =
+    bizIds.length > 0
+      ? await Business.find({
+          _id: { $in: bizIds },
+          status: 'active',
+          isDeleted: { $ne: true },
+        })
+          .select('_id name slug city state rating reviewCount')
+          .lean()
+      : [];
+
+  const bizMap = new Map(businesses.map((b: any) => [String(b._id), b]));
+  const resultMap = new Map<string, any>();
+
+  for (const prod of products as any[]) {
+    const biz = bizMap.get(String(prod.business));
+    if (!biz) continue;
+    if (isCategoryInactive(prod.category)) continue;
+
+    const allVariants = Array.isArray(prod.variants) ? prod.variants : [];
+    const hasVariants = Boolean(prod.hasVariants && allVariants.length > 0);
+    const activeVariants = hasVariants ? allVariants.filter((v: any) => v.isActive !== false) : [];
+    const variantSummary = hasVariants ? computeProductSummaryFromVariants(allVariants) : null;
+
+    const hasBizRating = (biz.reviewCount || 0) > 0 && (biz.rating || 0) > 0;
+    const hasProdRating = (prod.reviewCount || 0) > 0 && (prod.rating || 0) > 0;
+
+    resultMap.set(String(prod._id), {
+      _id: String(prod._id),
+      business: String(prod.business),
+      name: prod.name,
+      shortDescription: prod.shortDescription || '',
+      description: prod.description || '',
+      brand: prod.brand || '',
+      price: Number(prod.price),
+      discountPrice:
+        prod.discountPrice !== null && prod.discountPrice !== undefined
+          ? Number(prod.discountPrice)
+          : null,
+      category: prod.category || 'General',
+      images: Array.isArray(prod.images) ? prod.images : [],
+      attributes: prod.attributes || {},
+      weight: prod.weight || '',
+      dimensions: prod.dimensions || '',
+      trackInventory: prod.trackInventory !== false,
+      stock: variantSummary ? variantSummary.totalActiveStock : Number(prod.stock ?? 0),
+      isAvailable: Boolean(prod.isAvailable),
+      sku: prod.sku || '',
+      hasVariants,
+      variantAttributes: variantSummary ? variantSummary.variantAttributes : [],
+      variants: activeVariants,
+      minVariantPrice: variantSummary ? variantSummary.minVariantPrice : null,
+      maxVariantPrice: variantSummary ? variantSummary.maxVariantPrice : null,
+      rating: hasProdRating ? Number(prod.rating) : 0,
+      reviewCount: hasProdRating ? Number(prod.reviewCount) : 0,
+      businessName: biz.name || 'Local Store',
+      businessSlug: biz.slug || '',
+      businessCity: biz.city || '',
+      businessState: biz.state || '',
+      businessRating: hasBizRating ? Number(biz.rating) : 0,
+      businessReviewCount: hasBizRating ? Number(biz.reviewCount) : 0,
+      createdAt: prod.createdAt,
+      updatedAt: prod.updatedAt,
+    });
+  }
+
+  return resultMap;
 }

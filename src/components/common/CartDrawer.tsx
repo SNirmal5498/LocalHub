@@ -1,18 +1,31 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { getCartItemKey, getCartItemUnitPrice, useCart } from '../../context/CartContext.js';
 import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, Tag, Check, AlertCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ImageWithFallback } from './ImageWithFallback.js';
 import { formatCurrency } from '../../utils/currency.js';
+import { api } from '../../services/api.js';
+import { Offer } from '../../types/index.js';
 
 export const CartDrawer: React.FC = () => {
   const {
     items,
+    businessId,
     businessName,
     itemCount,
     subtotal,
     discount,
+    taxAmount,
+    taxConfigured,
     couponCode,
+    appliedOfferTitle,
+    couponWarning,
+    clearCouponWarning,
+    validatingCart,
+    priceChanges,
+    unavailableItems,
+    acknowledgePriceChanges,
+    removeUnavailableItems,
     total,
     isCartOpen,
     setIsCartOpen,
@@ -27,6 +40,25 @@ export const CartDrawer: React.FC = () => {
   const [couponInput, setCouponInput] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
   const [couponMsg, setCouponMsg] = useState<{ text: string; error: boolean } | null>(null);
+  const [storeOffers, setStoreOffers] = useState<Offer[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadStoreOffers() {
+      if (!isCartOpen || !businessId) {
+        setStoreOffers([]);
+        return;
+      }
+      const res = await api.getOffersByBusiness(businessId);
+      if (active && res.success && Array.isArray(res.data)) {
+        setStoreOffers(res.data.filter((o: Offer) => Boolean(o.couponCode)));
+      }
+    }
+    loadStoreOffers();
+    return () => {
+      active = false;
+    };
+  }, [isCartOpen, businessId]);
 
   if (!isCartOpen) return null;
 
@@ -86,6 +118,57 @@ export const CartDrawer: React.FC = () => {
 
           {/* Items */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+            {priceChanges.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs space-y-2">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Catalog prices updated since added:</span>
+                </div>
+                <ul className="space-y-1 text-[11px]">
+                  {priceChanges.map(pc => (
+                    <li key={pc.key} className="flex justify-between gap-2">
+                      <span className="truncate">
+                        {pc.name}
+                        {pc.variantName ? ` (${pc.variantName})` : ''}
+                      </span>
+                      <span className="font-mono shrink-0">
+                        {formatCurrency(pc.previousUnitPrice)} →{' '}
+                        <strong>{formatCurrency(pc.currentUnitPrice)}</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={acknowledgePriceChanges}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 text-neutral-950 font-bold text-[11px]"
+                >
+                  Acknowledge Updated Prices
+                </button>
+              </div>
+            )}
+
+            {unavailableItems.length > 0 && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs space-y-2">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Some items need attention:</span>
+                </div>
+                <ul className="space-y-0.5 text-[11px]">
+                  {unavailableItems.map(u => (
+                    <li key={u.key}>• {u.message}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={removeUnavailableItems}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                >
+                  Fix / Remove Unavailable Items
+                </button>
+              </div>
+            )}
+
             {items.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 text-neutral-500">
                 <div className="w-16 h-16 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center mb-4">
@@ -140,6 +223,11 @@ export const CartDrawer: React.FC = () => {
                           {variantLabel}
                         </p>
                       )}
+                      {(variant?.sku || product.sku) && (
+                        <p className="text-[10px] font-mono text-neutral-400 truncate">
+                          SKU: {variant?.sku || product.sku}
+                        </p>
+                      )}
                       <div className="flex items-center gap-2 mt-1">
                         <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 tabular-nums">
                           {formatCurrency(price)}
@@ -190,7 +278,7 @@ export const CartDrawer: React.FC = () => {
           {items.length > 0 && (
             <div className="p-4 sm:p-6 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-4">
               {/* Coupon form */}
-              <form onSubmit={handleApplyCoupon} className="space-y-1.5">
+              <form onSubmit={handleApplyCoupon} className="space-y-2">
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
                     <Tag className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
@@ -211,6 +299,33 @@ export const CartDrawer: React.FC = () => {
                   </button>
                 </div>
 
+                {storeOffers.length > 0 && !couponCode && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {storeOffers.slice(0, 3).map(off => (
+                      <button
+                        key={off._id}
+                        type="button"
+                        onClick={async () => {
+                          if (!off.couponCode) return;
+                          setCouponLoading(true);
+                          setCouponMsg(null);
+                          const res = await applyCoupon(off.couponCode);
+                          setCouponLoading(false);
+                          if (!res.success) {
+                            setCouponMsg({ text: res.message || 'Unable to apply coupon.', error: true });
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/50 hover:bg-amber-200/70"
+                      >
+                        {off.couponCode} ·{' '}
+                        {off.discountType === 'percentage'
+                          ? `${off.discountValue}%`
+                          : formatCurrency(off.discountValue)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {couponCode && (
                   <div className="flex items-center justify-between text-xs text-emerald-600 dark:text-emerald-400">
                     <span className="flex items-center gap-1">
@@ -222,6 +337,23 @@ export const CartDrawer: React.FC = () => {
                       className="text-neutral-400 hover:text-neutral-600 text-[11px] underline"
                     >
                       Remove
+                    </button>
+                  </div>
+                )}
+
+                {!couponCode && discount > 0 && appliedOfferTitle && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" /> Auto promo: {appliedOfferTitle} (-{formatCurrency(discount)})
+                  </p>
+                )}
+
+                {couponWarning && (
+                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-[11px] flex items-start justify-between gap-2">
+                    <span className="flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" /> {couponWarning}
+                    </span>
+                    <button type="button" onClick={clearCouponWarning} className="underline text-[10px]">
+                      OK
                     </button>
                   </div>
                 )}
@@ -248,11 +380,19 @@ export const CartDrawer: React.FC = () => {
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>Local Store Pickup / Delivery</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">FREE</span>
+                  <span>Delivery / Fulfilment Fee</span>
+                  <span className="text-neutral-500 font-medium">Calculated at checkout</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Applicable Taxes</span>
+                  <span className="tabular-nums font-medium">
+                    {taxConfigured ? formatCurrency(taxAmount) : `${formatCurrency(0)} (No tax rule)`}
+                  </span>
                 </div>
                 <div className="flex justify-between text-sm font-bold text-neutral-900 dark:text-neutral-100 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-                  <span>Estimated Total</span>
+                  <span>
+                    Estimated Subtotal{validatingCart ? ' · Verifying...' : ''}
+                  </span>
                   <span className="tabular-nums text-base">{formatCurrency(total)}</span>
                 </div>
               </div>

@@ -49,6 +49,13 @@ export const AdminSettingsPage: React.FC = () => {
       allowMerchantOnboarding: settings.allowMerchantOnboarding,
       requireManualBusinessApproval: settings.requireManualBusinessApproval,
       supportEmail: settings.supportEmail,
+      defaultCommissionRate:
+        settings.defaultCommissionRate === undefined || settings.defaultCommissionRate === null
+          ? null
+          : Number(settings.defaultCommissionRate),
+      commissionBasis: settings.commissionBasis || 'order_total',
+      payoutProviderConfigured: Boolean(settings.payoutProviderConfigured),
+      payoutProviderName: settings.payoutProviderName || '',
     });
     setSaving(false);
 
@@ -184,6 +191,121 @@ export const AdminSettingsPage: React.FC = () => {
                 }
                 className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-60"
               />
+            </div>
+
+            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-3">
+              <div>
+                <h3 className="text-xs font-black text-neutral-900 dark:text-white uppercase tracking-wider">
+                  Commission &amp; Payout Ledger Rules
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Leave default commission rate empty if no platform commission applies yet (merchants will see &ldquo;pending configuration&rdquo;). Never marks payouts completed without gateway or manual admin settlement confirmation.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    Default Commission Rate (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    disabled={!isSuperAdmin}
+                    placeholder="Unconfigured (no assumed fee)"
+                    value={
+                      settings.defaultCommissionRate === null ||
+                      settings.defaultCommissionRate === undefined
+                        ? ''
+                        : settings.defaultCommissionRate
+                    }
+                    onChange={e => {
+                      const raw = e.target.value;
+                      setSettings(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              defaultCommissionRate: raw === '' ? null : Number(raw),
+                            }
+                          : prev
+                      );
+                    }}
+                    className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    Commission Calculation Basis
+                  </label>
+                  <select
+                    disabled={!isSuperAdmin}
+                    value={settings.commissionBasis || 'order_total'}
+                    onChange={e =>
+                      setSettings(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              commissionBasis: e.target.value as
+                                | 'order_total'
+                                | 'product_subtotal_after_discount',
+                            }
+                          : prev
+                      )
+                    }
+                    className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-60"
+                  >
+                    <option value="order_total">Full Eligible Order Total</option>
+                    <option value="product_subtotal_after_discount">
+                      Product Subtotal After Discounts (Excl. Delivery)
+                    </option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <label
+                  className={`flex items-center justify-between p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 ${
+                    isSuperAdmin ? 'cursor-pointer' : 'opacity-75 cursor-not-allowed'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold text-xs text-neutral-900 dark:text-white block">
+                      Automated Payout Provider Configured
+                    </span>
+                    <span className="text-[11px] text-neutral-500">
+                      Enable only after verified payout gateway credentials exist
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={!isSuperAdmin}
+                    checked={Boolean(settings.payoutProviderConfigured)}
+                    onChange={e =>
+                      setSettings(prev =>
+                        prev ? { ...prev, payoutProviderConfigured: e.target.checked } : prev
+                      )
+                    }
+                    className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500"
+                  />
+                </label>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                    Payout Provider Name
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!isSuperAdmin}
+                    placeholder="e.g. RazorpayX Route (optional)"
+                    value={settings.payoutProviderName || ''}
+                    onChange={e =>
+                      setSettings(prev =>
+                        prev ? { ...prev, payoutProviderName: e.target.value } : prev
+                      )
+                    }
+                    className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-60"
+                  />
+                </div>
+              </div>
             </div>
           </div>
 

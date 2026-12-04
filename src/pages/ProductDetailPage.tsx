@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Product, ProductVariant } from '../types/index.js';
+import { Offer, Product, ProductVariant } from '../types/index.js';
 import { useCart } from '../context/CartContext.js';
+import { useRecentlyViewed } from '../context/RecentlyViewedContext.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { RatingStars } from '../components/common/RatingStars.js';
 import { ProductCard } from '../components/storefront/ProductCard.js';
+import { ReviewSection } from '../components/storefront/ReviewSection.js';
+import { WishlistHeartButton } from '../components/common/WishlistHeartButton.js';
 import { formatCurrency } from '../utils/currency.js';
 import {
   ArrowLeft,
@@ -18,14 +21,21 @@ import {
   Package,
   Minus,
   Plus,
+  Tag,
+  Copy,
 } from 'lucide-react';
 
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { addToCart, setIsCartOpen } = useCart();
+  const { recordProductView } = useRecentlyViewed();
+  const recordProductViewRef = useRef(recordProductView);
+  recordProductViewRef.current = recordProductView;
 
   const [product, setProduct] = useState<Product | null>(null);
   const [relatedProducts, setRelatedProducts] = useState<Product[]>([]);
+  const [applicableOffers, setApplicableOffers] = useState<Offer[]>([]);
+  const [copiedOfferId, setCopiedOfferId] = useState<string | null>(null);
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
   const [cartFeedback, setCartFeedback] = useState<string | null>(null);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -55,6 +65,7 @@ export const ProductDetailPage: React.FC = () => {
 
       const fetched = res.data as Product;
       setProduct(fetched);
+      void recordProductViewRef.current(fetched);
 
       const activeVariants =
         fetched.hasVariants && Array.isArray(fetched.variants)
@@ -68,15 +79,21 @@ export const ProductDetailPage: React.FC = () => {
       }
 
       const storeId = fetched.businessInfo?._id || fetched.business;
-      if (storeId) {
-        const siblingsRes = await api.getProductsByBusiness(storeId);
-        if (active && siblingsRes.success && Array.isArray(siblingsRes.data)) {
-          setRelatedProducts(
-            siblingsRes.data
-              .filter((p: Product) => p._id !== fetched._id && p.isAvailable && (p.stock ?? 0) > 0)
-              .slice(0, 4)
-          );
-        }
+      const [siblingsRes, offersRes] = await Promise.all([
+        storeId ? api.getProductsByBusiness(storeId) : Promise.resolve({ success: false, data: [] }),
+        api.getOffersByProduct(fetched._id),
+      ]);
+      if (active && siblingsRes.success && Array.isArray(siblingsRes.data)) {
+        setRelatedProducts(
+          siblingsRes.data
+            .filter((p: Product) => p._id !== fetched._id && p.isAvailable && (p.stock ?? 0) > 0)
+            .slice(0, 4)
+        );
+      }
+      if (active && offersRes.success && Array.isArray(offersRes.data)) {
+        setApplicableOffers(offersRes.data);
+      } else if (active) {
+        setApplicableOffers([]);
       }
       if (active) setLoading(false);
     }
@@ -154,7 +171,7 @@ export const ProductDetailPage: React.FC = () => {
 
     if (exactMatch) {
       setSelectedOptions({ ...(exactMatch.options || {}) });
-      if (exactMatch.images?.[0]) setActiveImageIndex(0);
+      setActiveImageIndex(0);
       setQuantity(q => Math.max(1, Math.min(q, Math.max(1, exactMatch.stock || 1))));
       return;
     }
@@ -169,7 +186,7 @@ export const ProductDetailPage: React.FC = () => {
       );
     if (fallbackMatch) {
       setSelectedOptions({ ...(fallbackMatch.options || {}) });
-      if (fallbackMatch.images?.[0]) setActiveImageIndex(0);
+      setActiveImageIndex(0);
       setQuantity(q => Math.max(1, Math.min(q, Math.max(1, fallbackMatch.stock || 1))));
     } else {
       setSelectedOptions(nextCandidate);
@@ -238,13 +255,19 @@ export const ProductDetailPage: React.FC = () => {
     displayDiscountPrice !== undefined &&
     Number(displayDiscountPrice) < displayRegularPrice;
 
+  const isTracked = hasVariants || product.trackInventory !== false;
   const availableStock = hasVariants
     ? selectedVariant
       ? Number(selectedVariant.stock ?? 0)
       : 0
-    : Number(product.stock ?? 0);
+    : isTracked
+      ? Number(product.stock ?? 0)
+      : 99;
   const variantRequiredAndMissing = hasVariants && !selectedVariant;
-  const isPurchasable = Boolean(product.isAvailable) && !variantRequiredAndMissing && availableStock > 0;
+  const isPurchasable =
+    Boolean(product.isAvailable) &&
+    !variantRequiredAndMissing &&
+    (!isTracked || availableStock > 0);
 
   const businessSlug = product.businessInfo?.slug || product.businessSlug;
   const businessName = product.businessInfo?.name || product.businessName || 'Local Merchant';
@@ -336,6 +359,12 @@ export const ProductDetailPage: React.FC = () => {
               {product.name}
             </h1>
 
+            {(product.reviewCount || 0) > 0 && (product.rating || 0) > 0 && (
+              <div className="pt-0.5">
+                <RatingStars rating={product.rating!} reviewCount={product.reviewCount} size="md" />
+              </div>
+            )}
+
             <div className="flex flex-wrap items-baseline gap-2.5 pt-1">
               <span className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white tabular-nums">
                 {formatCurrency(effectivePrice)}
@@ -355,22 +384,70 @@ export const ProductDetailPage: React.FC = () => {
                 {variantRequiredAndMissing
                   ? 'Combination Unavailable'
                   : isPurchasable
-                    ? availableStock <= 5
-                      ? `In Stock · Only ${availableStock} left`
-                      : `In Stock (${availableStock} available)`
+                    ? !isTracked
+                      ? 'Available'
+                      : availableStock <= (product.lowStockThreshold ?? 5)
+                        ? `In Stock · Only ${availableStock} left`
+                        : `In Stock (${availableStock} available)`
                     : 'Out of Stock'}
               </span>
             </div>
-            {(selectedVariant?.sku || product.sku) && (
-              <p className="text-[11px] font-mono text-neutral-400">
-                SKU: {selectedVariant?.sku || product.sku}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400">
+              {product.brand && (
+                <span>
+                  Brand: <strong className="text-neutral-700 dark:text-neutral-300">{product.brand}</strong>
+                </span>
+              )}
+              {(selectedVariant?.sku || product.sku) && (
+                <span className="font-mono px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200/70 dark:border-neutral-700">
+                  SKU: {selectedVariant?.sku || product.sku}
+                </span>
+              )}
+              {product.weight && <span>Weight: {product.weight}</span>}
+              {product.dimensions && <span>Dimensions: {product.dimensions}</span>}
+            </div>
           </div>
+
+          {product.shortDescription && (
+            <p className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200">
+              {product.shortDescription}
+            </p>
+          )}
 
           <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed whitespace-pre-line">
             {product.description || `Freshly offered by ${businessName} for local pickup or neighbourhood delivery.`}
           </p>
+
+          {product.attributes && Object.keys(product.attributes).length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {Object.entries(product.attributes).map(([attrKey, attrVal]) => (
+                <div
+                  key={attrKey}
+                  className="px-3 py-2 rounded-xl bg-neutral-100/70 dark:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-800 text-xs"
+                >
+                  <span className="text-[10px] uppercase tracking-wider text-neutral-400 block">
+                    {attrKey}
+                  </span>
+                  <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                    {attrVal}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {product.tags && product.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {product.tags.map(tag => (
+                <span
+                  key={tag}
+                  className="px-2.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-[11px] text-neutral-600 dark:text-neutral-300"
+                >
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          )}
 
           {/* Dynamic Variant Selectors */}
           {hasVariants && attributeGroups.length > 0 && (
@@ -505,6 +582,12 @@ export const ProductDetailPage: React.FC = () => {
               >
                 View Cart
               </button>
+
+              <WishlistHeartButton
+                productId={product._id}
+                productName={product.name}
+                variant="button"
+              />
             </div>
 
             {product.businessInfo && (
@@ -522,6 +605,58 @@ export const ProductDetailPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {applicableOffers.length > 0 && (
+            <div className="p-4 rounded-2xl border border-dashed border-amber-300 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/20 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                <Tag className="w-3.5 h-3.5" /> Available Offers ({applicableOffers.length})
+              </div>
+              <div className="space-y-2">
+                {applicableOffers.map(off => (
+                  <div
+                    key={off._id}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-neutral-900 border border-amber-200/70 dark:border-neutral-800 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="font-bold text-neutral-900 dark:text-white truncate">
+                        {off.title}
+                      </p>
+                      <p className="text-[11px] text-neutral-500">
+                        {off.ruleDescription ||
+                          (off.discountType === 'percentage'
+                            ? `${off.discountValue}% off`
+                            : `${formatCurrency(off.discountValue)} off`)}
+                        {off.endDate ? ` · Ends ${new Date(off.endDate).toLocaleDateString()}` : ''}
+                      </p>
+                    </div>
+                    {off.couponCode ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(off.couponCode!);
+                          setCopiedOfferId(off._id);
+                          setTimeout(() => setCopiedOfferId(null), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-mono font-bold text-[11px] shrink-0"
+                        title="Copy coupon code"
+                      >
+                        {off.couponCode}
+                        {copiedOfferId === off._id ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                        Auto Applied
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Seller Business Card */}
           <div className="p-5 rounded-2xl bg-neutral-100/70 dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 flex items-center justify-between gap-4">
@@ -564,6 +699,38 @@ export const ProductDetailPage: React.FC = () => {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Product Reviews & Rating Breakdown */}
+      <div className="pt-4 border-t border-neutral-200/80 dark:border-neutral-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-black text-neutral-900 dark:text-white">
+              Customer Product Reviews
+            </h2>
+            <p className="text-xs text-neutral-500">
+              Verified feedback strictly for {product.name}
+            </p>
+          </div>
+        </div>
+        <ReviewSection
+          mode="product"
+          businessId={product.businessInfo?._id || product.business}
+          businessName={businessName}
+          productId={product._id}
+          productName={product.name}
+          onSummaryUpdated={summary => {
+            setProduct(prev =>
+              prev
+                ? {
+                    ...prev,
+                    rating: summary.averageRating,
+                    reviewCount: summary.totalReviews,
+                  }
+                : prev
+            );
+          }}
+        />
       </div>
 
       {/* More from this store */}

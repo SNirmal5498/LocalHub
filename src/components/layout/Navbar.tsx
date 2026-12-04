@@ -4,10 +4,13 @@ import { useAuth } from '../../context/AuthContext.js';
 import { useCart } from '../../context/CartContext.js';
 import { useTheme } from '../../context/ThemeContext.js';
 import { useNotifications } from '../../context/NotificationContext.js';
+import { useWishlist } from '../../context/WishlistContext.js';
+import { useRecentlyViewed } from '../../context/RecentlyViewedContext.js';
 import {
   ShoppingBag,
   Bell,
   Heart,
+  Clock,
   Search,
   Sun,
   Moon,
@@ -26,6 +29,8 @@ export const Navbar: React.FC = () => {
   const { itemCount, setIsCartOpen } = useCart();
   const { theme, toggleTheme } = useTheme();
   const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+  const { count: wishlistCount } = useWishlist();
+  const { count: recentCount } = useRecentlyViewed();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -112,9 +117,8 @@ export const Navbar: React.FC = () => {
               <Link
                 key={link.label}
                 to={link.href}
-                className={`transition-colors hover:text-neutral-900 dark:hover:text-white rounded-md py-1 px-1 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500 ${
-                  isActive ? 'text-amber-500 font-semibold' : ''
-                }`}
+                className={`transition-colors hover:text-neutral-900 dark:hover:text-white rounded-md py-1 px-1 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500 ${isActive ? 'text-amber-500 font-semibold' : ''
+                  }`}
               >
                 {link.label}
               </Link>
@@ -147,17 +151,31 @@ export const Navbar: React.FC = () => {
             <Search className="w-4 h-4" />
           </Link>
 
-          {/* Favorites (Customer) */}
+          {/* Recently Viewed (Quick History) */}
+          {(user || recentCount > 0) && (
+            <Link
+              to="/recently-viewed"
+              className="hidden sm:inline-flex p-2 text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors relative focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500"
+              title="Recently Viewed"
+              aria-label="Recently Viewed"
+            >
+              <Clock className="w-4 h-4" />
+            </Link>
+          )}
+
+          {/* Wishlist (Customer) */}
           {user && (
             <Link
-              to="/customer/favorites"
+              to="/customer/wishlist"
               className="p-2 text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors relative focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-500"
-              title="Saved Stores"
-              aria-label="Saved Stores"
+              title="My Wishlist"
+              aria-label="My Wishlist"
             >
-              <Heart className="w-4 h-4" />
-              {user.favorites && user.favorites.length > 0 && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500" />
+              <Heart className={`w-4 h-4 ${wishlistCount > 0 ? 'fill-rose-500 text-rose-500' : ''}`} />
+              {wishlistCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-rose-500 text-white text-[10px] font-bold min-w-4 h-4 px-1 rounded-full flex items-center justify-center shadow-xs">
+                  {wishlistCount}
+                </span>
               )}
             </Link>
           )}
@@ -229,9 +247,8 @@ export const Navbar: React.FC = () => {
                             }
                             setNotifDropdownOpen(false);
                           }}
-                          className={`p-3 text-xs cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors ${
-                            !n.isRead ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
-                          }`}
+                          className={`p-3 text-xs cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors ${!n.isRead ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
+                            }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <span className="font-semibold text-neutral-900 dark:text-neutral-100">
@@ -306,11 +323,41 @@ export const Navbar: React.FC = () => {
                   </Link>
 
                   <Link
+                    to="/customer/wishlist"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center justify-between px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Heart className="w-3.5 h-3.5 text-rose-500" /> My Wishlist
+                    </span>
+                    {wishlistCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-bold tabular-nums">
+                        {wishlistCount}
+                      </span>
+                    )}
+                  </Link>
+
+                  <Link
                     to="/customer/favorites"
                     onClick={() => setUserDropdownOpen(false)}
                     className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                   >
-                    <Heart className="w-3.5 h-3.5 text-rose-500" /> Saved Stores
+                    <Store className="w-3.5 h-3.5 text-rose-500" /> Saved Stores
+                  </Link>
+
+                  <Link
+                    to="/recently-viewed"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center justify-between px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Clock className="w-3.5 h-3.5 text-amber-500" /> Recently Viewed
+                    </span>
+                    {recentCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-[10px] font-bold tabular-nums">
+                        {recentCount}
+                      </span>
+                    )}
                   </Link>
 
                   <Link
@@ -437,11 +484,10 @@ export const Navbar: React.FC = () => {
                 <Link
                   key={link.label}
                   to={link.href}
-                  className={`px-3 py-2 rounded-xl text-sm font-medium transition-colors ${
-                    isActive
+                  className={`px-3 py-2 rounded-xl text-sm font-medium transition-colors ${isActive
                       ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold'
                       : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                  }`}
+                    }`}
                 >
                   {link.label}
                 </Link>
@@ -452,13 +498,37 @@ export const Navbar: React.FC = () => {
                 <Link to="/customer/orders" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                   My Orders
                 </Link>
+                <Link to="/customer/wishlist" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between">
+                  <span>My Wishlist</span>
+                  {wishlistCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-bold tabular-nums">
+                      {wishlistCount}
+                    </span>
+                  )}
+                </Link>
                 <Link to="/customer/favorites" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                   Saved Stores
+                </Link>
+                <Link to="/recently-viewed" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between">
+                  <span>Recently Viewed</span>
+                  {recentCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-xs font-bold tabular-nums">
+                      {recentCount}
+                    </span>
+                  )}
                 </Link>
                 <Link to="/customer/profile" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                   Profile & Addresses
                 </Link>
               </>
+            )}
+            {!user && recentCount > 0 && (
+              <Link to="/recently-viewed" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between">
+                <span>Recently Viewed</span>
+                <span className="px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-xs font-bold tabular-nums">
+                  {recentCount}
+                </span>
+              </Link>
             )}
           </nav>
           <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between px-3">

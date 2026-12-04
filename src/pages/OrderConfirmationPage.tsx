@@ -138,7 +138,11 @@ export const OrderConfirmationPage: React.FC = () => {
 
           {order.discount > 0 && (
             <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
-              <span>Coupon Discount ({order.couponCode})</span>
+              <span>
+                {order.couponCode
+                  ? `Coupon Discount (${order.couponCode})`
+                  : order.appliedOfferTitle || 'Promotional Discount'}
+              </span>
               <span className="tabular-nums font-semibold">-{formatCurrency(order.discount)}</span>
             </div>
           )}
@@ -147,6 +151,38 @@ export const OrderConfirmationPage: React.FC = () => {
             <span>Fulfillment Type</span>
             <span className="font-semibold text-neutral-900 dark:text-white capitalize">
               {order.deliveryType}
+              {order.deliverySnapshot?.zoneName ? ` · ${order.deliverySnapshot.zoneName}` : ''}
+            </span>
+          </div>
+
+          {order.deliverySnapshot?.estimatedDeliveryTime && (
+            <div className="flex justify-between">
+              <span>Estimated Window</span>
+              <span className="font-medium text-neutral-900 dark:text-white">
+                {order.deliverySnapshot.estimatedDeliveryTime}
+              </span>
+            </div>
+          )}
+
+          <div className="flex justify-between">
+            <span>Delivery / Fulfilment Fee</span>
+            <span
+              className={`font-semibold tabular-nums ${
+                (order.deliveryFee || 0) === 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-neutral-900 dark:text-white'
+              }`}
+            >
+              {(order.deliveryFee || 0) > 0 ? formatCurrency(order.deliveryFee) : 'FREE'}
+            </span>
+          </div>
+
+          <div className="flex justify-between">
+            <span>Applicable Taxes</span>
+            <span className="tabular-nums font-medium text-neutral-900 dark:text-white">
+              {order.pricingSnapshot?.taxConfigured
+                ? formatCurrency(order.taxAmount || 0)
+                : `${formatCurrency(order.taxAmount || 0)} (Not configured)`}
             </span>
           </div>
 

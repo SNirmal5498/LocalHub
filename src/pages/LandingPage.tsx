@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.js';
+import { useRecentlyViewed } from '../context/RecentlyViewedContext.js';
 import { Business, Category, Offer, Product } from '../types/index.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { RatingStars } from '../components/common/RatingStars.js';
@@ -34,6 +35,7 @@ import {
 export const LandingPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { items: recentlyViewedItems, count: recentlyViewedCount } = useRecentlyViewed();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [featuredBusinesses, setFeaturedBusinesses] = useState<Business[]>([]);
@@ -579,6 +581,25 @@ export const LandingPage: React.FC = () => {
                       {offer.description}
                     </p>
                   )}
+                  <div className="flex flex-wrap gap-1.5 text-[10px] text-neutral-500">
+                    <span className="px-2 py-0.5 rounded-full bg-white dark:bg-neutral-900 border border-amber-200/70 dark:border-neutral-800">
+                      {offer.scope === 'products'
+                        ? 'Selected Products'
+                        : offer.scope === 'categories'
+                          ? 'Selected Categories'
+                          : 'Storewide'}
+                    </span>
+                    {offer.minimumOrder ? (
+                      <span className="px-2 py-0.5 rounded-full bg-white dark:bg-neutral-900 border border-amber-200/70 dark:border-neutral-800">
+                        Min {formatCurrency(offer.minimumOrder)}
+                      </span>
+                    ) : null}
+                    {offer.maximumDiscount ? (
+                      <span className="px-2 py-0.5 rounded-full bg-white dark:bg-neutral-900 border border-amber-200/70 dark:border-neutral-800">
+                        Max off {formatCurrency(offer.maximumDiscount)}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
 
                 <div className="pt-3 border-t border-amber-200/60 dark:border-amber-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
@@ -609,6 +630,35 @@ export const LandingPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Recently Viewed Products (shown cleanly only when customer or guest has recent history) */}
+      {recentlyViewedItems.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                <Clock className="w-5 h-5 text-amber-500" />
+                Recently Viewed
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-500">
+                Continue exploring local goods you checked recently
+              </p>
+            </div>
+            <Link
+              to="/recently-viewed"
+              className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 shrink-0"
+            >
+              View all ({recentlyViewedCount}) <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {recentlyViewedItems.slice(0, 4).map(entry => (
+              <ProductCard key={entry.productId} product={entry.product} />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* G3. Nearby Businesses (Real Geolocation Only, Opt-In) */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

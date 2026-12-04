@@ -401,7 +401,7 @@ async function runProductVariantTests() {
     const orderedM = multiOrder.items.find((i: any) => i.variantId === varMId);
     assert.equal(orderedM.variantName, 'M / Olive');
     assert.deepEqual(orderedM.variantOptions, { Size: 'M', Colour: 'Olive' });
-    assert.equal(orderedM.variantSku, `${runId}-KURTA-M-OLV`);
+    assert.equal(orderedM.variantSku, `${runId.toUpperCase()}-KURTA-M-OLV`);
     assert.equal(orderedM.price, 799);
 
     // Verify exact stock deduction per variant
@@ -452,7 +452,7 @@ async function runProductVariantTests() {
     const historicalOrder = await Order.findById(multiOrder._id).lean();
     const histItemM = historicalOrder!.items.find((i: any) => i.variantId === varMId);
     assert.equal(histItemM.variantName, 'M / Olive');
-    assert.equal(histItemM.variantSku, `${runId}-KURTA-M-OLV`);
+    assert.equal(histItemM.variantSku, `${runId.toUpperCase()}-KURTA-M-OLV`);
     assert.equal(histItemM.price, 799);
 
     // 11. Out-of-stock active variants disappear from inStock=true search

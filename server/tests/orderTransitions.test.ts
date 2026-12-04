@@ -331,6 +331,7 @@ async function runTransitionTests() {
         }),
         requestJson(`/${concurrentOrder._id}/status`, 'PUT', merchant1.token, {
           status: 'Rejected',
+          reason: 'Concurrent reject test',
         }),
       ]);
       const statuses = [rA.status, rB.status].sort((a, b) => a - b);

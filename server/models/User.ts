@@ -15,6 +15,8 @@ export interface IUserAddress {
   landmark?: string;
   addressType: 'Home' | 'Work' | 'Other';
   label?: string;
+  latitude?: number | null;
+  longitude?: number | null;
   isDefault?: boolean;
 }
 
@@ -51,6 +53,8 @@ const AddressSchema = new Schema<IUserAddress>(
     landmark: { type: String, default: '', trim: true },
     addressType: { type: String, enum: ['Home', 'Work', 'Other'], default: 'Home' },
     label: { type: String, default: '', trim: true },
+    latitude: { type: Number, default: null },
+    longitude: { type: Number, default: null },
     isDefault: { type: Boolean, default: false },
   },
   { _id: false }

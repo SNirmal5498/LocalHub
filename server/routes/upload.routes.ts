@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import { Router, Response } from 'express';
-import { authenticateToken, AuthRequest } from '../middleware/auth.js';
+import { Business } from '../db/db.js';
+import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { isAdminRole } from '../middleware/rbac.js';
 
 const router = Router();
 
@@ -161,68 +163,199 @@ router.post('/document', authenticateToken, async (req: AuthRequest, res: Respon
   }
 });
 
-// Upload image (Cloudinary or Base64 data URL)
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+export function validateImageAssetInput(rawImage: unknown):
+  | { valid: true; url: string }
+  | { valid: false; message: string } {
+  if (typeof rawImage !== 'string' || !rawImage.trim()) {
+    return { valid: false, message: 'Image data or URL is required.' };
+  }
+
+  const trimmed = rawImage.trim();
+
+  if (trimmed.startsWith('data:')) {
+    const normalizedDataUrl = trimmed.startsWith('data:image/jpg;base64,')
+      ? trimmed.replace('data:image/jpg;base64,', 'data:image/jpeg;base64,')
+      : trimmed;
+
+    const commaIndex = normalizedDataUrl.indexOf(',');
+    if (commaIndex === -1) {
+      return { valid: false, message: 'Invalid image data URL encoding.' };
+    }
+
+    const header = normalizedDataUrl.slice(0, commaIndex).toLowerCase();
+    const matchedMime = Array.from(ALLOWED_IMAGE_MIMES).find(
+      mime => header === `data:${mime};base64`
+    );
+    if (!matchedMime) {
+      return {
+        valid: false,
+        message: 'Only PNG, JPG, and WEBP images are permitted.',
+      };
+    }
+
+    const base64Body = normalizedDataUrl.slice(commaIndex + 1);
+    if (!base64Body || !/^[A-Za-z0-9+/=]+$/.test(base64Body)) {
+      return { valid: false, message: 'Corrupted base64 image payload.' };
+    }
+
+    const decoded = Buffer.from(base64Body, 'base64');
+    if (decoded.length === 0 || decoded.length > MAX_IMAGE_BYTES) {
+      return { valid: false, message: 'Image size must be greater than 0 bytes and at most 5 MB.' };
+    }
+
+    if (!matchesMagicBytes(matchedMime, decoded)) {
+      return { valid: false, message: 'Image binary signature does not match declared file format.' };
+    }
+
+    return { valid: true, url: normalizedDataUrl };
+  }
+
+  if (trimmed.length > 2048) {
+    return { valid: false, message: 'Image URL exceeds maximum allowed length.' };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { valid: false, message: 'Only HTTP/HTTPS image URLs are allowed.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { valid: false, message: 'Image URLs cannot contain embedded credentials.' };
+    }
+    if (/\/businesses\/[^/]+\/documents\//i.test(parsed.pathname)) {
+      return { valid: false, message: 'Private verification document URLs cannot be exposed as public images.' };
+    }
+    return { valid: true, url: parsed.toString() };
+  } catch {
+    return { valid: false, message: 'Invalid image URL format.' };
+  }
+}
+
+async function processImageUpload(safeImage: string, folder: string) {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const apiSecret = process.env.CLOUDINARY_API_SECRET;
+
+  if (cloudName && apiKey && apiSecret) {
+    try {
+      const timestamp = Math.round(new Date().getTime() / 1000);
+      const signature = crypto
+        .createHash('sha1')
+        .update(`folder=${folder}&timestamp=${timestamp}${apiSecret}`)
+        .digest('hex');
+
+      const formData = new URLSearchParams();
+      formData.append('file', safeImage);
+      formData.append('api_key', apiKey);
+      formData.append('timestamp', timestamp.toString());
+      formData.append('signature', signature);
+      formData.append('folder', folder);
+
+      const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      const uploadData = await uploadRes.json();
+      if (uploadData.secure_url) {
+        return {
+          url: uploadData.secure_url,
+          provider: 'cloudinary',
+          message: 'Image uploaded successfully.',
+        };
+      } else {
+        console.warn('[Upload] Cloudinary upload returned error:', uploadData);
+      }
+    } catch (cloudErr: any) {
+      console.error('[Upload] Cloudinary error:', cloudErr);
+    }
+  }
+
+  return {
+    url: safeImage,
+    provider: safeImage.startsWith('data:') ? 'local_data_url' : 'external_url',
+    message: cloudName
+      ? 'Image processed.'
+      : 'Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are not configured. Storing image as validated asset URL.',
+  };
+}
+
+// Authorized product image upload (Approved Owning Merchant or Admin only)
+router.post('/product', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { image, businessId } = req.body || {};
+    const isAdmin = isAdminRole(req.user!.role);
+
+    if (!isAdmin) {
+      if (businessId !== undefined && String(businessId).trim() !== '') {
+        const business = await Business.findById(String(businessId).trim()).select('owner status isDeleted');
+        if (!business || business.isDeleted) {
+          return res.status(404).json({ success: false, message: 'Business not found.' });
+        }
+        if (String(business.owner) !== String(req.user!._id)) {
+          return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
+        }
+        if (business.status !== 'active') {
+          return res.status(403).json({
+            success: false,
+            message: 'Storefront must be approved and active before uploading product images.',
+          });
+        }
+      } else {
+        const hasActiveStore = await Business.exists({
+          owner: String(req.user!._id),
+          status: 'active',
+          isDeleted: { $ne: true },
+        });
+        if (!hasActiveStore) {
+          return res.status(403).json({
+            success: false,
+            message: 'An approved and active storefront is required before uploading product images.',
+          });
+        }
+      }
+    }
+
+    const validatedImage = validateImageAssetInput(image);
+    if (!validatedImage.valid) {
+      return res.status(400).json({ success: false, message: validatedImage.message });
+    }
+
+    const result = await processImageUpload(validatedImage.url, 'localhub_products');
+    return res.json({
+      success: true,
+      data: {
+        url: result.url,
+        provider: result.provider,
+      },
+      message: result.message,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Upload image (Cloudinary or validated Base64/HTTPS URL)
 router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const { image, folder = 'localhub' } = req.body;
 
-    if (!image) {
-      return res.status(400).json({ success: false, message: 'Image data or URL is required.' });
+    const validatedImage = validateImageAssetInput(image);
+    if (!validatedImage.valid) {
+      return res.status(400).json({ success: false, message: validatedImage.message });
     }
 
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-    const apiKey = process.env.CLOUDINARY_API_KEY;
-    const apiSecret = process.env.CLOUDINARY_API_SECRET;
-
-    if (cloudName && apiKey && apiSecret) {
-      try {
-        // Upload to Cloudinary via REST API
-        const timestamp = Math.round(new Date().getTime() / 1000);
-        const crypto = await import('crypto');
-        const signature = crypto
-          .createHash('sha1')
-          .update(`folder=${folder}&timestamp=${timestamp}${apiSecret}`)
-          .digest('hex');
-
-        const formData = new URLSearchParams();
-        formData.append('file', image);
-        formData.append('api_key', apiKey);
-        formData.append('timestamp', timestamp.toString());
-        formData.append('signature', signature);
-        formData.append('folder', folder);
-
-        const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-          method: 'POST',
-          body: formData,
-        });
-
-        const uploadData = await uploadRes.json();
-        if (uploadData.secure_url) {
-          return res.json({
-            success: true,
-            data: {
-              url: uploadData.secure_url,
-              provider: 'cloudinary',
-            },
-          });
-        } else {
-          console.warn('[Upload] Cloudinary upload returned error:', uploadData);
-        }
-      } catch (cloudErr: any) {
-        console.error('[Upload] Cloudinary error:', cloudErr);
-      }
-    }
-
-    // If Cloudinary is not configured, notify via headers/response while allowing data URL
+    const result = await processImageUpload(validatedImage.url, String(folder || 'localhub'));
     return res.json({
       success: true,
       data: {
-        url: image,
-        provider: 'local_data_url',
+        url: result.url,
+        provider: result.provider,
       },
-      message: cloudName
-        ? 'Image processed.'
-        : 'Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are not configured. Storing image as direct asset URL.',
+      message: result.message,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });

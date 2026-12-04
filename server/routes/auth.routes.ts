@@ -733,6 +733,7 @@ router.put('/profile', authenticateToken, async (req: AuthRequest, res: Response
       'email',
       'password',
       'favorites',
+      'wishlist',
       'tokenVersion',
       'passwordResetTokenHash',
       'passwordResetExpiresAt',

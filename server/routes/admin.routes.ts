@@ -1,8 +1,17 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { User, Business, Order, Review, Category, Notification, AuditLog, PlatformSetting } from '../db/db.js';
+import { User, Business, Product, Order, Review, Category, Notification, AuditLog, PlatformSetting } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
 import { isAdminRole, isPrivilegedRole, isSuperAdminRole } from '../middleware/rbac.js';
+import {
+  MODERATION_CATEGORIES,
+  recalculateReviewTargetRating,
+} from '../services/review.service.js';
+import {
+  createAdminSettlementBatch,
+  EarningsError,
+  updateAdminSettlementStatus,
+} from '../services/earnings.service.js';
 
 const router = Router();
 
@@ -30,18 +39,6 @@ async function recordAuditLog(
 
 // Middleware: all admin routes require role 'admin'
 router.use(authenticateToken, requireRole('admin'));
-
-// Helper: recalculate business average rating excluding hidden reviews
-async function updateBusinessRating(businessId: string) {
-  const reviews = await Review.find({ business: businessId, status: { $ne: 'hidden' } });
-  const reviewCount = reviews.length;
-  let rating = 0;
-  if (reviewCount > 0) {
-    const totalStars = reviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0);
-    rating = Number((totalStars / reviewCount).toFixed(1));
-  }
-  await Business.findByIdAndUpdate(businessId, { rating, reviewCount });
-}
 
 // -------------------------------------------------------------
 // 1. Platform Analytics & Overview
@@ -122,8 +119,8 @@ router.get('/analytics', async (req: AuthRequest, res: Response) => {
     }));
 
     // Review counts
-    const hiddenReviewsCount = allReviews.filter(r => r.status === 'hidden').length;
-    const flaggedReviewsCount = allReviews.filter(r => r.status === 'flagged').length;
+    const hiddenReviewsCount = allReviews.filter(r => r.status === 'hidden' || r.status === 'rejected').length;
+    const flaggedReviewsCount = allReviews.filter(r => r.status === 'flagged' || (r.reportCount || 0) > 0).length;
 
     return res.json({
       success: true,
@@ -673,25 +670,41 @@ router.get('/orders', async (req: AuthRequest, res: Response) => {
 // -------------------------------------------------------------
 router.get('/reviews', async (req: AuthRequest, res: Response) => {
   try {
-    const { q, status, rating } = req.query;
+    const { q, status, rating, reviewType } = req.query;
 
-    const [reviews, businesses] = await Promise.all([
+    const [reviews, businesses, products] = await Promise.all([
       Review.find().sort({ createdAt: -1 }),
-      Business.find(),
+      Business.find().select('_id name').lean(),
+      Product.find().select('_id name').lean(),
     ]);
 
-    const businessMap = new Map(businesses.map((b: any) => [b._id, b.name]));
+    const businessMap = new Map(businesses.map((b: any) => [String(b._id), b.name]));
+    const productMap = new Map(products.map((p: any) => [String(p._id), p.name]));
 
     let enriched = reviews.map((r: any) => {
       const obj = typeof r.toObject === 'function' ? r.toObject() : { ...r };
       return {
         ...obj,
-        businessName: businessMap.get(obj.business) || 'Store',
+        reviewType: obj.reviewType === 'product' ? 'product' : 'business',
+        businessName: businessMap.get(String(obj.business)) || 'Store',
+        productName: obj.product ? productMap.get(String(obj.product)) || 'Removed Product' : '',
+        ownerResponse:
+          typeof obj.ownerResponse === 'object' && obj.ownerResponse !== null
+            ? obj.ownerResponse.text || ''
+            : obj.ownerResponse || null,
       };
     });
 
+    if (reviewType && reviewType !== 'all') {
+      enriched = enriched.filter(r => r.reviewType === String(reviewType));
+    }
+
     if (status && status !== 'all') {
-      enriched = enriched.filter(r => (r.status || 'published') === status);
+      if (status === 'reported') {
+        enriched = enriched.filter(r => (r.reportCount || 0) > 0 || (Array.isArray(r.reports) && r.reports.length > 0));
+      } else {
+        enriched = enriched.filter(r => (r.status || 'published') === String(status));
+      }
     }
 
     if (rating && rating !== 'all') {
@@ -703,10 +716,14 @@ router.get('/reviews', async (req: AuthRequest, res: Response) => {
 
     if (q) {
       const queryStr = String(q).toLowerCase().trim();
-      enriched = enriched.filter(r =>
-        (r.comment || '').toLowerCase().includes(queryStr) ||
-        (r.customerName || '').toLowerCase().includes(queryStr) ||
-        (r.businessName || '').toLowerCase().includes(queryStr)
+      enriched = enriched.filter(
+        r =>
+          (r.comment || '').toLowerCase().includes(queryStr) ||
+          (r.title || '').toLowerCase().includes(queryStr) ||
+          (r.customerName || '').toLowerCase().includes(queryStr) ||
+          (r.businessName || '').toLowerCase().includes(queryStr) ||
+          (r.productName || '').toLowerCase().includes(queryStr) ||
+          (r.variantName || '').toLowerCase().includes(queryStr)
       );
     }
 
@@ -719,28 +736,69 @@ router.get('/reviews', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// Moderate review (hide, restore, flag) with reason
+// Moderate review (publish/approve, pending, flag, reject, hide) with consistent criteria & history
 router.put('/reviews/:id/moderate', async (req: AuthRequest, res: Response) => {
   try {
-    const { status, reason } = req.body;
-    if (!['published', 'hidden', 'flagged'].includes(status)) {
-      return res.status(400).json({ success: false, message: 'Status must be published, hidden, or flagged.' });
+    const { status, reason, category } = req.body || {};
+    if (!['published', 'pending', 'flagged', 'rejected', 'hidden'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be published, pending, flagged, rejected, or hidden.',
+      });
     }
+
+    const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+    if (['rejected', 'hidden', 'flagged'].includes(status) && cleanReason.length < 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'A moderation reason of at least 5 characters is required when rejecting, hiding, or flagging a review.',
+      });
+    }
+
+    const cleanCategory =
+      typeof category === 'string' && (MODERATION_CATEGORIES as readonly string[]).includes(category)
+        ? category
+        : status === 'published'
+          ? 'policy_compliant'
+          : 'other';
 
     const review = await Review.findById(req.params.id);
     if (!review) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
+    const previousStatus = review.status || 'published';
+    const moderatorName = req.user?.name || req.user?.email || 'Administrator';
+    const history = Array.isArray(review.moderationHistory) ? review.moderationHistory : [];
+
+    history.push({
+      previousStatus,
+      newStatus: status,
+      category: cleanCategory,
+      reason: cleanReason || (status === 'published' ? 'Approved / published under platform criteria' : ''),
+      moderator: moderatorName,
+      moderatorRole: req.user?.role || 'admin',
+      timestamp: new Date(),
+    });
+
     review.status = status;
-    review.moderationReason = (reason || '').trim();
-    review.moderatedBy = req.user?.name || req.user?.email || 'Administrator';
+    review.moderationCategory = cleanCategory;
+    review.moderationReason = cleanReason;
+    review.moderatedBy = moderatorName;
     review.moderatedAt = new Date();
+    review.moderationHistory = history;
 
     await review.save();
 
-    // Recalculate store rating
-    await updateBusinessRating(review.business);
+    // Recalculate published aggregate rating for the associated product or business
+    await recalculateReviewTargetRating(review);
+    await recordAuditLog(req, 'review.moderate', 'review', String(review._id), {
+      reviewType: review.reviewType || 'business',
+      previousStatus,
+      newStatus: status,
+      category: cleanCategory,
+      reason: cleanReason,
+    });
 
     return res.json({
       success: true,
@@ -760,15 +818,17 @@ router.delete('/reviews/:id', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    const businessId = review.business;
     await Review.findByIdAndDelete(req.params.id);
-
-    // Recalculate business rating
-    await updateBusinessRating(businessId);
+    await recalculateReviewTargetRating(review);
+    await recordAuditLog(req, 'review.delete', 'review', String(req.params.id), {
+      reviewType: review.reviewType || 'business',
+      businessId: review.business,
+      productId: review.product || null,
+    });
 
     return res.json({
       success: true,
-      message: 'Review permanently removed and business rating updated.',
+      message: 'Review permanently removed and rating summary updated.',
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -805,6 +865,10 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
       allowMerchantOnboarding,
       requireManualBusinessApproval,
       supportEmail,
+      defaultCommissionRate,
+      commissionBasis,
+      payoutProviderConfigured,
+      payoutProviderName,
     } = req.body || {};
 
     const updates: Record<string, any> = {
@@ -822,6 +886,29 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
         return res.status(400).json({ success: false, message: 'Please provide a valid support email address.' });
       }
       updates.supportEmail = supportEmail.trim();
+    }
+    if (defaultCommissionRate !== undefined) {
+      if (defaultCommissionRate === null || defaultCommissionRate === '') {
+        updates.defaultCommissionRate = null;
+      } else {
+        const parsedRate = Number(defaultCommissionRate);
+        if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+          return res.status(400).json({ success: false, message: 'defaultCommissionRate must be null or between 0 and 100.' });
+        }
+        updates.defaultCommissionRate = Number(parsedRate.toFixed(2));
+      }
+    }
+    if (commissionBasis !== undefined) {
+      if (!['order_total', 'product_subtotal_after_discount'].includes(commissionBasis)) {
+        return res.status(400).json({ success: false, message: 'Invalid commissionBasis value.' });
+      }
+      updates.commissionBasis = commissionBasis;
+    }
+    if (payoutProviderConfigured !== undefined) {
+      updates.payoutProviderConfigured = Boolean(payoutProviderConfigured);
+    }
+    if (payoutProviderName !== undefined) {
+      updates.payoutProviderName = typeof payoutProviderName === 'string' ? payoutProviderName.trim().slice(0, 80) : '';
     }
 
     const settings = await PlatformSetting.findOneAndUpdate(
@@ -854,6 +941,119 @@ router.get('/audit-logs', async (req: AuthRequest, res: Response) => {
     const logs = await AuditLog.find().sort({ createdAt: -1 }).limit(100);
     return res.json({ success: true, data: logs });
   } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Admin Financial Commission & Settlement Governance
+router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Response) => {
+  try {
+    const business = await Business.findById(req.params.id);
+    if (!business || business.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Business not found.' });
+    }
+
+    const { commissionRate, settlementConfig } = req.body || {};
+    const updates: Record<string, any> = {};
+
+    if (commissionRate !== undefined) {
+      if (commissionRate === null || commissionRate === '') {
+        updates.commissionRate = null;
+      } else {
+        const parsedRate = Number(commissionRate);
+        if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+          return res.status(400).json({ success: false, message: 'commissionRate must be null or between 0 and 100.' });
+        }
+        updates.commissionRate = Number(parsedRate.toFixed(2));
+      }
+    }
+
+    if (settlementConfig && typeof settlementConfig === 'object') {
+      const prev = (business as any).settlementConfig || {};
+      updates.settlementConfig = {
+        scheduleLabel: typeof settlementConfig.scheduleLabel === 'string'
+          ? settlementConfig.scheduleLabel.trim().slice(0, 80)
+          : prev.scheduleLabel || 'Admin Managed Settlement',
+        minimumPayoutAmount: settlementConfig.minimumPayoutAmount !== undefined
+          ? Math.max(0, Number(settlementConfig.minimumPayoutAmount) || 0)
+          : Number(prev.minimumPayoutAmount || 0),
+        payoutMethodStatus: ['not_configured', 'pending_verification', 'verified'].includes(
+          settlementConfig.payoutMethodStatus
+        )
+          ? settlementConfig.payoutMethodStatus
+          : prev.payoutMethodStatus || 'not_configured',
+        payoutAccountSummary: typeof settlementConfig.payoutAccountSummary === 'string'
+          ? settlementConfig.payoutAccountSummary.trim().slice(0, 120)
+          : prev.payoutAccountSummary || '',
+      };
+    }
+
+    const updated = await Business.findByIdAndUpdate(
+      business._id,
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
+
+    await recordAuditLog(req, 'business.financial_config_update', 'business', String(business._id), updates);
+
+    return res.json({
+      success: true,
+      message: 'Merchant financial configuration updated.',
+      data: updated,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements', async (req: AuthRequest, res: Response) => {
+  try {
+    const settlement = await createAdminSettlementBatch({
+      businessId: req.body?.businessId,
+      orderIds: req.body?.orderIds,
+      startDate: req.body?.startDate,
+      endDate: req.body?.endDate,
+      deductions: req.body?.deductions,
+      notes: req.body?.notes,
+      initialStatus: req.body?.initialStatus,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email,
+    });
+    return res.status(201).json({
+      success: true,
+      message: 'Settlement batch generated successfully.',
+      data: settlement,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/settlements/:id/status', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await updateAdminSettlementStatus({
+      settlementId: req.params.id,
+      targetStatus: req.body?.status,
+      confirmed: req.body?.confirmed,
+      payoutReference: req.body?.payoutReference,
+      reason: req.body?.reason,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email,
+    });
+    return res.json({
+      success: true,
+      message: `Settlement status updated to "${updated.status}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 });

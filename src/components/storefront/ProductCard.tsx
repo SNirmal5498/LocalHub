@@ -5,6 +5,7 @@ import { useCart } from '../../context/CartContext.js';
 import { ImageWithFallback } from '../common/ImageWithFallback.js';
 import { Plus, Check, Store, Tag } from 'lucide-react';
 import { RatingStars } from '../common/RatingStars.js';
+import { WishlistHeartButton } from '../common/WishlistHeartButton.js';
 import { formatCurrency } from '../../utils/currency.js';
 
 interface ProductCardProps {
@@ -68,38 +69,47 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
   return (
     <div className="group rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 overflow-hidden flex flex-col hover:border-neutral-300 dark:hover:border-neutral-700 transition-all duration-200">
-      {/* Product Image */}
-      <Link
-        to={`/products/${product._id}`}
-        className="relative aspect-4/3 overflow-hidden bg-neutral-100 dark:bg-neutral-800 block"
-      >
-        <ImageWithFallback
-          src={product.images?.[0]}
-          alt={product.name}
-          category={product.category}
-          className="w-full h-full object-cover group-hover:scale-102 transition-transform duration-300"
+      {/* Product Image & Wishlist Button */}
+      <div className="relative aspect-4/3 overflow-hidden bg-neutral-100 dark:bg-neutral-800">
+        <Link
+          to={`/products/${product._id}`}
+          className="block w-full h-full"
+        >
+          <ImageWithFallback
+            src={product.images?.[0]}
+            alt={product.name}
+            category={product.category}
+            className="w-full h-full object-cover group-hover:scale-102 transition-transform duration-300"
+          />
+
+          {product.discountPrice !== null && product.discountPrice !== undefined && (
+            <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-amber-500 text-neutral-950 text-[11px] font-bold shadow-xs">
+              Save {formatCurrency(product.price - product.discountPrice, { maximumFractionDigits: 0, minimumFractionDigits: 0 })}
+            </div>
+          )}
+
+          {badgeText && isPurchasable && (
+            <div className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-md bg-neutral-900/85 text-white text-[10px] font-bold shadow-xs">
+              {badgeText}
+            </div>
+          )}
+
+          {!isPurchasable && (
+            <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center">
+              <span className="text-white text-xs font-bold px-3 py-1 rounded-md bg-neutral-900/90 border border-white/20">
+                Sold Out
+              </span>
+            </div>
+          )}
+        </Link>
+
+        <WishlistHeartButton
+          productId={product._id}
+          productName={product.name}
+          variant="icon"
+          className="absolute top-2.5 right-2.5 z-10"
         />
-
-        {product.discountPrice !== null && product.discountPrice !== undefined && (
-          <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-amber-500 text-neutral-950 text-[11px] font-bold shadow-xs">
-            Save {formatCurrency(product.price - product.discountPrice, { maximumFractionDigits: 0, minimumFractionDigits: 0 })}
-          </div>
-        )}
-
-        {badgeText && isPurchasable && (
-          <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-neutral-900/85 text-white text-[10px] font-bold shadow-xs">
-            {badgeText}
-          </div>
-        )}
-
-        {!isPurchasable && (
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center">
-            <span className="text-white text-xs font-bold px-3 py-1 rounded-md bg-neutral-900/90 border border-white/20">
-              Sold Out
-            </span>
-          </div>
-        )}
-      </Link>
+      </div>
 
       {/* Info Body */}
       <div className="p-4 flex-1 flex flex-col justify-between">
@@ -130,6 +140,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               {product.name}
             </h3>
           </Link>
+
+          {(product.reviewCount || 0) > 0 && (product.rating || 0) > 0 && (
+            <div className="mt-1">
+              <RatingStars rating={product.rating!} reviewCount={product.reviewCount} size="sm" />
+            </div>
+          )}
 
           {resolvedBusinessName && (
             <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
@@ -188,11 +204,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           {hasVariants ? (
             <Link
               to={`/products/${product._id}`}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
-                isPurchasable
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${isPurchasable
                   ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 dark:hover:text-black'
                   : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400'
-              }`}
+                }`}
             >
               {isPurchasable ? 'Select Options' : 'Unavailable'}
             </Link>
@@ -200,13 +215,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             <button
               onClick={handleAdd}
               disabled={!isPurchasable}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
-                added
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${added
                   ? 'bg-emerald-600 text-white'
                   : isPurchasable
-                  ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 dark:hover:text-black'
-                  : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 cursor-not-allowed'
-              }`}
+                    ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 dark:hover:text-black'
+                    : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 cursor-not-allowed'
+                }`}
             >
               {added ? (
                 <>

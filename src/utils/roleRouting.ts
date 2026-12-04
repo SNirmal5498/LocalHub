@@ -53,6 +53,7 @@ const MERCHANT_PORTAL_PREFIXES = [
   '/business/orders',
   '/business/reviews',
   '/business/analytics',
+  '/business/earnings',
   '/business/messages',
   '/business/settings',
 ];

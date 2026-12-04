@@ -2,6 +2,13 @@ import crypto from 'crypto';
 import { Business, Order } from '../db/db.js';
 import { PaymentStatus } from '../models/Order.js';
 import { isAdminRole } from '../middleware/rbac.js';
+import { restockOrderInventoryOnce } from './inventory.service.js';
+import {
+  buildOrderFinancialSnapshot,
+  fromPaise,
+  resolveCommissionAndPayoutConfig,
+  toPaise,
+} from './earnings.service.js';
 
 export class PaymentError extends Error {
   statusCode: number;
@@ -106,6 +113,19 @@ export async function confirmOfflinePayment(input: ConfirmOfflinePaymentInput) {
       : 'Pay at Store counter payment received';
 
   const now = new Date();
+  const backfillSnapshot = !order.financialSnapshot
+    ? buildOrderFinancialSnapshot({
+        subtotal: Number(order.subtotal || 0),
+        discount: Number(order.discount || 0),
+        taxAmount: Number(order.taxAmount || 0),
+        deliveryFee: Number(order.deliveryFee || 0),
+        totalAmount: Number(order.totalAmount || 0),
+        commissionRule: await resolveCommissionAndPayoutConfig(
+          await Business.findById(order.business).lean()
+        ),
+      })
+    : null;
+
   const updated = await Order.findOneAndUpdate(
     { _id: order._id, paymentStatus: 'pending' },
     {
@@ -114,6 +134,7 @@ export async function confirmOfflinePayment(input: ConfirmOfflinePaymentInput) {
         paymentConfirmedBy: input.actorId,
         paymentConfirmedAt: now,
         ...(cleanReference ? { paymentReference: cleanReference } : {}),
+        ...(backfillSnapshot ? { financialSnapshot: backfillSnapshot } : {}),
       },
       $push: {
         paymentHistory: {
@@ -147,10 +168,11 @@ export interface UpdatePaymentOutcomeInput {
   targetStatus: 'failed' | 'refunded';
   reason?: unknown;
   reference?: unknown;
+  refundAmount?: unknown;
 }
 
 /**
- * Transitions an order payment to 'failed' (from 'pending') or 'refunded' (from 'paid').
+ * Transitions an order payment to 'failed' (from 'pending') or applies a full/partial refund (from 'paid').
  */
 export async function updatePaymentOutcome(input: UpdatePaymentOutcomeInput) {
   const order = await loadOrderAndAuthorizeMerchantOrAdmin(
@@ -184,24 +206,151 @@ export async function updatePaymentOutcome(input: UpdatePaymentOutcomeInput) {
       ? input.reference.trim().slice(0, 120)
       : '';
 
+  if (input.targetStatus === 'failed') {
+    if (
+      input.refundAmount !== undefined &&
+      input.refundAmount !== null &&
+      input.refundAmount !== ''
+    ) {
+      throw new PaymentError(400, 'refundAmount is only applicable when targetStatus is "refunded".');
+    }
+
+    const updated = await Order.findOneAndUpdate(
+      { _id: order._id, paymentStatus: currentStatus },
+      {
+        $set: {
+          paymentStatus: 'failed',
+          ...(cleanReference ? { paymentReference: cleanReference } : {}),
+        },
+        $push: {
+          paymentHistory: {
+            previousStatus: currentStatus,
+            newStatus: 'failed',
+            actor: input.actorId,
+            actorRole: input.actorRole,
+            method: order.paymentMethod,
+            amount: order.totalAmount,
+            currency: 'INR',
+            reference: cleanReference,
+            reason: cleanReason,
+            timestamp: new Date(),
+          },
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      throw new PaymentError(409, 'Payment status was concurrently modified. Please refresh.');
+    }
+
+    // Safely restock unfulfilled orders once when payment fails (never restock Completed/fulfilled orders)
+    if (updated.orderStatus !== 'Completed') {
+      try {
+        await restockOrderInventoryOnce({
+          orderId: String(updated._id),
+          movementType: 'payment_failure_restock',
+          reason: `Payment failed: ${cleanReason}`,
+          actorId: input.actorId,
+          actorRole: input.actorRole,
+        });
+      } catch (restockErr) {
+        console.error(`[Payment Failure Restock Warning] Order ${updated._id}:`, restockErr);
+      }
+    }
+
+    return updated;
+  }
+
+  // Refund path (full or partial, integer paise arithmetic)
+  if (
+    cleanReference &&
+    (order.paymentHistory || []).some(
+      (entry: any) =>
+        entry.newStatus === 'refunded' &&
+        String(entry.reference || '').trim() === cleanReference
+    )
+  ) {
+    throw new PaymentError(
+      409,
+      `Duplicate refund reference "${cleanReference}". This refund has already been recorded.`
+    );
+  }
+
+  const totalPaise = Math.max(0, toPaise(order.totalAmount || 0));
+  const alreadyRefundedPaise = Math.max(0, toPaise(order.refundedAmount || 0));
+  const remainingRefundablePaise = Math.max(0, totalPaise - alreadyRefundedPaise);
+  if (remainingRefundablePaise <= 0) {
+    throw new PaymentError(400, 'Order payment has already been fully refunded.');
+  }
+
+  let requestedRefundPaise = remainingRefundablePaise;
+  if (
+    input.refundAmount !== undefined &&
+    input.refundAmount !== null &&
+    input.refundAmount !== ''
+  ) {
+    const parsedRefund = Number(input.refundAmount);
+    if (!Number.isFinite(parsedRefund) || parsedRefund <= 0) {
+      throw new PaymentError(400, 'Refund amount must be a positive number.');
+    }
+    requestedRefundPaise = toPaise(parsedRefund);
+    if (requestedRefundPaise <= 0) {
+      throw new PaymentError(400, 'Refund amount must be greater than zero.');
+    }
+    if (requestedRefundPaise > remainingRefundablePaise) {
+      throw new PaymentError(
+        400,
+        `Refund amount (₹${fromPaise(requestedRefundPaise).toFixed(2)}) exceeds remaining refundable balance (₹${fromPaise(remainingRefundablePaise).toFixed(2)}).`
+      );
+    }
+  }
+
+  const newRefundedTotalPaise = alreadyRefundedPaise + requestedRefundPaise;
+  const nextPaymentStatus: PaymentStatus =
+    newRefundedTotalPaise >= totalPaise ? 'refunded' : 'paid';
+  const refundTrancheRupees = fromPaise(requestedRefundPaise);
+  const nextRefundedTotalRupees = fromPaise(newRefundedTotalPaise);
+
+  const refundFilter =
+    alreadyRefundedPaise === 0
+      ? {
+          _id: order._id,
+          paymentStatus: 'paid',
+          $or: [
+            { refundedAmount: { $exists: false } },
+            { refundedAmount: null },
+            { refundedAmount: 0 },
+          ],
+        }
+      : {
+          _id: order._id,
+          paymentStatus: 'paid',
+          refundedAmount: Number(order.refundedAmount || 0),
+        };
+
   const updated = await Order.findOneAndUpdate(
-    { _id: order._id, paymentStatus: currentStatus },
+    refundFilter,
     {
       $set: {
-        paymentStatus: input.targetStatus,
+        paymentStatus: nextPaymentStatus,
+        refundedAmount: nextRefundedTotalRupees,
         ...(cleanReference ? { paymentReference: cleanReference } : {}),
       },
       $push: {
         paymentHistory: {
           previousStatus: currentStatus,
-          newStatus: input.targetStatus,
+          newStatus: 'refunded',
           actor: input.actorId,
           actorRole: input.actorRole,
           method: order.paymentMethod,
-          amount: order.totalAmount,
+          amount: refundTrancheRupees,
           currency: 'INR',
           reference: cleanReference,
-          reason: cleanReason,
+          reason:
+            nextPaymentStatus === 'paid'
+              ? `Partial refund (₹${refundTrancheRupees.toFixed(2)}): ${cleanReason}`
+              : cleanReason,
           timestamp: new Date(),
         },
       },
@@ -210,7 +359,7 @@ export async function updatePaymentOutcome(input: UpdatePaymentOutcomeInput) {
   );
 
   if (!updated) {
-    throw new PaymentError(409, 'Payment status was concurrently modified. Please refresh.');
+    throw new PaymentError(409, 'Payment status or refunded amount was concurrently modified. Please refresh.');
   }
 
   return updated;
@@ -296,6 +445,20 @@ export async function handleOnlinePaymentWebhook(params: {
           paymentReference: String(transactionId || eventId),
           paymentConfirmedBy: 'gateway_webhook',
           paymentConfirmedAt: new Date(),
+          ...(!order.financialSnapshot
+            ? {
+                financialSnapshot: buildOrderFinancialSnapshot({
+                  subtotal: Number(order.subtotal || 0),
+                  discount: Number(order.discount || 0),
+                  taxAmount: Number(order.taxAmount || 0),
+                  deliveryFee: Number(order.deliveryFee || 0),
+                  totalAmount: Number(order.totalAmount || 0),
+                  commissionRule: await resolveCommissionAndPayoutConfig(
+                    await Business.findById(order.business).lean()
+                  ),
+                }),
+              }
+            : {}),
         },
         $push: {
           paymentHistory: {
@@ -314,6 +477,19 @@ export async function handleOnlinePaymentWebhook(params: {
       },
       { returnDocument: 'after' }
     );
+    if (updated && updated.orderStatus !== 'Completed') {
+      try {
+        await restockOrderInventoryOnce({
+          orderId: String(updated._id),
+          movementType: 'payment_failure_restock',
+          reason: 'Gateway reported failed payment',
+          actorId: 'gateway_webhook',
+          actorRole: 'system',
+        });
+      } catch (restockErr) {
+        console.error(`[Webhook Failure Restock Warning] Order ${updated._id}:`, restockErr);
+      }
+    }
     return { duplicate: false, order: updated };
   }
 
@@ -339,6 +515,19 @@ export async function handleOnlinePaymentWebhook(params: {
       },
       { returnDocument: 'after' }
     );
+    if (updated && updated.orderStatus !== 'Completed') {
+      try {
+        await restockOrderInventoryOnce({
+          orderId: String(updated._id),
+          movementType: 'payment_failure_restock',
+          reason: 'Gateway reported failed payment',
+          actorId: 'gateway_webhook',
+          actorRole: 'system',
+        });
+      } catch (restockErr) {
+        console.error(`[Webhook Failure Restock Warning] Order ${updated._id}:`, restockErr);
+      }
+    }
     return { duplicate: false, order: updated };
   }
 

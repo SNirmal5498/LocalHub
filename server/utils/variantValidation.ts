@@ -1,4 +1,10 @@
 import mongoose from 'mongoose';
+import { validateImageAssetInput } from '../routes/upload.routes.js';
+import { normalizeSku, SkuValidationError } from './skuValidation.js';
+
+export const MAX_VARIANT_IMAGES = 6;
+export const MAX_VARIANTS_PER_PRODUCT = 100;
+export const MAX_VARIANT_COMBINATIONS_AT_ONCE = 50;
 
 export interface VariantInput {
   _id?: unknown;
@@ -163,12 +169,12 @@ export function validateAndNormalizeVariant(
 
   let sku = '';
   if (input.sku !== undefined && input.sku !== null) {
-    if (typeof input.sku !== 'string') {
-      throw new VariantValidationError('Variant SKU must be a string.');
-    }
-    sku = input.sku.trim();
-    if (sku.length > 80) {
-      throw new VariantValidationError('Variant SKU cannot exceed 80 characters.');
+    try {
+      sku = normalizeSku(input.sku, 'Variant SKU');
+    } catch (err: any) {
+      throw new VariantValidationError(
+        err instanceof SkuValidationError ? err.message : 'Invalid variant SKU.'
+      );
     }
   }
 
@@ -177,10 +183,21 @@ export function validateAndNormalizeVariant(
     if (!Array.isArray(input.images)) {
       throw new VariantValidationError('Variant images must be an array of URLs.');
     }
-    images = input.images
-      .map(img => (typeof img === 'string' ? img.trim() : ''))
-      .filter(Boolean)
-      .slice(0, 10);
+    if (input.images.length > MAX_VARIANT_IMAGES) {
+      throw new VariantValidationError(`A variant can have at most ${MAX_VARIANT_IMAGES} images.`);
+    }
+    const seenImgs = new Set<string>();
+    for (const rawImg of input.images) {
+      if (typeof rawImg === 'string' && !rawImg.trim()) continue;
+      const checked = validateImageAssetInput(rawImg);
+      if (!checked.valid) {
+        throw new VariantValidationError(checked.message);
+      }
+      if (!seenImgs.has(checked.url)) {
+        seenImgs.add(checked.url);
+        images.push(checked.url);
+      }
+    }
   }
 
   let isActive = true;
@@ -228,8 +245,8 @@ export function validateVariantCollection(rawVariants: unknown): SanitizedVarian
   if (!Array.isArray(rawVariants)) {
     throw new VariantValidationError('Variants must be provided as an array.');
   }
-  if (rawVariants.length > 100) {
-    throw new VariantValidationError('A single product cannot have more than 100 variants.');
+  if (rawVariants.length > MAX_VARIANTS_PER_PRODUCT) {
+    throw new VariantValidationError(`A single product cannot have more than ${MAX_VARIANTS_PER_PRODUCT} variants.`);
   }
 
   const normalized: SanitizedVariant[] = [];
@@ -345,4 +362,85 @@ export function computeProductSummaryFromVariants(variants: SanitizedVariant[]):
     minVariantPrice: Number.isFinite(minPrice) ? minPrice : null,
     maxVariantPrice: Number.isFinite(maxPrice) ? maxPrice : null,
   };
+}
+
+export interface AttributeGroupInput {
+  name: string;
+  values: string[];
+}
+
+export function buildVariantCombinations(
+  groups: AttributeGroupInput[],
+  maxCombinations = MAX_VARIANT_COMBINATIONS_AT_ONCE
+): Array<{ options: Record<string, string>; optionSignature: string; name: string }> {
+  if (!Array.isArray(groups) || groups.length === 0) {
+    throw new VariantValidationError('At least one attribute group is required to generate variants.');
+  }
+  if (groups.length > 10) {
+    throw new VariantValidationError('A variant cannot define more than 10 attributes.');
+  }
+
+  const normalizedGroups: Array<{ key: string; values: string[] }> = [];
+  const seenKeysLower = new Set<string>();
+  let totalProjected = 1;
+
+  for (const grp of groups) {
+    const key = typeof grp?.name === 'string' ? grp.name.trim() : '';
+    if (!key) {
+      throw new VariantValidationError('Attribute group names cannot be empty.');
+    }
+    if (key.length > 40 || key.startsWith('$') || key.includes('.') || FORBIDDEN_OPTION_KEYS.has(key.toLowerCase())) {
+      throw new VariantValidationError(`Variant attribute name "${key}" is invalid.`);
+    }
+    const keyLower = key.toLowerCase();
+    if (seenKeysLower.has(keyLower)) {
+      throw new VariantValidationError(`Duplicate attribute group "${key}".`);
+    }
+    seenKeysLower.add(keyLower);
+
+    const rawVals = Array.isArray(grp.values) ? grp.values : [];
+    const uniqueVals: string[] = [];
+    const seenValsLower = new Set<string>();
+    for (const rv of rawVals) {
+      const val = typeof rv === 'string' || typeof rv === 'number' ? String(rv).trim() : '';
+      if (!val) continue;
+      if (val.length > 80) {
+        throw new VariantValidationError(`Option value "${val}" for "${key}" exceeds 80 characters.`);
+      }
+      const vLower = val.toLowerCase();
+      if (!seenValsLower.has(vLower)) {
+        seenValsLower.add(vLower);
+        uniqueVals.push(val);
+      }
+    }
+    if (uniqueVals.length === 0) {
+      throw new VariantValidationError(`Attribute "${key}" must include at least one non-empty option value.`);
+    }
+
+    totalProjected *= uniqueVals.length;
+    if (totalProjected > maxCombinations) {
+      throw new VariantValidationError(
+        `Combination count exceeds the maximum of ${maxCombinations} combinations per batch (${totalProjected} projected). Narrow your options first.`
+      );
+    }
+
+    normalizedGroups.push({ key, values: uniqueVals });
+  }
+
+  let acc: Array<Record<string, string>> = [{}];
+  for (const grp of normalizedGroups) {
+    const next: Array<Record<string, string>> = [];
+    for (const prefix of acc) {
+      for (const val of grp.values) {
+        next.push({ ...prefix, [grp.key]: val });
+      }
+    }
+    acc = next;
+  }
+
+  return acc.map(options => ({
+    options,
+    optionSignature: computeOptionSignature(options),
+    name: Object.values(options).join(' / '),
+  }));
 }

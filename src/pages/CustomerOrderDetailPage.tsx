@@ -13,35 +13,66 @@ import {
   AlertTriangle,
   Star,
   XCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { formatCurrency } from '../utils/currency.js';
+import {
+  formatOrderTimelineStepLabel,
+  formatPaymentMethodLabel,
+  getContextualOrderStatusLabel,
+  getLatestRejectionReason,
+  getPaymentStatusBadgeClasses,
+} from '../utils/orderDisplay.js';
+import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 
 export const CustomerOrderDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [isWriteReviewOpen, setIsWriteReviewOpen] = useState(false);
+  const [reviewTargetProduct, setReviewTargetProduct] = useState<{
+    productId: string;
+    productName: string;
+    variantLabel?: string;
+  } | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [reviewSubmittedSuccess, setReviewSubmittedSuccess] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadOrder = async (silent = false) => {
+    if (!id) return;
+    if (silent) setRefreshing(true);
+    try {
+      const res = await api.getOrderById(id);
+      if (res.success && res.data) {
+        setOrder(res.data);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
-    async function loadOrder() {
-      if (!id) return;
-      try {
-        const res = await api.getOrderById(id);
-        if (res.success && res.data) {
-          setOrder(res.data);
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadOrder();
+    loadOrder(false);
   }, [id]);
+
+  // Poll lightweight updates every 15s while order is active so merchant updates appear smoothly
+  useEffect(() => {
+    if (!order || ['Completed', 'Cancelled', 'Rejected'].includes(order.orderStatus)) {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        loadOrder(true);
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [id, order?.orderStatus]);
 
   const handleCancelOrder = async () => {
     if (!order) return;
@@ -88,7 +119,7 @@ export const CustomerOrderDetailPage: React.FC = () => {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Top Breadcrumb */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <Link
           to="/customer/orders"
           className="text-xs font-semibold text-neutral-500 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors"
@@ -96,9 +127,19 @@ export const CustomerOrderDetailPage: React.FC = () => {
           <ArrowLeft className="w-3.5 h-3.5" /> Back to My Orders
         </Link>
 
-        <span className="font-mono text-xs font-bold text-neutral-400">
-          ORDER #{order.orderNumber}
-        </span>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => loadOrder(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+          >
+            <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+          <span className="font-mono text-xs font-bold text-neutral-400">
+            ORDER #{order.orderNumber}
+          </span>
+        </div>
       </div>
 
       {cancelError && (
@@ -113,9 +154,18 @@ export const CustomerOrderDetailPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-100 dark:border-neutral-800 pb-6">
           <div>
             <span className="text-xs font-semibold text-neutral-500">Live Order Status</span>
-            <h2 className="text-2xl font-black text-neutral-900 dark:text-white mt-0.5">
-              {order.orderStatus}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2.5 mt-0.5">
+              <h2 className="text-2xl font-black text-neutral-900 dark:text-white">
+                {getContextualOrderStatusLabel(order.orderStatus, order.deliveryType)}
+              </h2>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${getPaymentStatusBadgeClasses(
+                  order.paymentStatus
+                )}`}
+              >
+                {formatPaymentMethodLabel(order.paymentMethod)} · {order.paymentStatus}
+              </span>
+            </div>
           </div>
 
           {/* Action buttons based on status */}
@@ -132,10 +182,13 @@ export const CustomerOrderDetailPage: React.FC = () => {
 
             {order.orderStatus === 'Completed' && (
               <button
-                onClick={() => setIsWriteReviewOpen(true)}
+                onClick={() => {
+                  setReviewTargetProduct(null);
+                  setIsWriteReviewOpen(true);
+                }}
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-black text-xs font-bold shadow-xs transition-colors flex items-center gap-1.5"
               >
-                <Star className="w-3.5 h-3.5 fill-black" /> Write a Review
+                <Star className="w-3.5 h-3.5 fill-black" /> Review Store
               </button>
             )}
           </div>
@@ -158,16 +211,44 @@ export const CustomerOrderDetailPage: React.FC = () => {
                     key={step}
                     className={idx <= currentStepIndex ? 'text-amber-500 font-bold' : ''}
                   >
-                    {step}
+                    {formatOrderTimelineStepLabel(step, order.deliveryType)}
                   </span>
                 ))}
               </div>
             </div>
           </div>
         ) : (
-          <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 text-xs flex items-center gap-2">
-            <XCircle className="w-4 h-4 shrink-0" />
-            <span>This order was {order.orderStatus.toLowerCase()}.</span>
+          <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 text-xs flex items-start gap-2">
+            <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold block">This order was {order.orderStatus.toLowerCase()}.</span>
+              {getLatestRejectionReason(order) && (
+                <span className="block mt-0.5">Reason: {getLatestRejectionReason(order)}</span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {Array.isArray(order.statusHistory) && order.statusHistory.length > 0 && (
+          <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-amber-500" /> Order Updates
+            </span>
+            <div className="space-y-1.5">
+              {order.statusHistory.map((h, idx) => (
+                <div key={idx} className="text-xs flex flex-wrap items-center justify-between gap-2 text-neutral-600 dark:text-neutral-400">
+                  <span>
+                    <strong className="text-neutral-900 dark:text-white">
+                      {getContextualOrderStatusLabel(h.newStatus, order.deliveryType)}
+                    </strong>
+                    {h.reason ? ` — ${h.reason}` : ''}
+                  </span>
+                  <span className="text-[10px] text-neutral-400">
+                    {new Date(h.timestamp).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -182,24 +263,49 @@ export const CustomerOrderDetailPage: React.FC = () => {
 
           <div className="space-y-3 divide-y divide-neutral-100 dark:divide-neutral-800">
             {order.items.map((item, idx) => (
-              <div key={idx} className="pt-3 first:pt-0 flex items-center justify-between text-xs">
-                <div>
-                  <h4 className="font-semibold text-neutral-900 dark:text-white">
-                    {item.name}
-                  </h4>
-                  {(item.variantName || item.variantOptions || item.variantSku) && (
+              <div key={idx} className="pt-3 first:pt-0 flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-3 min-w-0">
+                  <ImageWithFallback
+                    src={item.image}
+                    alt={item.name}
+                    className="w-11 h-11 rounded-lg object-cover shrink-0 border border-neutral-200 dark:border-neutral-700"
+                  />
+                  <div className="min-w-0">
+                    <h4 className="font-semibold text-neutral-900 dark:text-white">
+                      {item.name}
+                    </h4>
+                  {(item.variantName || item.variantOptions || item.variantSku || item.sku) && (
                     <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 mt-0.5">
                       {item.variantOptions && Object.keys(item.variantOptions).length > 0
                         ? Object.entries(item.variantOptions)
                             .map(([k, v]) => `${k}: ${v}`)
                             .join(' · ')
                         : item.variantName}
-                      {item.variantSku ? ` · SKU: ${item.variantSku}` : ''}
+                      {(item.variantSku || item.sku)
+                        ? `${item.variantName || item.variantOptions ? ' · ' : ''}SKU: ${item.variantSku || item.sku}`
+                        : ''}
                     </p>
                   )}
                   <p className="text-neutral-500">
                     Qty: {item.quantity} × {formatCurrency(item.price)}
                   </p>
+                  {order.orderStatus === 'Completed' && order.paymentStatus !== 'refunded' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewTargetProduct({
+                          productId: item.product,
+                          productName: item.name,
+                          variantLabel: item.variantName || undefined,
+                        });
+                        setIsWriteReviewOpen(true);
+                      }}
+                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                    >
+                      <Star className="w-3 h-3" /> Review Product
+                    </button>
+                  )}
+                  </div>
                 </div>
                 <span className="font-bold text-neutral-900 dark:text-white tabular-nums">
                   {formatCurrency(item.price * item.quantity)}
@@ -218,14 +324,41 @@ export const CustomerOrderDetailPage: React.FC = () => {
 
             {order.discount > 0 && (
               <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
-                <span>Coupon ({order.couponCode})</span>
+                <span>
+                  {order.couponCode
+                    ? `Coupon (${order.couponCode})`
+                    : order.appliedOfferTitle || 'Promotional Offer'}
+                  {order.appliedOfferSnapshot?.description
+                    ? ` · ${order.appliedOfferSnapshot.description}`
+                    : ''}
+                </span>
                 <span className="tabular-nums font-semibold">-{formatCurrency(order.discount)}</span>
               </div>
             )}
 
             <div className="flex justify-between">
-              <span>Fulfillment</span>
-              <span className="font-semibold text-emerald-600 dark:text-emerald-400">FREE</span>
+              <span>
+                Delivery / Fulfillment Charge
+                {order.deliverySnapshot?.zoneName ? ` (${order.deliverySnapshot.zoneName})` : ''}
+              </span>
+              <span
+                className={`font-semibold tabular-nums ${
+                  (order.deliveryFee || 0) === 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-neutral-900 dark:text-white'
+                }`}
+              >
+                {(order.deliveryFee || 0) > 0 ? formatCurrency(order.deliveryFee) : 'FREE'}
+              </span>
+            </div>
+
+            <div className="flex justify-between">
+              <span>Applicable Taxes</span>
+              <span className="tabular-nums font-medium text-neutral-900 dark:text-white">
+                {order.pricingSnapshot?.taxConfigured
+                  ? formatCurrency(order.taxAmount || 0)
+                  : `${formatCurrency(order.taxAmount || 0)} (Not configured)`}
+              </span>
             </div>
 
             <div className="flex justify-between text-base font-bold text-neutral-900 dark:text-white pt-2 border-t border-neutral-100 dark:border-neutral-800">
@@ -257,6 +390,26 @@ export const CustomerOrderDetailPage: React.FC = () => {
               Fulfillment Method: <span className="capitalize text-amber-500">{order.deliveryType}</span>
             </h3>
 
+            {order.deliverySnapshot && (
+              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 text-[11px] space-y-1 text-neutral-600 dark:text-neutral-300">
+                {order.deliverySnapshot.zoneName && (
+                  <p className="font-bold text-neutral-900 dark:text-white">
+                    Zone: {order.deliverySnapshot.zoneName}
+                    {order.deliverySnapshot.distanceKm !== null &&
+                    order.deliverySnapshot.distanceKm !== undefined
+                      ? ` · ${order.deliverySnapshot.distanceKm} km`
+                      : ''}
+                  </p>
+                )}
+                {order.deliverySnapshot.estimatedDeliveryTime && (
+                  <p>Estimated Time: {order.deliverySnapshot.estimatedDeliveryTime}</p>
+                )}
+                {order.deliverySnapshot.ruleDescription && (
+                  <p className="text-neutral-500">{order.deliverySnapshot.ruleDescription}</p>
+                )}
+              </div>
+            )}
+
             {order.deliveryAddress ? (
               <div className="text-xs text-neutral-600 dark:text-neutral-400 space-y-1">
                 <p className="font-medium text-neutral-900 dark:text-white">Delivery Address:</p>
@@ -279,12 +432,18 @@ export const CustomerOrderDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Review Modal if customer wants to write review */}
+      {/* Review Modal for store or completed delivered product */}
       <WriteReviewModal
         isOpen={isWriteReviewOpen}
-        onClose={() => setIsWriteReviewOpen(false)}
+        onClose={() => {
+          setIsWriteReviewOpen(false);
+          setReviewTargetProduct(null);
+        }}
         businessId={order.business}
         businessName={order.businessName}
+        productId={reviewTargetProduct?.productId}
+        productName={reviewTargetProduct?.productName}
+        purchasedVariantLabel={reviewTargetProduct?.variantLabel}
         orderId={order._id}
         onReviewSubmitted={() => {
           setReviewSubmittedSuccess(true);

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.js';
 import { api } from '../services/api.js';
 import { AddressType, UserAddress } from '../types/index.js';
+import { getUserCurrentLocation } from '../utils/location.js';
 import {
   User,
   Phone,
@@ -17,6 +18,7 @@ import {
   Star,
   ShoppingBag,
   Heart,
+  Clock,
   X,
   Home,
   Briefcase,
@@ -46,6 +48,8 @@ function emptyAddressForm(defaultName = '', defaultPhone = ''): UserAddress {
     country: 'India',
     landmark: '',
     addressType: 'Home',
+    latitude: null,
+    longitude: null,
     isDefault: false,
   };
 }
@@ -173,6 +177,8 @@ export const CustomerProfilePage: React.FC = () => {
       country: addr.country || 'India',
       landmark: addr.landmark || '',
       addressType: addr.addressType || 'Home',
+      latitude: typeof addr.latitude === 'number' ? addr.latitude : null,
+      longitude: typeof addr.longitude === 'number' ? addr.longitude : null,
       isDefault: Boolean(addr.isDefault),
     });
     setAddressMsg(null);
@@ -300,10 +306,22 @@ export const CustomerProfilePage: React.FC = () => {
             <ShoppingBag className="w-3.5 h-3.5 text-amber-500" /> Orders
           </Link>
           <Link
+            to="/customer/wishlist"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-semibold hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+          >
+            <Heart className="w-3.5 h-3.5 text-rose-500" /> Wishlist
+          </Link>
+          <Link
             to="/customer/favorites"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-semibold hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
           >
-            <Heart className="w-3.5 h-3.5 text-rose-500" /> Favourites
+            <Heart className="w-3.5 h-3.5 text-amber-500" /> Saved Stores
+          </Link>
+          <Link
+            to="/recently-viewed"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-semibold hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+          >
+            <Clock className="w-3.5 h-3.5 text-amber-500" /> Recently Viewed
           </Link>
         </div>
       </div>
@@ -662,6 +680,67 @@ export const CustomerProfilePage: React.FC = () => {
                   placeholder={isIndiaSelected ? 'e.g. 560001' : 'e.g. SW1A 1AA or 94107'}
                   className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
                 />
+              </div>
+
+              <div className="sm:col-span-2 pt-2 border-t border-neutral-200/70 dark:border-neutral-700/70 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-400">
+                    GPS Coordinates (Optional — enables radius &amp; distance delivery verification)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const coords = await getUserCurrentLocation(4000);
+                      if (coords) {
+                        setAddressForm(prev => ({
+                          ...prev,
+                          latitude: coords.latitude,
+                          longitude: coords.longitude,
+                        }));
+                        setAddressMsg({
+                          text: `Pinned current coordinates [${coords.latitude}, ${coords.longitude}].`,
+                          error: false,
+                        });
+                      } else {
+                        setAddressMsg({
+                          text: 'Location permission denied or unavailable. You may enter coordinates manually.',
+                          error: true,
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300"
+                  >
+                    <MapPinned className="w-3 h-3" /> Use My Location
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="number"
+                    step="any"
+                    value={addressForm.latitude ?? ''}
+                    onChange={e =>
+                      setAddressForm({
+                        ...addressForm,
+                        latitude: e.target.value === '' ? null : Number(e.target.value),
+                      })
+                    }
+                    placeholder="Latitude (e.g. 11.0168)"
+                    className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    value={addressForm.longitude ?? ''}
+                    onChange={e =>
+                      setAddressForm({
+                        ...addressForm,
+                        longitude: e.target.value === '' ? null : Number(e.target.value),
+                      })
+                    }
+                    placeholder="Longitude (e.g. 76.9558)"
+                    className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
+                  />
+                </div>
               </div>
             </div>
 

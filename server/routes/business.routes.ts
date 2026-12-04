@@ -876,6 +876,7 @@ const ALLOWED_BUSINESS_UPDATE_FIELDS = new Set([
   'state',
   'postalCode',
   'country',
+  'timezone',
   'latitude',
   'longitude',
   'openingHours',
@@ -884,6 +885,7 @@ const ALLOWED_BUSINESS_UPDATE_FIELDS = new Set([
   'deliveryAvailable',
   'pickupAvailable',
   'minOrderAmount',
+  'deliveryConfig',
   'contactVisibility',
   'policies',
   'isOpen', // accepted from existing UI forms as a computed-property no-op
@@ -954,6 +956,22 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       updates.email = trimmedEmail;
     }
 
+    if (body.timezone !== undefined) {
+      if (typeof body.timezone !== 'string' || !body.timezone.trim()) {
+        return res.status(400).json({ success: false, message: 'timezone must be a valid IANA timezone string.' });
+      }
+      const candidateTz = body.timezone.trim();
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: candidateTz });
+      } catch {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid timezone "${candidateTz}". Provide a valid IANA timezone such as "Asia/Kolkata".`,
+        });
+      }
+      updates.timezone = candidateTz;
+    }
+
     if (body.deliveryAvailable !== undefined) {
       if (typeof body.deliveryAvailable !== 'boolean') {
         return res.status(400).json({ success: false, message: 'deliveryAvailable must be a boolean.' });
@@ -974,6 +992,51 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
         return res.status(400).json({ success: false, message: 'minOrderAmount must be a non-negative number.' });
       }
       updates.minOrderAmount = Number(parsedMin.toFixed(2));
+    }
+
+    if (body.deliveryConfig !== undefined) {
+      if (!body.deliveryConfig || typeof body.deliveryConfig !== 'object' || Array.isArray(body.deliveryConfig)) {
+        return res.status(400).json({ success: false, message: 'deliveryConfig must be an object.' });
+      }
+      const prevCfg = (business as any).deliveryConfig || {};
+      const nextCfg: Record<string, any> = {
+        enforceZones:
+          body.deliveryConfig.enforceZones !== undefined
+            ? Boolean(body.deliveryConfig.enforceZones)
+            : Boolean(prevCfg.enforceZones),
+        defaultDeliveryFee: prevCfg.defaultDeliveryFee ?? 0,
+        freeDeliveryThreshold: prevCfg.freeDeliveryThreshold ?? null,
+        estimatedTimeMin: prevCfg.estimatedTimeMin ?? 30,
+        estimatedTimeMax: prevCfg.estimatedTimeMax ?? 45,
+      };
+      if (body.deliveryConfig.defaultDeliveryFee !== undefined) {
+        const parsedFee = Number(body.deliveryConfig.defaultDeliveryFee);
+        if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+          return res.status(400).json({ success: false, message: 'Default delivery fee must be a non-negative number.' });
+        }
+        nextCfg.defaultDeliveryFee = Number(parsedFee.toFixed(2));
+      }
+      if (body.deliveryConfig.freeDeliveryThreshold !== undefined) {
+        if (body.deliveryConfig.freeDeliveryThreshold === null || body.deliveryConfig.freeDeliveryThreshold === '') {
+          nextCfg.freeDeliveryThreshold = null;
+        } else {
+          const parsedThreshold = Number(body.deliveryConfig.freeDeliveryThreshold);
+          if (!Number.isFinite(parsedThreshold) || parsedThreshold < 0) {
+            return res.status(400).json({ success: false, message: 'Free delivery threshold must be a non-negative number.' });
+          }
+          nextCfg.freeDeliveryThreshold = Number(parsedThreshold.toFixed(2));
+        }
+      }
+      if (body.deliveryConfig.estimatedTimeMin !== undefined || body.deliveryConfig.estimatedTimeMax !== undefined) {
+        const tMin = Number(body.deliveryConfig.estimatedTimeMin ?? nextCfg.estimatedTimeMin);
+        const tMax = Number(body.deliveryConfig.estimatedTimeMax ?? nextCfg.estimatedTimeMax);
+        if (!Number.isInteger(tMin) || !Number.isInteger(tMax) || tMin < 5 || tMax > 1440 || tMin > tMax) {
+          return res.status(400).json({ success: false, message: 'Delivery estimated time range must be whole minutes (min <= max, 5..1440).' });
+        }
+        nextCfg.estimatedTimeMin = tMin;
+        nextCfg.estimatedTimeMax = tMax;
+      }
+      updates.deliveryConfig = nextCfg;
     }
 
     if (body.openingHours !== undefined) {

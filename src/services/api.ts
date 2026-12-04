@@ -105,6 +105,8 @@ export async function apiRequest<T = any>(
   options: RequestInit = {}
 ): Promise<{
   success: boolean;
+  status?: number;
+  code?: string;
   data?: T;
   message?: string;
   count?: number;
@@ -114,8 +116,23 @@ export async function apiRequest<T = any>(
   limit?: number;
   sort?: string;
   facets?: any;
+  summary?: any;
+  summaryCounts?: any;
+  myReview?: any;
   aborted?: boolean;
   unreadCount?: number;
+  counts?: any;
+  softDeleted?: boolean;
+  archived?: boolean;
+  preservedOrdersCount?: number;
+  pagination?: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    hasNextPage: boolean;
+    hasPrevPage: boolean;
+  };
 }> {
   const isAuthBypass = AUTH_FREE_ENDPOINTS.has(endpoint);
   let token = getToken();
@@ -171,7 +188,11 @@ export async function apiRequest<T = any>(
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.message || `Request failed with status ${res.status}`);
+      const apiErr: any = new Error(data.message || `Request failed with status ${res.status}`);
+      apiErr.status = res.status;
+      if (data.code) apiErr.code = data.code;
+      if (data.data !== undefined) apiErr.data = data.data;
+      throw apiErr;
     }
     return data;
   } catch (error: any) {
@@ -184,6 +205,9 @@ export async function apiRequest<T = any>(
     }
     return {
       success: false,
+      ...(error?.status !== undefined ? { status: error.status } : {}),
+      ...(error?.code ? { code: error.code } : {}),
+      ...(error?.data !== undefined ? { data: error.data } : {}),
       message: error.message || 'Network request failed',
     };
   }
@@ -324,12 +348,57 @@ export const api = {
   getProductSuggestions: (q: string, signal?: AbortSignal) =>
     apiRequest(`/products/suggestions?q=${encodeURIComponent(q)}`, signal ? { signal } : {}),
   getProductsByBusiness: (businessId: string) => apiRequest(`/products/business/${businessId}`),
+  getMerchantProducts: (
+    businessId: string,
+    params?: {
+      q?: string;
+      category?: string;
+      status?: string;
+      sort?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    if (businessId) query.set('businessId', businessId);
+    if (params?.q) query.set('q', params.q);
+    if (params?.category && params.category !== 'all') query.set('category', params.category);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    return apiRequest(`/products/merchant?${query.toString()}`);
+  },
   getProductById: (id: string) => apiRequest(`/products/${id}`),
   createProduct: (body: any) => apiRequest('/products', { method: 'POST', body: JSON.stringify(body) }),
   updateProduct: (id: string, body: any) => apiRequest(`/products/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-  deleteProduct: (id: string) => apiRequest(`/products/${id}`, { method: 'DELETE' }),
+  updateProductStatus: (id: string, payload: { isAvailable?: boolean; restore?: boolean }) =>
+    apiRequest(`/products/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteProduct: (id: string, permanent?: boolean) =>
+    apiRequest(`/products/${encodeURIComponent(id)}${permanent ? '?permanent=true' : ''}`, {
+      method: 'DELETE',
+    }),
   addProductVariant: (productId: string, body: any) =>
     apiRequest(`/products/${productId}/variants`, { method: 'POST', body: JSON.stringify(body) }),
+  generateProductVariants: (
+    productId: string,
+    body: {
+      attributes: Array<{ name: string; values: string[] }>;
+      defaultPrice: number;
+      defaultDiscountPrice?: number | null;
+      defaultStock?: number;
+      skuPrefix?: string;
+      isActive?: boolean;
+      skipExisting?: boolean;
+    }
+  ) =>
+    apiRequest(`/products/${productId}/variants/generate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateProductVariant: (productId: string, variantId: string, body: any) =>
     apiRequest(`/products/${productId}/variants/${variantId}`, { method: 'PUT', body: JSON.stringify(body) }),
   toggleProductVariant: (productId: string, variantId: string, isActive?: boolean) =>
@@ -340,6 +409,77 @@ export const api = {
   deleteProductVariant: (productId: string, variantId: string) =>
     apiRequest(`/products/${productId}/variants/${variantId}`, { method: 'DELETE' }),
 
+  // Inventory Management
+  getMerchantInventory: (
+    businessId: string,
+    params?: {
+      q?: string;
+      filter?: string;
+      category?: string;
+      sort?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    query.set('businessId', businessId);
+    if (params?.q) query.set('q', params.q);
+    if (params?.filter && params.filter !== 'all') query.set('filter', params.filter);
+    if (params?.category && params.category !== 'all') query.set('category', params.category);
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    return apiRequest(`/inventory?${query.toString()}`);
+  },
+  getInventoryAlerts: (businessId: string) =>
+    apiRequest(`/inventory/alerts?businessId=${encodeURIComponent(businessId)}`),
+  getInventoryHistory: (
+    businessId: string,
+    params?: {
+      productId?: string;
+      variantId?: string;
+      movementType?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    query.set('businessId', businessId);
+    if (params?.productId) query.set('productId', params.productId);
+    if (params?.variantId) query.set('variantId', params.variantId);
+    if (params?.movementType && params.movementType !== 'all') {
+      query.set('movementType', params.movementType);
+    }
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    return apiRequest(`/inventory/history?${query.toString()}`);
+  },
+  adjustInventoryStock: (
+    productId: string,
+    body: {
+      action: 'add' | 'reduce' | 'set';
+      quantity: number;
+      variantId?: string | null;
+      expectedStock?: number;
+      reason?: string;
+    }
+  ) =>
+    apiRequest(`/inventory/${encodeURIComponent(productId)}/adjust`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateInventoryThreshold: (
+    productId: string,
+    body: {
+      lowStockThreshold?: number;
+      trackInventory?: boolean;
+    }
+  ) =>
+    apiRequest(`/inventory/${encodeURIComponent(productId)}/threshold`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
   // Services
   getServicesByBusiness: (businessId: string) => apiRequest(`/services/business/${businessId}`),
   createService: (body: any) => apiRequest('/services', { method: 'POST', body: JSON.stringify(body) }),
@@ -347,69 +487,617 @@ export const api = {
   deleteService: (id: string) => apiRequest(`/services/${id}`, { method: 'DELETE' }),
 
   // Offers
-  getActiveOffers: (params?: { limit?: number }) => {
-    const qs = params?.limit ? `?limit=${params.limit}` : '';
-    return apiRequest(`/offers${qs}`);
+  getActiveOffers: (params?: { limit?: number; businessId?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.limit) query.set('limit', String(params.limit));
+    if (params?.businessId) query.set('businessId', params.businessId);
+    const qs = query.toString();
+    return apiRequest(`/offers${qs ? `?${qs}` : ''}`);
   },
-  getOffersByBusiness: (businessId: string) => apiRequest(`/offers/business/${businessId}`),
+  getOffersByProduct: (productId: string) =>
+    apiRequest(`/offers/product/${encodeURIComponent(productId)}`),
+  getOffersByBusiness: (businessId: string, params?: { status?: string; q?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.q) query.set('q', params.q);
+    const qs = query.toString();
+    return apiRequest(`/offers/business/${businessId}${qs ? `?${qs}` : ''}`);
+  },
+  getDeliveryCoverageByBusiness: (businessId: string) =>
+    apiRequest(`/delivery-zones/business/${encodeURIComponent(businessId)}`),
+  checkDeliveryAvailability: (body: {
+    businessId: string;
+    deliveryType?: 'delivery' | 'pickup';
+    addressId?: string;
+    address?: {
+      houseNumber?: string;
+      street?: string;
+      landmark?: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      country?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+    };
+    subtotal?: number;
+    items?: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+  }) =>
+    apiRequest('/delivery-zones/check', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getMerchantDeliveryZones: (businessId: string) =>
+    apiRequest(`/delivery-zones/merchant/${encodeURIComponent(businessId)}`),
+  createDeliveryZone: (body: any) =>
+    apiRequest('/delivery-zones', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateDeliveryZone: (zoneId: string, body: any) =>
+    apiRequest(`/delivery-zones/${encodeURIComponent(zoneId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  toggleDeliveryZone: (zoneId: string, isActive?: boolean) =>
+    apiRequest(`/delivery-zones/${encodeURIComponent(zoneId)}/toggle`, {
+      method: 'PATCH',
+      body: JSON.stringify(isActive !== undefined ? { isActive } : {}),
+    }),
+  deleteDeliveryZone: (zoneId: string) =>
+    apiRequest(`/delivery-zones/${encodeURIComponent(zoneId)}`, {
+      method: 'DELETE',
+    }),
+  getDeliveryZoneOrders: (zoneId: string, limit = 20) =>
+    apiRequest(`/delivery-zones/${encodeURIComponent(zoneId)}/orders?limit=${limit}`),
+  getMerchantOffers: (params?: { businessId?: string; status?: string; q?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.q) query.set('q', params.q);
+    const qs = query.toString();
+    return apiRequest(`/offers/merchant${qs ? `?${qs}` : ''}`);
+  },
+  getOfferRedemptions: (offerId: string) =>
+    apiRequest(`/offers/${encodeURIComponent(offerId)}/redemptions`),
   createOffer: (body: any) => apiRequest('/offers', { method: 'POST', body: JSON.stringify(body) }),
   updateOffer: (id: string, body: any) => apiRequest(`/offers/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  updateOfferStatus: (id: string, isActive: boolean) =>
+    apiRequest(`/offers/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    }),
   deleteOffer: (id: string) => apiRequest(`/offers/${id}`, { method: 'DELETE' }),
-  validateCoupon: (businessId: string, couponCode: string, subtotal: number) =>
+  validateCoupon: (
+    businessId: string,
+    couponCode: string,
+    subtotal: number,
+    items?: Array<{ productId: string; variantId?: string | null; quantity: number }>
+  ) =>
     apiRequest('/offers/validate', {
       method: 'POST',
-      body: JSON.stringify({ businessId, couponCode, subtotal }),
+      body: JSON.stringify({ businessId, couponCode, subtotal, ...(items ? { items } : {}) }),
+    }),
+  evaluateAutoOffers: (
+    businessId: string,
+    items: Array<{ productId: string; variantId?: string | null; quantity: number }>,
+    subtotal: number
+  ) =>
+    apiRequest('/offers/validate', {
+      method: 'POST',
+      body: JSON.stringify({ businessId, items, subtotal }),
+    }),
+
+  // Authoritative Backend Cart & Checkout Pricing
+  validateCartPricing: (body: {
+    businessId: string;
+    items: Array<{
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+      expectedUnitPrice?: number;
+    }>;
+    couponCode?: string | null;
+  }) =>
+    apiRequest('/pricing/cart-validate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getCheckoutQuote: (body: {
+    businessId: string;
+    items: Array<{
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+      expectedUnitPrice?: number;
+    }>;
+    deliveryType: 'delivery' | 'pickup';
+    deliveryAddressId?: string | null;
+    deliveryAddress?: Record<string, any> | null;
+    couponCode?: string | null;
+  }) =>
+    apiRequest('/pricing/checkout-quote', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   // Orders
   createOrder: (body: any) => apiRequest('/orders', { method: 'POST', body: JSON.stringify(body) }),
   getMyOrders: () => apiRequest('/orders/my-orders'),
-  getMerchantOrders: (params?: { status?: string; businessId?: string }) => {
+  getMerchantOrders: (params?: {
+    status?: string;
+    paymentStatus?: string;
+    deliveryType?: string;
+    q?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    sort?: string;
+    businessId?: string;
+    page?: number;
+    limit?: number;
+    summary?: boolean;
+  }) => {
     const query = new URLSearchParams();
-    if (params?.status) query.set('status', params.status);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.paymentStatus && params.paymentStatus !== 'all') query.set('paymentStatus', params.paymentStatus);
+    if (params?.deliveryType && params.deliveryType !== 'all') query.set('deliveryType', params.deliveryType);
+    if (params?.q) query.set('q', params.q);
+    if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) query.set('dateTo', params.dateTo);
+    if (params?.sort) query.set('sort', params.sort);
     if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    if (params?.summary) query.set('summary', 'true');
     const qs = query.toString();
     return apiRequest(`/orders/merchant${qs ? `?${qs}` : ''}`);
   },
-  getBusinessOrders: (businessId: string, status?: string) => {
-    const qs = status ? `?status=${status}` : '';
-    return apiRequest(`/orders/business/${businessId}${qs}`);
+  getBusinessOrders: (
+    businessId: string,
+    statusOrParams?:
+      | string
+      | {
+          status?: string;
+          paymentStatus?: string;
+          deliveryType?: string;
+          q?: string;
+          dateFrom?: string;
+          dateTo?: string;
+          sort?: string;
+          page?: number;
+          limit?: number;
+          summary?: boolean;
+        }
+  ) => {
+    const query = new URLSearchParams();
+    if (typeof statusOrParams === 'string') {
+      if (statusOrParams && statusOrParams !== 'all') query.set('status', statusOrParams);
+    } else if (statusOrParams) {
+      if (statusOrParams.status && statusOrParams.status !== 'all') query.set('status', statusOrParams.status);
+      if (statusOrParams.paymentStatus && statusOrParams.paymentStatus !== 'all') {
+        query.set('paymentStatus', statusOrParams.paymentStatus);
+      }
+      if (statusOrParams.deliveryType && statusOrParams.deliveryType !== 'all') {
+        query.set('deliveryType', statusOrParams.deliveryType);
+      }
+      if (statusOrParams.q) query.set('q', statusOrParams.q);
+      if (statusOrParams.dateFrom) query.set('dateFrom', statusOrParams.dateFrom);
+      if (statusOrParams.dateTo) query.set('dateTo', statusOrParams.dateTo);
+      if (statusOrParams.sort) query.set('sort', statusOrParams.sort);
+      if (statusOrParams.page !== undefined) query.set('page', String(statusOrParams.page));
+      if (statusOrParams.limit !== undefined) query.set('limit', String(statusOrParams.limit));
+      if (statusOrParams.summary) query.set('summary', 'true');
+    }
+    const qs = query.toString();
+    return apiRequest(`/orders/business/${businessId}${qs ? `?${qs}` : ''}`);
   },
   getOrderById: (id: string) => apiRequest(`/orders/${id}`),
+  acceptOrder: (id: string, reason?: string) =>
+    apiRequest(`/orders/${id}/accept`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  rejectOrder: (id: string, reason: string) =>
+    apiRequest(`/orders/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  addOrderProgressNote: (id: string, note: string, notifyCustomer = true) =>
+    apiRequest(`/orders/${id}/progress`, {
+      method: 'POST',
+      body: JSON.stringify({ note, notifyCustomer }),
+    }),
   updateOrderStatus: (id: string, status: string, reason?: string) =>
     apiRequest(`/orders/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify(reason ? { status, reason } : { status }),
     }),
-  confirmOrderPayment: (id: string) =>
+  confirmOrderPayment: (id: string, reference?: string, reason?: string) =>
     apiRequest(`/orders/${id}/payment`, {
       method: 'PUT',
-      body: JSON.stringify({ paymentStatus: 'paid', confirmed: true }),
+      body: JSON.stringify({
+        paymentStatus: 'paid',
+        confirmed: true,
+        ...(reference ? { reference } : {}),
+        ...(reason ? { reason } : {}),
+      }),
+    }),
+  updateOrderPaymentOutcome: (
+    id: string,
+    paymentStatus: 'failed' | 'refunded',
+    reason: string,
+    reference?: string
+  ) =>
+    apiRequest(`/orders/${id}/payment`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        paymentStatus,
+        reason,
+        ...(reference ? { reference } : {}),
+      }),
     }),
   cancelOrder: (id: string) =>
     apiRequest(`/orders/${id}/cancel`, { method: 'POST' }),
 
   // Reviews
-  getReviewsByBusiness: (businessId: string, params?: { limit?: number; page?: number }) => {
+  getReviewEligibility: (params: { productId?: string; businessId?: string }) => {
+    const query = new URLSearchParams();
+    if (params.productId) query.set('productId', params.productId);
+    if (params.businessId) query.set('businessId', params.businessId);
+    return apiRequest(`/reviews/eligibility?${query.toString()}`);
+  },
+  getReviewsByProduct: (
+    productId: string,
+    params?: {
+      limit?: number;
+      page?: number;
+      rating?: string | number;
+      verifiedOnly?: boolean;
+      withPhotos?: boolean;
+      sort?: string;
+      q?: string;
+    }
+  ) => {
     const query = new URLSearchParams();
     if (params?.limit !== undefined) query.set('limit', String(params.limit));
     if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.rating !== undefined && params.rating !== 'all') query.set('rating', String(params.rating));
+    if (params?.verifiedOnly) query.set('verifiedOnly', 'true');
+    if (params?.withPhotos) query.set('withPhotos', 'true');
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.q) query.set('q', params.q);
+    const qs = query.toString();
+    return apiRequest(`/reviews/product/${encodeURIComponent(productId)}${qs ? `?${qs}` : ''}`);
+  },
+  getReviewsByBusiness: (
+    businessId: string,
+    params?: {
+      limit?: number;
+      page?: number;
+      rating?: string | number;
+      verifiedOnly?: boolean;
+      sort?: string;
+      type?: 'all' | 'business' | 'product';
+      q?: string;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.rating !== undefined && params.rating !== 'all') query.set('rating', String(params.rating));
+    if (params?.verifiedOnly) query.set('verifiedOnly', 'true');
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.type) query.set('type', params.type);
+    if (params?.q) query.set('q', params.q);
     const qs = query.toString();
     return apiRequest(`/reviews/business/${encodeURIComponent(businessId)}${qs ? `?${qs}` : ''}`);
   },
   createReview: (body: any) => apiRequest('/reviews', { method: 'POST', body: JSON.stringify(body) }),
   updateReview: (id: string, body: any) => apiRequest(`/reviews/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteReview: (id: string) => apiRequest(`/reviews/${id}`, { method: 'DELETE' }),
+  toggleReviewHelpful: (id: string) => apiRequest(`/reviews/${id}/helpful`, { method: 'POST' }),
+  reportReview: (id: string, body: { category: string; reason: string }) =>
+    apiRequest(`/reviews/${id}/report`, { method: 'POST', body: JSON.stringify(body) }),
   respondToReview: (id: string, response: string) =>
     apiRequest(`/reviews/${id}/respond`, { method: 'POST', body: JSON.stringify({ response }) }),
+  updateReviewResponse: (id: string, response: string) =>
+    apiRequest(`/reviews/${id}/respond`, { method: 'PUT', body: JSON.stringify({ response }) }),
+  deleteReviewResponse: (id: string) =>
+    apiRequest(`/reviews/${id}/respond`, { method: 'DELETE' }),
 
-  // Favorites
+  // Favorites (Saved Stores)
   getFavorites: () => apiRequest('/favorites'),
   addFavorite: (businessId: string) => apiRequest(`/favorites/${businessId}`, { method: 'POST' }),
   removeFavorite: (businessId: string) => apiRequest(`/favorites/${businessId}`, { method: 'DELETE' }),
 
+  // Wishlist (Saved Products)
+  getWishlist: () => apiRequest('/wishlist'),
+  addToWishlist: (productId: string) =>
+    apiRequest(`/wishlist/${encodeURIComponent(productId)}`, { method: 'POST' }),
+  removeFromWishlist: (productId: string) =>
+    apiRequest(`/wishlist/${encodeURIComponent(productId)}`, { method: 'DELETE' }),
+
+  // Recently Viewed Products
+  lookupProductsByIds: (ids: string[]) =>
+    apiRequest(`/products/lookup?ids=${encodeURIComponent(ids.join(','))}`),
+  getRecentlyViewed: (limit?: number) =>
+    apiRequest(`/recently-viewed${limit ? `?limit=${limit}` : ''}`),
+  recordRecentlyViewed: (productId: string) =>
+    apiRequest(`/recently-viewed/${encodeURIComponent(productId)}`, { method: 'POST' }),
+  mergeRecentlyViewed: (items: Array<{ productId: string; viewedAt: string }>) =>
+    apiRequest('/recently-viewed/merge', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+  removeRecentlyViewed: (productId: string) =>
+    apiRequest(`/recently-viewed/${encodeURIComponent(productId)}`, { method: 'DELETE' }),
+  clearRecentlyViewed: () =>
+    apiRequest('/recently-viewed', { method: 'DELETE' }),
+
   // Analytics
-  getBusinessAnalytics: (businessId: string) => apiRequest(`/analytics/business/${businessId}`),
+  getBusinessAnalytics: (businessId: string, range?: '7d' | '30d' | '12m') => {
+    const qs = range ? `?range=${encodeURIComponent(range)}` : '';
+    return apiRequest(`/analytics/business/${businessId}${qs}`);
+  },
+  getMerchantAnalyticsOverview: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/overview${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantAnalyticsRevenueTrends: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string; granularity?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    if (params?.granularity) q.set('granularity', params.granularity);
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/revenue-trends${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantAnalyticsProducts: (
+    businessId: string,
+    params?: {
+      range?: string;
+      startDate?: string;
+      endDate?: string;
+      category?: string;
+      q?: string;
+      sortBy?: string;
+      sortOrder?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    if (params?.category) q.set('category', params.category);
+    if (params?.q) q.set('q', params.q);
+    if (params?.sortBy) q.set('sortBy', params.sortBy);
+    if (params?.sortOrder) q.set('sortOrder', params.sortOrder);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/products${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantAnalyticsOrders: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/orders${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantAnalyticsCustomers: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string; page?: number; limit?: number }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/customers${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantAnalyticsInventory: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/inventory${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantAnalyticsOffers: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    const qs = q.toString();
+    return apiRequest(`/analytics/merchant/${encodeURIComponent(businessId)}/offers${qs ? `?${qs}` : ''}`);
+  },
+  downloadMerchantAnalyticsCsv: async (
+    businessId: string,
+    params: {
+      type: 'sales' | 'orders' | 'products';
+      range?: string;
+      startDate?: string;
+      endDate?: string;
+      category?: string;
+      q?: string;
+    }
+  ): Promise<{ success: boolean; message?: string }> => {
+    const q = new URLSearchParams();
+    q.set('type', params.type);
+    if (params.range) q.set('range', params.range);
+    if (params.startDate) q.set('startDate', params.startDate);
+    if (params.endDate) q.set('endDate', params.endDate);
+    if (params.category) q.set('category', params.category);
+    if (params.q) q.set('q', params.q);
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/analytics/merchant/${encodeURIComponent(businessId)}/export?${q.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Export failed.' };
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('content-disposition') || '';
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const filename = match?.[1] || `localhub-${params.type}-report.csv`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  },
+
+  // Merchant Earnings & Settlements
+  getMerchantEarningsSummary: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    const qs = q.toString();
+    return apiRequest(`/earnings/merchant/${encodeURIComponent(businessId)}/summary${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantEarningsTrends: (
+    businessId: string,
+    params?: { range?: string; startDate?: string; endDate?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    const qs = q.toString();
+    return apiRequest(`/earnings/merchant/${encodeURIComponent(businessId)}/trends${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantOrderEarnings: (
+    businessId: string,
+    params?: {
+      range?: string;
+      startDate?: string;
+      endDate?: string;
+      paymentStatus?: string;
+      settlementStatus?: string;
+      q?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    if (params?.paymentStatus) q.set('paymentStatus', params.paymentStatus);
+    if (params?.settlementStatus) q.set('settlementStatus', params.settlementStatus);
+    if (params?.q) q.set('q', params.q);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest(`/earnings/merchant/${encodeURIComponent(businessId)}/orders${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantSettlements: (
+    businessId: string,
+    params?: {
+      range?: string;
+      startDate?: string;
+      endDate?: string;
+      status?: string;
+      q?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.startDate) q.set('startDate', params.startDate);
+    if (params?.endDate) q.set('endDate', params.endDate);
+    if (params?.status) q.set('status', params.status);
+    if (params?.q) q.set('q', params.q);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest(`/earnings/merchant/${encodeURIComponent(businessId)}/settlements${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantSettlementDetail: (businessId: string, settlementId: string) =>
+    apiRequest(
+      `/earnings/merchant/${encodeURIComponent(businessId)}/settlements/${encodeURIComponent(settlementId)}`
+    ),
+  downloadMerchantEarningsCsv: async (
+    businessId: string,
+    params: {
+      type: 'earnings' | 'settlements' | 'orders';
+      range?: string;
+      startDate?: string;
+      endDate?: string;
+      status?: string;
+      paymentStatus?: string;
+      settlementStatus?: string;
+      q?: string;
+    }
+  ): Promise<{ success: boolean; message?: string }> => {
+    const q = new URLSearchParams();
+    q.set('type', params.type);
+    if (params.range) q.set('range', params.range);
+    if (params.startDate) q.set('startDate', params.startDate);
+    if (params.endDate) q.set('endDate', params.endDate);
+    if (params.status) q.set('status', params.status);
+    if (params.paymentStatus) q.set('paymentStatus', params.paymentStatus);
+    if (params.settlementStatus) q.set('settlementStatus', params.settlementStatus);
+    if (params.q) q.set('q', params.q);
+    const token = getToken();
+    const res = await fetch(
+      `${API_BASE}/earnings/merchant/${encodeURIComponent(businessId)}/export?${q.toString()}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Export failed.' };
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('content-disposition') || '';
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const filename = match?.[1] || `localhub-${params.type}-report.csv`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  },
 
   // Notifications
   getNotifications: () => apiRequest('/notifications'),
@@ -480,6 +1168,8 @@ export const api = {
   // Media Upload
   uploadImage: (image: string, folder?: string) =>
     apiRequest('/upload', { method: 'POST', body: JSON.stringify({ image, folder }) }),
+  uploadProductImage: (image: string, businessId?: string) =>
+    apiRequest('/upload/product', { method: 'POST', body: JSON.stringify({ image, businessId }) }),
   uploadVerificationDocument: (body: {
     fileName: string;
     mimeType: string;
@@ -527,18 +1217,19 @@ export const api = {
     const qs = query.toString();
     return apiRequest(`/admin/orders${qs ? `?${qs}` : ''}`);
   },
-  getAdminReviews: (params?: { q?: string; status?: string; rating?: number | string }) => {
+  getAdminReviews: (params?: { q?: string; status?: string; rating?: number | string; reviewType?: string }) => {
     const query = new URLSearchParams();
     if (params?.q) query.set('q', params.q);
     if (params?.status) query.set('status', params.status);
     if (params?.rating !== undefined) query.set('rating', String(params.rating));
+    if (params?.reviewType) query.set('reviewType', params.reviewType);
     const qs = query.toString();
     return apiRequest(`/admin/reviews${qs ? `?${qs}` : ''}`);
   },
-  moderateAdminReview: (id: string, status: string, reason?: string) =>
+  moderateAdminReview: (id: string, status: string, reason?: string, category?: string) =>
     apiRequest(`/admin/reviews/${id}/moderate`, {
       method: 'PUT',
-      body: JSON.stringify({ status, reason }),
+      body: JSON.stringify({ status, reason, category }),
     }),
   deleteAdminReview: (id: string) =>
     apiRequest(`/admin/reviews/${id}`, { method: 'DELETE' }),

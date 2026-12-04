@@ -3,7 +3,27 @@ import { Order, Product, Service, Review, Business, AnalyticsEvent } from '../db
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
 import { isAdminRole } from '../middleware/rbac.js';
 
+import { getMerchantDashboardAnalytics, MerchantDashboardError } from '../services/merchantDashboard.service.js';
+import {
+  generateAnalyticsCsvReport,
+  getAnalyticsCustomers,
+  getAnalyticsInventory,
+  getAnalyticsOffers,
+  getAnalyticsOrders,
+  getAnalyticsOverview,
+  getAnalyticsProducts,
+  getAnalyticsRevenueTrends,
+  MerchantAnalyticsError,
+} from '../services/merchantAnalytics.service.js';
+
 const router = Router();
+
+function handleAnalyticsError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof MerchantAnalyticsError || error instanceof MerchantDashboardError) {
+    return res.status(error.statusCode).json({ success: false, message: error.message });
+  }
+  return res.status(500).json({ success: false, message: error?.message || fallbackMessage });
+}
 
 // Record an analytics event (e.g. storefront visit, product click)
 router.post('/event', async (req: Request, res: Response) => {
@@ -26,118 +46,166 @@ router.post('/event', async (req: Request, res: Response) => {
   }
 });
 
+// Legacy/Overview Dashboard summary endpoint (preserved for Overview & backward compatibility)
 router.get('/business/:businessId', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
   try {
-    const { businessId } = req.params;
-    const business = await Business.findById(businessId);
-    if (!business) {
-      return res.status(404).json({ success: false, message: 'Business not found.' });
-    }
-
-    if (!isAdminRole(req.user!.role) && String(business.owner) !== String(req.user!._id)) {
-      return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
-    }
-    if (!isAdminRole(req.user!.role) && business.status !== 'active') {
-      return res.status(403).json({ success: false, message: 'Storefront must be approved and active to access merchant analytics.' });
-    }
-
-    const allOrders = await Order.find({ business: businessId });
-    const allProducts = await Product.find({ business: businessId });
-    const allServices = await Service.find({ business: businessId });
-    const allReviews = await Review.find({ business: businessId });
-    const actualStoreViews = await AnalyticsEvent.countDocuments({
-      business: businessId,
-      eventType: 'storefront_view',
+    const data = await getMerchantDashboardAnalytics({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
     });
-
-    const totalOrders = allOrders.length;
-    const completedOrders = allOrders.filter(o => o.orderStatus === 'Completed');
-    const totalRevenue = completedOrders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
-    const avgOrderValue = completedOrders.length > 0 ? totalRevenue / completedOrders.length : 0;
-
-    // Unique customers count
-    const customerSet = new Set(allOrders.map(o => o.customer));
-
-    // Daily breakdown for last 7 days
-    const dailyMap: Record<string, { date: string; orders: number; revenue: number }> = {};
-    const now = new Date();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - i);
-      const key = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      dailyMap[key] = { date: key, orders: 0, revenue: 0 };
-    }
-
-    // Populate with actual order dates
-    allOrders.forEach(o => {
-      const orderDate = new Date(o.createdAt);
-      const key = orderDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      if (dailyMap[key]) {
-        dailyMap[key].orders += 1;
-        if (o.orderStatus === 'Completed') {
-          dailyMap[key].revenue += Number(o.totalAmount) || 0;
-        }
-      }
-    });
-
-    // Real daily data calculated exclusively from actual MongoDB orders
-    const dailyData = Object.values(dailyMap).map(d => ({
-      ...d,
-      revenue: Number(d.revenue.toFixed(2)),
-    }));
-
-    // Top selling products
-    const productSalesMap: Record<string, { name: string; quantity: number; revenue: number }> = {};
-    allOrders.forEach(o => {
-      o.items?.forEach((item: any) => {
-        if (!productSalesMap[item.name]) {
-          productSalesMap[item.name] = { name: item.name, quantity: 0, revenue: 0 };
-        }
-        productSalesMap[item.name].quantity += item.quantity || 1;
-        productSalesMap[item.name].revenue += (item.price || 0) * (item.quantity || 1);
-      });
-    });
-
-    const popularProducts = Object.values(productSalesMap)
-      .sort((a, b) => b.quantity - a.quantity)
-      .slice(0, 5)
-      .map(p => ({
-        ...p,
-        revenue: Number(p.revenue.toFixed(2)),
-      }));
-
-    // Status distribution
-    const statusDistribution = [
-      { name: 'Pending', count: allOrders.filter(o => o.orderStatus === 'Pending').length },
-      { name: 'Accepted', count: allOrders.filter(o => o.orderStatus === 'Accepted').length },
-      { name: 'Preparing', count: allOrders.filter(o => o.orderStatus === 'Preparing').length },
-      { name: 'Ready', count: allOrders.filter(o => o.orderStatus === 'Ready').length },
-      { name: 'Completed', count: completedOrders.length },
-      { name: 'Cancelled', count: allOrders.filter(o => o.orderStatus === 'Cancelled').length },
-    ];
 
     return res.json({
       success: true,
-      data: {
-        summary: {
-          totalRevenue: Number(totalRevenue.toFixed(2)),
-          totalOrders,
-          completedOrdersCount: completedOrders.length,
-          avgOrderValue: Number(avgOrderValue.toFixed(2)),
-          totalProducts: allProducts.length,
-          totalServices: allServices.length,
-          totalCustomers: customerSet.size,
-          rating: business.rating || 0,
-          reviewCount: business.reviewCount || allReviews.length,
-          storeViews: actualStoreViews,
-        },
-        dailyTrends: dailyData,
-        popularProducts,
-        statusDistribution,
-      },
+      data,
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleAnalyticsError(res, error, 'Failed to load merchant analytics.');
+  }
+});
+
+// Comprehensive Merchant Analytics API Suite
+router.get('/merchant/:businessId/overview', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsOverview({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load analytics overview.');
+  }
+});
+
+router.get('/merchant/:businessId/revenue-trends', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsRevenueTrends({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      granularity: req.query.granularity,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load revenue trends.');
+  }
+});
+
+router.get('/merchant/:businessId/products', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsProducts({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      category: req.query.category,
+      q: req.query.q,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load product analytics.');
+  }
+});
+
+router.get('/merchant/:businessId/orders', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsOrders({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load order analytics.');
+  }
+});
+
+router.get('/merchant/:businessId/customers', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsCustomers({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load customer analytics.');
+  }
+});
+
+router.get('/merchant/:businessId/inventory', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsInventory({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load inventory analytics.');
+  }
+});
+
+router.get('/merchant/:businessId/offers', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAnalyticsOffers({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to load offer analytics.');
+  }
+});
+
+router.get('/merchant/:businessId/export', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { filename, csv } = await generateAnalyticsCsvReport({
+      businessId: req.params.businessId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      type: req.query.type,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      category: req.query.category,
+      q: req.query.q,
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(csv);
+  } catch (error: any) {
+    return handleAnalyticsError(res, error, 'Failed to export analytics CSV.');
   }
 });
 

@@ -417,7 +417,7 @@ async function runPublicStorefrontTests() {
       status: 'published',
     });
     const revPub2 = await Review.create({
-      customer: String(customer._id),
+      customer: new mongoose.Types.ObjectId().toString(),
       customerName: 'Pat',
       business: String(storeA._id),
       rating: 4,
@@ -425,7 +425,7 @@ async function runPublicStorefrontTests() {
       status: 'published',
     });
     const revHidden = await Review.create({
-      customer: String(customer._id),
+      customer: new mongoose.Types.ObjectId().toString(),
       customerName: 'Moderated',
       business: String(storeA._id),
       rating: 1,

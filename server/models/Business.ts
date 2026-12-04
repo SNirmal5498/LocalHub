@@ -39,6 +39,7 @@ export interface IBusiness {
   state: string;
   postalCode: string;
   country?: string;
+  timezone?: string;
   latitude?: number | null;
   longitude?: number | null;
   applicantDetails?: {
@@ -78,6 +79,20 @@ export interface IBusiness {
   deliveryAvailable: boolean;
   pickupAvailable: boolean;
   minOrderAmount: number;
+  deliveryConfig?: {
+    enforceZones?: boolean;
+    defaultDeliveryFee?: number;
+    freeDeliveryThreshold?: number | null;
+    estimatedTimeMin?: number;
+    estimatedTimeMax?: number;
+  };
+  commissionRate?: number | null;
+  settlementConfig?: {
+    scheduleLabel?: string;
+    minimumPayoutAmount?: number;
+    payoutMethodStatus?: 'not_configured' | 'pending_verification' | 'verified';
+    payoutAccountSummary?: string;
+  };
   contactVisibility?: {
     showPhone?: boolean;
     showEmail?: boolean;
@@ -115,6 +130,7 @@ const BusinessSchema = new Schema<IBusiness>({
   state: { type: String, default: '' },
   postalCode: { type: String, default: '' },
   country: { type: String, default: 'India' },
+  timezone: { type: String, default: 'Asia/Kolkata' },
   latitude: { type: Number, default: null },
   longitude: { type: Number, default: null },
   applicantDetails: {
@@ -170,6 +186,24 @@ const BusinessSchema = new Schema<IBusiness>({
   deliveryAvailable: { type: Boolean, default: true },
   pickupAvailable: { type: Boolean, default: true },
   minOrderAmount: { type: Number, default: 0 },
+  deliveryConfig: {
+    enforceZones: { type: Boolean, default: false },
+    defaultDeliveryFee: { type: Number, default: 0, min: 0 },
+    freeDeliveryThreshold: { type: Number, default: null },
+    estimatedTimeMin: { type: Number, default: 30, min: 5 },
+    estimatedTimeMax: { type: Number, default: 45, min: 5 },
+  },
+  commissionRate: { type: Number, default: null, min: 0, max: 100 },
+  settlementConfig: {
+    scheduleLabel: { type: String, default: 'Manual Admin Settlement' },
+    minimumPayoutAmount: { type: Number, default: 0, min: 0 },
+    payoutMethodStatus: {
+      type: String,
+      enum: ['not_configured', 'pending_verification', 'verified'],
+      default: 'not_configured',
+    },
+    payoutAccountSummary: { type: String, default: '' },
+  },
   contactVisibility: {
     showPhone: { type: Boolean, default: true },
     showEmail: { type: Boolean, default: true },

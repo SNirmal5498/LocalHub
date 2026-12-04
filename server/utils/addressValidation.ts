@@ -14,6 +14,8 @@ export interface ValidatedUserAddress {
   landmark: string;
   addressType: AddressType;
   label: string;
+  latitude?: number | null;
+  longitude?: number | null;
   isDefault: boolean;
 }
 
@@ -112,6 +114,32 @@ export function validateAndNormalizeAddress(
   const addressType = rawType as AddressType;
 
   const customLabel = typeof input.label === 'string' && input.label.trim() ? input.label.trim().slice(0, 40) : addressType;
+
+  let latitude: number | null = null;
+  let longitude: number | null = null;
+  const hasLatInput = input.latitude !== undefined && input.latitude !== null && input.latitude !== '';
+  const hasLngInput = input.longitude !== undefined && input.longitude !== null && input.longitude !== '';
+
+  if (hasLatInput || hasLngInput) {
+    if (!hasLatInput || !hasLngInput) {
+      return { valid: false, message: 'Both latitude and longitude must be provided together.' };
+    }
+    const parsedLat = Number(input.latitude);
+    const parsedLng = Number(input.longitude);
+    if (
+      !Number.isFinite(parsedLat) ||
+      !Number.isFinite(parsedLng) ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      parsedLng < -180 ||
+      parsedLng > 180
+    ) {
+      return { valid: false, message: 'Address coordinates must be valid latitude/longitude numbers.' };
+    }
+    latitude = Number(parsedLat.toFixed(6));
+    longitude = Number(parsedLng.toFixed(6));
+  }
+
   const id =
     options.preserveId ||
     (typeof input._id === 'string' && input._id.trim() ? input._id.trim() : undefined);
@@ -131,6 +159,8 @@ export function validateAndNormalizeAddress(
       landmark,
       addressType,
       label: customLabel,
+      latitude,
+      longitude,
       isDefault: Boolean(input.isDefault),
     },
   };

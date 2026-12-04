@@ -4,6 +4,11 @@ import { api } from '../services/api.js';
 import { Order } from '../types/index.js';
 import { ShoppingBag, ArrowRight, Clock, Store, CheckCircle2 } from 'lucide-react';
 import { formatCurrency } from '../utils/currency.js';
+import {
+  formatPaymentMethodLabel,
+  getContextualOrderStatusLabel,
+  getPaymentStatusBadgeClasses,
+} from '../utils/orderDisplay.js';
 
 export const CustomerOrdersPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
@@ -93,7 +98,14 @@ export const CustomerOrdersPage: React.FC = () => {
                       order.orderStatus
                     )}`}
                   >
-                    {order.orderStatus}
+                    {getContextualOrderStatusLabel(order.orderStatus, order.deliveryType)}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${getPaymentStatusBadgeClasses(
+                      order.paymentStatus
+                    )}`}
+                  >
+                    {formatPaymentMethodLabel(order.paymentMethod)} · {order.paymentStatus}
                   </span>
                   <span className="text-xs text-neutral-400">
                     {new Date(order.createdAt).toLocaleDateString('en-US', {

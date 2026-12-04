@@ -27,4 +27,7 @@ const AnalyticsEventSchema = new Schema<IAnalyticsEvent>({
   toObject: { virtuals: true },
 });
 
+AnalyticsEventSchema.index({ business: 1, eventType: 1, createdAt: -1 });
+AnalyticsEventSchema.index({ business: 1, eventType: 1, 'metadata.productId': 1, createdAt: -1 });
+
 export const AnalyticsEvent = mongoose.models.AnalyticsEvent || mongoose.model<IAnalyticsEvent>('AnalyticsEvent', AnalyticsEventSchema);

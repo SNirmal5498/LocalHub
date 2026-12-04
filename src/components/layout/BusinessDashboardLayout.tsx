@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.js';
+import { ClipboardList } from 'lucide-react';
+import { MerchantNotificationsBell } from '../business/MerchantNotificationsBell.js';
 import { api } from '../../services/api.js';
 import { Business } from '../../types/index.js';
 import {
@@ -9,9 +11,11 @@ import {
   Package,
   Wrench,
   Tag,
+  Truck,
   ShoppingBag,
   Star,
   BarChart3,
+  Wallet,
   MessageSquare,
   Settings,
   ExternalLink,
@@ -103,11 +107,14 @@ export const BusinessDashboardLayout: React.FC = () => {
         { label: 'Overview', icon: LayoutDashboard, path: '/business/dashboard' },
         { label: 'Store Profile', icon: Store, path: '/business/profile' },
         { label: 'Products', icon: Package, path: '/business/products' },
+        { label: 'Inventory', icon: ClipboardList, path: '/business/inventory' },
         { label: 'Services', icon: Wrench, path: '/business/services' },
         { label: 'Offers & Coupons', icon: Tag, path: '/business/offers' },
+        { label: 'Delivery Zones', icon: Truck, path: '/business/delivery' },
         { label: 'Orders', icon: ShoppingBag, path: '/business/orders' },
         { label: 'Customer Reviews', icon: Star, path: '/business/reviews' },
         { label: 'Analytics', icon: BarChart3, path: '/business/analytics' },
+        { label: 'Earnings & Payouts', icon: Wallet, path: '/business/earnings' },
         { label: 'Inquiries', icon: MessageSquare, path: '/business/messages' },
         { label: 'Settings', icon: Settings, path: '/business/settings' },
       ]
@@ -181,6 +188,8 @@ export const BusinessDashboardLayout: React.FC = () => {
             <PlusCircle className="w-3.5 h-3.5" />
             <span>Add Store</span>
           </Link>
+
+          <MerchantNotificationsBell />
 
           {business && business.status === 'active' && (
             <Link

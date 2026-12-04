@@ -33,13 +33,30 @@ export const CustomerFavoritesPage: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white">
-          My Saved Stores
-        </h1>
-        <p className="text-xs sm:text-sm text-neutral-500">
-          Your bookmarked local bakeries, workshops, and neighbourhood artisans
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-neutral-200/80 dark:border-neutral-800 pb-5">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white">
+            My Saved Stores
+          </h1>
+          <p className="text-xs sm:text-sm text-neutral-500">
+            Your bookmarked local bakeries, workshops, and neighbourhood artisans
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-xl p-1 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700 text-xs self-start sm:self-auto">
+          <Link
+            to="/customer/wishlist"
+            className="px-3 py-1.5 rounded-lg text-neutral-600 dark:text-neutral-400 font-semibold hover:text-neutral-900 dark:hover:text-white"
+          >
+            Wishlist
+          </Link>
+          <Link
+            to="/customer/favorites"
+            className="px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white font-bold shadow-2xs"
+          >
+            Saved Stores ({favorites.length})
+          </Link>
+        </div>
       </div>
 
       {loading ? (

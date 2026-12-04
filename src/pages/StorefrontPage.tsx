@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Business, Product, Service, Offer, Review } from '../types/index.js';
+import { Business, DeliveryZone, Product, Service, Offer, Review } from '../types/index.js';
 import { useAuth } from '../context/AuthContext.js';
 import { RatingStars } from '../components/common/RatingStars.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
@@ -10,6 +10,7 @@ import { ProductCard } from '../components/storefront/ProductCard.js';
 import { ServiceCard } from '../components/storefront/ServiceCard.js';
 import { OfferCard } from '../components/storefront/OfferCard.js';
 import { ReviewItem } from '../components/storefront/ReviewItem.js';
+import { ReviewSection } from '../components/storefront/ReviewSection.js';
 import { WriteReviewModal } from '../components/storefront/WriteReviewModal.js';
 import { ContactBusinessModal } from '../components/storefront/ContactBusinessModal.js';
 import { formatCurrency } from '../utils/currency.js';
@@ -96,6 +97,12 @@ export const StorefrontPage: React.FC = () => {
 
   const [services, setServices] = useState<Service[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
+  const [deliveryZones, setDeliveryZones] = useState<DeliveryZone[]>([]);
+  const [deliveryCoverageConfig, setDeliveryCoverageConfig] = useState<{
+    enforceZones: boolean;
+    defaultDeliveryFee: number;
+    freeDeliveryThreshold: number | null;
+  } | null>(null);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewsTotal, setReviewsTotal] = useState(0);
   const [reviewsPage, setReviewsPage] = useState(1);
@@ -178,11 +185,12 @@ export const StorefrontPage: React.FC = () => {
       setBusiness(biz);
       setIsFavorited(Boolean(user?.favorites?.includes(biz._id)));
 
-      const [prodRes, servRes, offRes, revRes] = await Promise.all([
+      const [prodRes, servRes, offRes, revRes, delivRes] = await Promise.all([
         api.getStorefrontProducts(biz.slug, { limit: 12, page: 1 }),
         api.getServicesByBusiness(biz._id),
         api.getOffersByBusiness(biz._id),
         api.getReviewsByBusiness(biz._id, { limit: REVIEWS_PER_PAGE, page: 1 }),
+        api.getDeliveryCoverageByBusiness(biz._id),
       ]);
 
       if (prodRes.success && Array.isArray(prodRes.data)) {
@@ -202,6 +210,13 @@ export const StorefrontPage: React.FC = () => {
 
       setServices(servRes.success && Array.isArray(servRes.data) ? servRes.data : []);
       setOffers(offRes.success && Array.isArray(offRes.data) ? offRes.data : []);
+      if (delivRes.success && delivRes.data) {
+        setDeliveryZones(Array.isArray(delivRes.data.zones) ? delivRes.data.zones : []);
+        setDeliveryCoverageConfig(delivRes.data.deliveryConfig || null);
+      } else {
+        setDeliveryZones([]);
+        setDeliveryCoverageConfig(null);
+      }
 
       if (revRes.success && Array.isArray(revRes.data)) {
         setReviews(revRes.data);
@@ -1113,87 +1128,23 @@ export const StorefrontPage: React.FC = () => {
 
         {/* REVIEWS TAB */}
         {activeTab === 'reviews' && (
-          <div className="space-y-8">
-            <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-8">
-              <div className="flex flex-col sm:flex-row items-center gap-6">
-                <div className="text-center">
-                  {hasReviews || reviewsTotal > 0 ? (
-                    <>
-                      <span className="text-5xl font-black text-neutral-900 dark:text-white tabular-nums">
-                        {(business.rating || 0).toFixed(1)}
-                      </span>
-                      <div className="mt-1">
-                        <RatingStars rating={business.rating || 0} size="md" showText={false} />
-                      </div>
-                      <span className="text-xs text-neutral-500 mt-1 block">
-                        {reviewsTotal} customer {reviewsTotal === 1 ? 'review' : 'reviews'}
-                      </span>
-                    </>
-                  ) : (
-                    <div className="space-y-1">
-                      <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200 block">
-                        No ratings yet
-                      </span>
-                      <span className="text-xs text-neutral-500">
-                        Ratings will appear once verified reviews are posted
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {(hasReviews || reviewsTotal > 0) && (
-                  <div className="space-y-1.5 w-48 sm:w-64">
-                    {ratingCounts.map(rc => (
-                      <div key={rc.stars} className="flex items-center gap-2 text-xs text-neutral-500">
-                        <span className="w-4 tabular-nums">{rc.stars}★</span>
-                        <div className="flex-1 h-2 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
-                          <div
-                            className="h-full bg-amber-400 rounded-full"
-                            style={{ width: `${rc.percentage}%` }}
-                          />
-                        </div>
-                        <span className="w-5 text-right tabular-nums">{rc.count}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsWriteReviewOpen(true)}
-                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-xs shadow-md transition-colors flex items-center gap-2 cursor-pointer"
-              >
-                <Star className="w-4 h-4 fill-black" /> Write a Review
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              {reviews.length === 0 ? (
-                <div className="py-16 text-center text-neutral-500 rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 p-8 text-xs">
-                  No customer reviews yet for {business.name}.
-                </div>
-              ) : (
-                <>
-                  {reviews.map(rev => (
-                    <ReviewItem key={rev._id} review={rev} storeName={business.name} />
-                  ))}
-                  {reviewsPage < reviewsTotalPages && (
-                    <div className="text-center pt-2">
-                      <button
-                        type="button"
-                        disabled={loadingMoreReviews}
-                        onClick={handleLoadMoreReviews}
-                        className="px-5 py-2.5 rounded-xl border border-neutral-300 dark:border-neutral-700 text-xs font-bold text-neutral-700 dark:text-neutral-200 hover:border-amber-500 cursor-pointer disabled:opacity-50"
-                      >
-                        {loadingMoreReviews ? 'Loading reviews...' : 'Load More Reviews'}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
+          <ReviewSection
+            mode="business"
+            businessId={business._id}
+            businessName={business.name}
+            onSummaryUpdated={summary => {
+              setReviewsTotal(summary.totalReviews);
+              setBusiness(prev =>
+                prev
+                  ? {
+                      ...prev,
+                      rating: summary.averageRating,
+                      reviewCount: summary.totalReviews,
+                    }
+                  : prev
+              );
+            }}
+          />
         )}
 
         {/* ABOUT & POLICIES TAB */}
@@ -1308,6 +1259,55 @@ export const StorefrontPage: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {business.deliveryAvailable && (deliveryZones.length > 0 || deliveryCoverageConfig) && (
+                  <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-2.5 text-xs">
+                    <span className="font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5 text-amber-500" />
+                      Active Delivery Coverage &amp; Charges
+                    </span>
+                    {deliveryZones.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {deliveryZones.map(z => (
+                          <div
+                            key={z._id}
+                            className="p-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/70 dark:border-neutral-700/60 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <strong className="text-neutral-900 dark:text-white">{z.name}</strong>
+                              <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                {z.pricingType === 'fixed'
+                                  ? z.deliveryFee === 0
+                                    ? 'FREE'
+                                    : formatCurrency(z.deliveryFee)
+                                  : `From ${formatCurrency(z.baseFee)}`}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-neutral-500">
+                              {z.zoneType === 'pincode'
+                                ? `PINs: ${(z.postalCodes || []).join(', ')}`
+                                : z.zoneType === 'locality'
+                                  ? `Areas: ${(z.localities || []).join(', ')}`
+                                  : `Radius: ${z.minRadiusKm || 0}–${z.radiusKm} km`}
+                              {z.freeDeliveryThreshold
+                                ? ` · Free >= ${formatCurrency(z.freeDeliveryThreshold)}`
+                                : ''}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : deliveryCoverageConfig ? (
+                      <p className="text-[11px] text-neutral-500">
+                        {deliveryCoverageConfig.defaultDeliveryFee > 0
+                          ? `Standard local delivery charge: ${formatCurrency(deliveryCoverageConfig.defaultDeliveryFee)}`
+                          : 'Free local store delivery'}
+                        {deliveryCoverageConfig.freeDeliveryThreshold
+                          ? ` (Free >= ${formatCurrency(deliveryCoverageConfig.freeDeliveryThreshold)})`
+                          : ''}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
 
                 {hasCustomPolicies ? (
                   <div className="space-y-3 pt-3 border-t border-neutral-100 dark:border-neutral-800 text-xs">

@@ -36,8 +36,12 @@ async function loadActiveCatalogForCounts() {
     activeBizIds.length > 0
       ? await Product.find({
           business: { $in: activeBizIds },
+          isDeleted: { $ne: true },
           isAvailable: true,
-          stock: { $gt: 0 },
+          $or: [
+            { stock: { $gt: 0 } },
+            { hasVariants: { $ne: true }, trackInventory: false },
+          ],
         })
           .select('_id category business')
           .lean()
