@@ -16,6 +16,7 @@ import {
   sendEmail,
 } from '../services/email.service.js';
 import {
+  buildAddressDuplicateKey,
   enforceSingleDefaultAddress,
   normalizePhoneDigitsCount,
   validateAndNormalizeAddress,
@@ -805,7 +806,10 @@ router.put('/profile', authenticateToken, async (req: AuthRequest, res: Response
 
     const updated = await User.findByIdAndUpdate(
       req.user!._id,
-      { $set: updates },
+      {
+        $set: updates,
+        ...(updates.addresses !== undefined ? { $inc: { __v: 1 } } : {}),
+      },
       { returnDocument: 'after' }
     );
 
@@ -826,6 +830,77 @@ router.put('/profile', authenticateToken, async (req: AuthRequest, res: Response
 // -------------------------------------------------------------
 // Saved Delivery Address Endpoints (strictly scoped to req.user!._id)
 // -------------------------------------------------------------
+class AddressRouteError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+function hasSpoofedAddressOwnership(body: any): boolean {
+  if (!body || typeof body !== 'object') return false;
+  return (
+    body.user !== undefined ||
+    body.userId !== undefined ||
+    body.customer !== undefined ||
+    body.customerId !== undefined ||
+    body.owner !== undefined ||
+    body.ownerId !== undefined
+  );
+}
+
+function parseValidAddressIdParam(rawId: unknown): string | null {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!trimmed || trimmed.length > 100) return null;
+  return trimmed;
+}
+
+async function mutateUserAddressesAtomically(
+  userId: string,
+  mutator: (currentAddresses: any[]) => any[]
+) {
+  const maxAttempts = 8;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new AddressRouteError(404, 'User not found.');
+    }
+
+    const existingList = Array.isArray(user.addresses)
+      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
+      : [];
+
+    const nextList = enforceSingleDefaultAddress(mutator(existingList));
+    const versionFilter =
+      typeof (user as any).__v === 'number'
+        ? { _id: userId, __v: (user as any).__v }
+        : { _id: userId, $or: [{ __v: { $exists: false } }, { __v: null }] };
+
+    const updatedUser = await User.findOneAndUpdate(
+      versionFilter,
+      { $set: { addresses: nextList }, $inc: { __v: 1 } },
+      { returnDocument: 'after' }
+    );
+
+    if (updatedUser) {
+      return updatedUser;
+    }
+  }
+  throw new AddressRouteError(409, 'Delivery addresses were updated concurrently. Please retry.');
+}
+
+function handleAddressRouteError(res: Response, error: any) {
+  if (error instanceof AddressRouteError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+    });
+  }
+  return res.status(500).json({ success: false, message: error?.message || 'Address update failed.' });
+}
+
 router.get('/addresses', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const user = await User.findById(req.user!._id);
@@ -844,27 +919,15 @@ router.get('/addresses', authenticateToken, async (req: AuthRequest, res: Respon
 router.post('/addresses', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const body = req.body || {};
-    if (body.user !== undefined || body.userId !== undefined || body.customer !== undefined || body.owner !== undefined) {
+    if (hasSpoofedAddressOwnership(body)) {
       return res.status(403).json({
         success: false,
         message: 'Forbidden. Address ownership cannot be specified or overridden by client.',
       });
     }
 
-    const user = await User.findById(req.user!._id);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
-    }
-
-    const currentAddresses = Array.isArray(user.addresses) ? [...user.addresses] : [];
-    if (currentAddresses.length >= 10) {
-      return res.status(400).json({
-        success: false,
-        message: 'You can save at most 10 delivery addresses.',
-      });
-    }
-
-    const validation = validateAndNormalizeAddress(body, { preserveId: crypto.randomUUID() });
+    const addressId = crypto.randomUUID();
+    const validation = validateAndNormalizeAddress(body, { preserveId: addressId });
     if (!validation.valid) {
       return res.status(400).json({
         success: false,
@@ -873,176 +936,160 @@ router.post('/addresses', authenticateToken, async (req: AuthRequest, res: Respo
     }
 
     const newAddress = validation.address;
-    let nextAddresses;
-    if (currentAddresses.length === 0) {
-      nextAddresses = [{ ...newAddress, isDefault: true }];
-    } else if (newAddress.isDefault) {
-      nextAddresses = [
-        ...currentAddresses.map(a => ({ ...(typeof (a as any).toObject === 'function' ? (a as any).toObject() : a), isDefault: false })),
-        { ...newAddress, isDefault: true },
-      ];
-    } else {
-      nextAddresses = enforceSingleDefaultAddress([
-        ...currentAddresses.map(a => (typeof (a as any).toObject === 'function' ? (a as any).toObject() : a)),
-        newAddress,
-      ]);
-    }
+    const newSignature = buildAddressDuplicateKey(newAddress);
 
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user!._id,
-      { $set: { addresses: nextAddresses } },
-      { returnDocument: 'after' }
-    );
+    const updatedUser = await mutateUserAddressesAtomically(String(req.user!._id), currentAddresses => {
+      if (currentAddresses.length >= 10) {
+        throw new AddressRouteError(400, 'You can save at most 10 delivery addresses.');
+      }
+      if (currentAddresses.some(a => buildAddressDuplicateKey(a) === newSignature)) {
+        throw new AddressRouteError(409, 'This delivery address is already saved in your account.');
+      }
 
-    const savedAddress = (updatedUser?.addresses || []).find((a: any) => String(a._id) === String(newAddress._id)) || newAddress;
+      if (currentAddresses.length === 0) {
+        return [{ ...newAddress, isDefault: true }];
+      }
+      if (newAddress.isDefault) {
+        return [
+          ...currentAddresses.map(a => ({ ...a, isDefault: false })),
+          { ...newAddress, isDefault: true },
+        ];
+      }
+      return [...currentAddresses, newAddress];
+    });
+
+    const savedAddress =
+      (updatedUser.addresses || []).find((a: any) => String(a._id) === addressId) || newAddress;
 
     return res.status(201).json({
       success: true,
       message: 'Address added successfully.',
       data: savedAddress,
-      addresses: updatedUser?.addresses || nextAddresses,
+      addresses: updatedUser.addresses || [],
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleAddressRouteError(res, error);
   }
 });
 
 router.put('/addresses/:addressId', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
+    const targetId = parseValidAddressIdParam(req.params.addressId);
+    if (!targetId) {
+      return res.status(400).json({ success: false, message: 'Valid addressId is required.' });
+    }
+
     const body = req.body || {};
-    if (body.user !== undefined || body.userId !== undefined || body.customer !== undefined || body.owner !== undefined) {
+    if (hasSpoofedAddressOwnership(body)) {
       return res.status(403).json({
         success: false,
         message: 'Forbidden. Address ownership cannot be specified or overridden by client.',
       });
     }
 
-    const user = await User.findById(req.user!._id);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
-    }
+    const updatedUser = await mutateUserAddressesAtomically(String(req.user!._id), existingList => {
+      const idx = existingList.findIndex((a: any) => String(a._id) === targetId);
+      if (idx === -1) {
+        throw new AddressRouteError(404, 'Address not found.');
+      }
 
-    const existingList = Array.isArray(user.addresses)
-      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
-      : [];
-
-    const idx = existingList.findIndex((a: any) => String(a._id) === String(req.params.addressId));
-    if (idx === -1) {
-      return res.status(404).json({
-        success: false,
-        message: 'Address not found.',
+      const validation = validateAndNormalizeAddress(body, {
+        preserveId: String(existingList[idx]._id),
+        defaultIsDefault: Boolean(existingList[idx].isDefault),
       });
-    }
+      if (!validation.valid) {
+        throw new AddressRouteError(400, validation.message);
+      }
 
-    const validation = validateAndNormalizeAddress(body, { preserveId: String(existingList[idx]._id) });
-    if (!validation.valid) {
-      return res.status(400).json({
-        success: false,
-        message: validation.message,
+      const updatedAddr = validation.address;
+      const updatedSignature = buildAddressDuplicateKey(updatedAddr);
+      if (
+        existingList.some(
+          (a: any, i: number) => i !== idx && buildAddressDuplicateKey(a) === updatedSignature
+        )
+      ) {
+        throw new AddressRouteError(
+          409,
+          'Another saved address with identical details already exists in your account.'
+        );
+      }
+
+      return existingList.map((addr: any, i: number) => {
+        if (i === idx) return updatedAddr;
+        return updatedAddr.isDefault ? { ...addr, isDefault: false } : addr;
       });
-    }
-
-    const updatedAddr = validation.address;
-    let nextList = existingList.map((addr: any, i: number) => {
-      if (i === idx) return updatedAddr;
-      return updatedAddr.isDefault ? { ...addr, isDefault: false } : addr;
     });
-    nextList = enforceSingleDefaultAddress(nextList);
 
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user!._id,
-      { $set: { addresses: nextList } },
-      { returnDocument: 'after' }
-    );
-
-    const finalAddr = (updatedUser?.addresses || []).find((a: any) => String(a._id) === String(req.params.addressId));
+    const finalAddr = (updatedUser.addresses || []).find((a: any) => String(a._id) === targetId);
 
     return res.json({
       success: true,
       message: 'Address updated successfully.',
       data: finalAddr,
-      addresses: updatedUser?.addresses || nextList,
+      addresses: updatedUser.addresses || [],
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleAddressRouteError(res, error);
   }
 });
 
 router.patch('/addresses/:addressId/default', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const user = await User.findById(req.user!._id);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
+    const targetId = parseValidAddressIdParam(req.params.addressId);
+    if (!targetId) {
+      return res.status(400).json({ success: false, message: 'Valid addressId is required.' });
     }
 
-    const existingList = Array.isArray(user.addresses)
-      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
-      : [];
-
-    const targetExists = existingList.some((a: any) => String(a._id) === String(req.params.addressId));
-    if (!targetExists) {
-      return res.status(404).json({
+    if (hasSpoofedAddressOwnership(req.body)) {
+      return res.status(403).json({
         success: false,
-        message: 'Address not found.',
+        message: 'Forbidden. Address ownership cannot be specified or overridden by client.',
       });
     }
 
-    const nextList = existingList.map((a: any) => ({
-      ...a,
-      isDefault: String(a._id) === String(req.params.addressId),
-    }));
-
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user!._id,
-      { $set: { addresses: nextList } },
-      { returnDocument: 'after' }
-    );
+    const updatedUser = await mutateUserAddressesAtomically(String(req.user!._id), existingList => {
+      const targetExists = existingList.some((a: any) => String(a._id) === targetId);
+      if (!targetExists) {
+        throw new AddressRouteError(404, 'Address not found.');
+      }
+      return existingList.map((a: any) => ({
+        ...a,
+        isDefault: String(a._id) === targetId,
+      }));
+    });
 
     return res.json({
       success: true,
       message: 'Default delivery address updated.',
-      addresses: updatedUser?.addresses || nextList,
+      addresses: updatedUser.addresses || [],
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleAddressRouteError(res, error);
   }
 });
 
 router.delete('/addresses/:addressId', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const user = await User.findById(req.user!._id);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
+    const targetId = parseValidAddressIdParam(req.params.addressId);
+    if (!targetId) {
+      return res.status(400).json({ success: false, message: 'Valid addressId is required.' });
     }
 
-    const existingList = Array.isArray(user.addresses)
-      ? user.addresses.map((a: any) => (typeof a.toObject === 'function' ? a.toObject() : { ...a }))
-      : [];
-
-    const target = existingList.find((a: any) => String(a._id) === String(req.params.addressId));
-    if (!target) {
-      return res.status(404).json({
-        success: false,
-        message: 'Address not found.',
-      });
-    }
-
-    const remaining = existingList.filter((a: any) => String(a._id) !== String(req.params.addressId));
-    const nextList = enforceSingleDefaultAddress(remaining);
-
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user!._id,
-      { $set: { addresses: nextList } },
-      { returnDocument: 'after' }
-    );
+    const updatedUser = await mutateUserAddressesAtomically(String(req.user!._id), existingList => {
+      const targetExists = existingList.some((a: any) => String(a._id) === targetId);
+      if (!targetExists) {
+        throw new AddressRouteError(404, 'Address not found.');
+      }
+      return existingList.filter((a: any) => String(a._id) !== targetId);
+    });
 
     return res.json({
       success: true,
       message: 'Address removed successfully.',
-      addresses: updatedUser?.addresses || nextList,
+      addresses: updatedUser.addresses || [],
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleAddressRouteError(res, error);
   }
 });
 

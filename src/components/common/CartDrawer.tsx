@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { getCartItemKey, getCartItemUnitPrice, useCart } from '../../context/CartContext.js';
-import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, Tag, Check, AlertCircle } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { getCartItemStockPresentation } from '../../utils/cartAvailability.js';
+import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, Tag, Check, AlertCircle, Store, AlertTriangle, Loader2 } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 import { ImageWithFallback } from './ImageWithFallback.js';
 import { formatCurrency } from '../../utils/currency.js';
 import { api } from '../../services/api.js';
@@ -24,11 +25,20 @@ export const CartDrawer: React.FC = () => {
     validatingCart,
     priceChanges,
     unavailableItems,
+    hasMultiMerchantConflict,
+    conflictingStores,
+    hasSuspendedMerchant,
+    switchFeedback,
+    clearSwitchFeedback,
+    resolveMultiMerchantConflict,
     acknowledgePriceChanges,
     removeUnavailableItems,
     total,
     isCartOpen,
     setIsCartOpen,
+    updatingItemKeys,
+    cartError,
+    clearCartError,
     updateQuantity,
     removeFromCart,
     clearCart,
@@ -102,9 +112,16 @@ export const CartDrawer: React.FC = () => {
                   {itemCount}
                 </span>
               </h2>
-              {businessName && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                  Ordering from: <span className="font-semibold text-neutral-700 dark:text-neutral-300">{businessName}</span>
+              {businessName && !hasMultiMerchantConflict ? (
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 flex items-center gap-1">
+                  <Store className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>
+                    Ordering from: <strong className="text-neutral-700 dark:text-neutral-300">{businessName}</strong>
+                  </span>
+                </p>
+              ) : (
+                <p className="text-[11px] text-neutral-400 mt-0.5">
+                  Limited to one merchant per checkout
                 </p>
               )}
             </div>
@@ -118,6 +135,56 @@ export const CartDrawer: React.FC = () => {
 
           {/* Items */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+            {switchFeedback && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Check className="w-4 h-4 shrink-0" /> {switchFeedback}
+                </span>
+                <button type="button" onClick={clearSwitchFeedback} className="underline text-[10px]">
+                  OK
+                </button>
+              </div>
+            )}
+
+            {hasMultiMerchantConflict && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+                <div className="flex items-start gap-2 font-bold">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>Multiple stores detected in cart. Checkout allows one store at a time.</span>
+                </div>
+                <div className="space-y-1.5">
+                  {conflictingStores.map(st => (
+                    <button
+                      key={st.businessId}
+                      type="button"
+                      disabled={!st.isActive}
+                      onClick={() => void resolveMultiMerchantConflict(st.businessId)}
+                      className="w-full py-1.5 px-3 rounded-lg bg-white dark:bg-neutral-900 border border-amber-300 dark:border-amber-700 text-left flex items-center justify-between text-[11px] font-bold disabled:opacity-50"
+                    >
+                      <span>Keep {st.businessName} ({st.itemCount} item{st.itemCount === 1 ? '' : 's'})</span>
+                      <span className="text-amber-600">Keep →</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => void resolveMultiMerchantConflict('clear')}
+                    className="text-[11px] underline text-rose-600 dark:text-rose-400"
+                  >
+                    Clear entire cart instead
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {hasSuspendedMerchant && !hasMultiMerchantConflict && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
+                <span>&ldquo;{businessName}&rdquo; is currently unavailable to accept orders.</span>
+                <button type="button" onClick={clearCart} className="underline text-[11px] font-bold shrink-0">
+                  Clear Cart
+                </button>
+              </div>
+            )}
+
             {priceChanges.length > 0 && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs space-y-2">
                 <div className="flex items-center gap-1.5 font-bold">
@@ -148,6 +215,15 @@ export const CartDrawer: React.FC = () => {
               </div>
             )}
 
+            {cartError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] flex items-center justify-between gap-2">
+                <span>{cartError}</span>
+                <button type="button" onClick={clearCartError} className="underline shrink-0">
+                  OK
+                </button>
+              </div>
+            )}
+
             {unavailableItems.length > 0 && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs space-y-2">
                 <div className="flex items-center gap-1.5 font-bold">
@@ -161,7 +237,7 @@ export const CartDrawer: React.FC = () => {
                 </ul>
                 <button
                   type="button"
-                  onClick={removeUnavailableItems}
+                  onClick={() => void removeUnavailableItems()}
                   className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
                 >
                   Fix / Remove Unavailable Items
@@ -201,11 +277,17 @@ export const CartDrawer: React.FC = () => {
                       .map(([k, v]) => `${k}: ${v}`)
                       .join(' · ') || variant.name
                   : '';
+                const stockInfo = getCartItemStockPresentation(item);
+                const isUpdating = Boolean(updatingItemKeys[itemKey]);
 
                 return (
                   <div
                     key={itemKey}
-                    className="flex items-center gap-3 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-700/60"
+                    className={`flex items-start gap-3 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 border ${
+                      stockInfo.badgeTone === 'rose'
+                        ? 'border-rose-300 dark:border-rose-800'
+                        : 'border-neutral-200/80 dark:border-neutral-700/60'
+                    }`}
                   >
                     <ImageWithFallback
                       src={imageSrc}
@@ -228,7 +310,7 @@ export const CartDrawer: React.FC = () => {
                           SKU: {variant?.sku || product.sku}
                         </p>
                       )}
-                      <div className="flex items-center gap-2 mt-1">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
                         <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 tabular-nums">
                           {formatCurrency(price)}
                         </span>
@@ -237,14 +319,27 @@ export const CartDrawer: React.FC = () => {
                             {formatCurrency(originalPrice)}
                           </span>
                         )}
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                            stockInfo.badgeTone === 'emerald'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : stockInfo.badgeTone === 'amber'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                          }`}
+                        >
+                          {stockInfo.badgeText}
+                        </span>
                       </div>
 
                       {/* Quantity controls */}
                       <div className="flex items-center justify-between mt-2">
                         <div className="flex items-center border border-neutral-300 dark:border-neutral-600 rounded-lg overflow-hidden bg-white dark:bg-neutral-800">
                           <button
-                            onClick={() => updateQuantity(itemKey, quantity - 1)}
-                            className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300"
+                            type="button"
+                            disabled={isUpdating || quantity <= 1}
+                            onClick={() => void updateQuantity(itemKey, quantity - 1)}
+                            className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
@@ -252,20 +347,48 @@ export const CartDrawer: React.FC = () => {
                             {quantity}
                           </span>
                           <button
-                            onClick={() => updateQuantity(itemKey, quantity + 1)}
-                            className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300"
+                            type="button"
+                            disabled={
+                              isUpdating ||
+                              !stockInfo.isPurchasable ||
+                              quantity >= stockInfo.maxOrderQty
+                            }
+                            onClick={() => void updateQuantity(itemKey, quantity + 1)}
+                            className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            {isUpdating ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Plus className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </div>
 
-                        <button
-                          onClick={() => removeFromCart(itemKey)}
-                          className="p-1 text-neutral-400 hover:text-red-500 transition-colors"
-                          title="Remove item"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-2">
+                          {stockInfo.status === 'exceeds_stock' &&
+                            stockInfo.maxAvailableStock !== null &&
+                            stockInfo.maxAvailableStock > 0 && (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() =>
+                                  void updateQuantity(itemKey, stockInfo.maxAvailableStock!)
+                                }
+                                className="px-2 py-0.5 rounded-md bg-rose-600 text-white font-bold text-[10px]"
+                              >
+                                Set {stockInfo.maxAvailableStock}
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            disabled={isUpdating}
+                            onClick={() => removeFromCart(itemKey)}
+                            className="p-1 text-neutral-400 hover:text-red-500 transition-colors disabled:opacity-50"
+                            title="Remove item"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -401,7 +524,8 @@ export const CartDrawer: React.FC = () => {
               <div className="space-y-2">
                 <button
                   onClick={handleCheckout}
-                  className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2"
+                  disabled={hasMultiMerchantConflict || hasSuspendedMerchant || unavailableItems.length > 0}
+                  className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   Proceed to Checkout <ArrowRight className="w-4 h-4" />
                 </button>
@@ -412,11 +536,18 @@ export const CartDrawer: React.FC = () => {
                   >
                     Clear Bag
                   </button>
+                  <Link
+                    to="/cart"
+                    onClick={() => setIsCartOpen(false)}
+                    className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+                  >
+                    View Cart Page
+                  </Link>
                   <button
                     onClick={() => setIsCartOpen(false)}
                     className="hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors"
                   >
-                    Continue Shopping
+                    Keep Shopping
                   </button>
                 </div>
               </div>

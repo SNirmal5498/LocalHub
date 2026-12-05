@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import mongoose, { ClientSession } from 'mongoose';
 import {
+  Cart,
   Notification,
   Order,
   Product,
@@ -64,8 +65,11 @@ export interface CreateOrderInput {
   deliveryType?: unknown;
   deliveryAddressId?: unknown;
   deliveryAddress?: {
+    fullName?: unknown;
+    phone?: unknown;
     houseNumber?: unknown;
     street?: unknown;
+    area?: unknown;
     landmark?: unknown;
     city?: unknown;
     state?: unknown;
@@ -74,10 +78,11 @@ export interface CreateOrderInput {
     latitude?: unknown;
     longitude?: unknown;
   } | null;
-  phone: unknown;
+  phone?: unknown;
   notes?: unknown;
   paymentMethod?: unknown;
   couponCode?: unknown;
+  fromCart?: boolean;
   rawBody?: Record<string, any>;
 }
 
@@ -307,7 +312,16 @@ async function validateAndPrepareOrder(
   const normalizedDeliveryFee = pricing.deliveryFee;
   const normalizedTaxAmount = pricing.taxAmount;
   const totalAmount = pricing.totalAmount;
-  const phone = String(input.phone).trim();
+  const resolvedPhone =
+    typeof input.phone === 'string' && input.phone.trim()
+      ? input.phone.trim()
+      : deliveryType === 'delivery' && resolvedDeliveryAddress?.phone
+        ? resolvedDeliveryAddress.phone
+        : '';
+  if (!resolvedPhone) {
+    throw new OrderError(400, 'Contact phone number is required for fulfillment.');
+  }
+  const phone = resolvedPhone;
 
   let resolvedPaymentMethod: string;
   if (input.paymentMethod === undefined || input.paymentMethod === null || input.paymentMethod === '') {
@@ -384,8 +398,14 @@ async function validateAndPrepareOrder(
     deliveryAddress:
       deliveryType === 'delivery' && resolvedDeliveryAddress
         ? {
+            addressId: resolvedDeliveryAddress.addressId || null,
+            fullName: resolvedDeliveryAddress.fullName || input.userName || '',
+            phone: resolvedDeliveryAddress.phone || phone,
+            addressType: resolvedDeliveryAddress.addressType || 'Home',
+            label: resolvedDeliveryAddress.label || '',
             houseNumber: resolvedDeliveryAddress.houseNumber || '',
             street: resolvedDeliveryAddress.street,
+            area: resolvedDeliveryAddress.area || '',
             landmark: resolvedDeliveryAddress.landmark || '',
             city: resolvedDeliveryAddress.city,
             state: resolvedDeliveryAddress.state,
@@ -441,13 +461,75 @@ export async function createOrderWithInventory(
   input: CreateOrderInput,
   options: CreateOrderOptions = {}
 ) {
-  if (typeof input.businessId !== 'string' || !input.businessId.trim()) {
+  let effectiveInput: CreateOrderInput = input;
+
+  if (input.fromCart === true) {
+    const savedCart: any = await Cart.findOne({ customer: input.userId }).lean();
+    if (!savedCart || !Array.isArray(savedCart.items) || savedCart.items.length === 0) {
+      throw new OrderError(400, 'Your cart is empty.', 'EMPTY_CART');
+    }
+
+    const cartProdIds = Array.from(
+      new Set(savedCart.items.map((ci: any) => String(ci.productId || '').trim()).filter(Boolean))
+    );
+    const cartProds = await Product.find({ _id: { $in: cartProdIds } }).lean();
+    const cartProdMap = new Map(cartProds.map(p => [String(p._id), p]));
+
+    const resolvedBizIds = new Set<string>();
+    for (const ci of savedCart.items) {
+      const prod = cartProdMap.get(String(ci.productId || '').trim());
+      if (!prod || prod.isDeleted) {
+        throw new OrderError(400, 'One or more products in your cart are no longer available.');
+      }
+      const bId = String(prod.business || '').trim();
+      if (bId) resolvedBizIds.add(bId);
+    }
+
+    if (resolvedBizIds.size > 1) {
+      throw new OrderError(
+        409,
+        'Your cart contains items from multiple stores. Please resolve your cart to one store before placing an order.',
+        'LEGACY_MULTI_MERCHANT_CART'
+      );
+    }
+
+    const dbBizId = Array.from(resolvedBizIds)[0] || '';
+    if (!dbBizId) {
+      throw new OrderError(400, 'Could not determine merchant for cart items.');
+    }
+
+    if (
+      typeof input.businessId === 'string' &&
+      input.businessId.trim() &&
+      input.businessId.trim() !== dbBizId
+    ) {
+      throw new OrderError(
+        400,
+        'Submitted store does not match the merchant owning the items in your cart.',
+        'CROSS_MERCHANT_CHECKOUT_REJECTED'
+      );
+    }
+
+    effectiveInput = {
+      ...input,
+      businessId: dbBizId,
+      items: savedCart.items.map((ci: any) => ({
+        productId: String(ci.productId),
+        variantId: ci.variantId || null,
+        quantity: Number(ci.quantity),
+      })),
+      couponCode:
+        input.couponCode !== undefined ? input.couponCode : savedCart.couponCode || null,
+    };
+  }
+
+  if (typeof effectiveInput.businessId !== 'string' || !effectiveInput.businessId.trim()) {
     throw new OrderError(400, 'Valid businessId and non-empty items array are required.');
   }
 
   let normalizedItems: NormalizedOrderItem[];
   try {
-    normalizedItems = normalizeAndAggregatePricingItems(input.items).map(i => ({
+    normalizedItems = normalizeAndAggregatePricingItems(effectiveInput.items).map(i => ({
       productId: i.productId,
       variantId: i.variantId,
       quantity: i.quantity,
@@ -459,13 +541,20 @@ export async function createOrderWithInventory(
     throw err;
   }
 
-  if (typeof input.phone !== 'string' || !input.phone.trim()) {
-    throw new OrderError(400, 'Contact phone number is required for fulfillment.');
-  }
-
-  const deliveryType = input.deliveryType === undefined ? 'pickup' : input.deliveryType;
+  const deliveryType =
+    effectiveInput.deliveryType === undefined ? 'pickup' : effectiveInput.deliveryType;
   if (deliveryType !== 'pickup' && deliveryType !== 'delivery') {
     throw new OrderError(400, 'Invalid deliveryType. Must be "pickup" or "delivery".');
+  }
+
+  const hasSavedAddressRef =
+    typeof effectiveInput.deliveryAddressId === 'string' &&
+    effectiveInput.deliveryAddressId.trim().length > 0;
+  if (
+    (typeof effectiveInput.phone !== 'string' || !effectiveInput.phone.trim()) &&
+    !(deliveryType === 'delivery' && hasSavedAddressRef)
+  ) {
+    throw new OrderError(400, 'Contact phone number is required for fulfillment.');
   }
 
   const persistOrder = options.persistOrder || defaultPersistOrder;
@@ -496,7 +585,7 @@ export async function createOrderWithInventory(
       await session.withTransaction(async () => {
         const txMovements: typeof deductedMovements = [];
         const { business, orderPayload, untrackedNonVariantProductIds, offerEvaluation } = await validateAndPrepareOrder(
-          input,
+          effectiveInput,
           normalizedItems,
           session
         );
@@ -546,6 +635,7 @@ export async function createOrderWithInventory(
                     isDeleted: { $ne: true },
                     isAvailable: true,
                     hasVariants: { $ne: true },
+                    trackInventory: { $ne: false },
                     stock: { $gte: item.quantity },
                   },
                   { $inc: { stock: -item.quantity } },
@@ -628,7 +718,7 @@ export async function createOrderWithInventory(
       await session.endSession();
     }
   } else {
-    const { business, orderPayload, untrackedNonVariantProductIds, offerEvaluation } = await validateAndPrepareOrder(input, normalizedItems);
+    const { business, orderPayload, untrackedNonVariantProductIds, offerEvaluation } = await validateAndPrepareOrder(effectiveInput, normalizedItems);
     businessOwnerId = String(business.owner);
     businessIdForMovements = String(business._id);
     deliveryMode = orderPayload.deliveryType;
@@ -679,6 +769,7 @@ export async function createOrderWithInventory(
                 isDeleted: { $ne: true },
                 isAvailable: true,
                 hasVariants: { $ne: true },
+                trackInventory: { $ne: false },
                 stock: { $gte: item.quantity },
               },
               { $inc: { stock: -item.quantity } },
@@ -824,6 +915,25 @@ export async function createOrderWithInventory(
       }
     } catch (notifyErr) {
       console.warn('[Order Notification Warning] Order created, but failed to notify business owner:', notifyErr);
+    }
+  }
+
+  if (createdOrder && input.fromCart === true) {
+    try {
+      await Cart.findOneAndUpdate(
+        { customer: input.userId },
+        {
+          $set: {
+            businessId: null,
+            businessName: null,
+            couponCode: null,
+            items: [],
+          },
+          $inc: { __v: 1 },
+        }
+      );
+    } catch (clearCartErr) {
+      console.warn('[Cart Clear Warning] Order created, failed clearing DB cart:', clearCartErr);
     }
   }
 

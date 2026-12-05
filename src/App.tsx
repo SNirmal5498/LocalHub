@@ -10,6 +10,7 @@ import { RecentlyViewedProvider } from './context/RecentlyViewedContext.js';
 import { Navbar } from './components/layout/Navbar.js';
 import { Footer } from './components/layout/Footer.js';
 import { CartDrawer } from './components/common/CartDrawer.js';
+import { CartStoreConflictModal } from './components/common/CartStoreConflictModal.js';
 
 import { LandingPage } from './pages/LandingPage.js';
 import { DiscoveryPage } from './pages/DiscoveryPage.js';
@@ -18,6 +19,7 @@ import { CategoryDetailPage } from './pages/CategoryDetailPage.js';
 import { StorefrontPage } from './pages/StorefrontPage.js';
 import { ProductSearchPage } from './pages/ProductSearchPage.js';
 import { ProductDetailPage } from './pages/ProductDetailPage.js';
+import { CartPage } from './pages/CartPage.js';
 import { CheckoutPage } from './pages/CheckoutPage.js';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage.js';
 import { CustomerOrdersPage } from './pages/CustomerOrdersPage.js';
@@ -121,6 +123,7 @@ const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => 
       <main className="flex-1">{children}</main>
       <Footer />
       <CartDrawer />
+      <CartStoreConflictModal />
     </div>
   );
 };
@@ -201,6 +204,14 @@ export default function App() {
                       element={
                         <PublicLayout>
                           <ProductDetailPage />
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/cart"
+                      element={
+                        <PublicLayout>
+                          <CartPage />
                         </PublicLayout>
                       }
                     />
@@ -383,31 +394,31 @@ export default function App() {
                       }
                     />
 
-                  {/* Business Owner Portal */}
-                  <Route
-                    path="/business"
-                    element={
-                      <RequireOwner>
-                        <BusinessDashboardLayout />
-                      </RequireOwner>
-                    }
-                  >
-                    <Route index element={<Navigate to="/business/dashboard" replace />} />
-                    <Route path="dashboard" element={<BusinessDashboardPage />} />
-                    <Route path="status" element={<BusinessStatusPage />} />
-                    <Route path="profile" element={<BusinessProfilePage />} />
-                    <Route path="products" element={<BusinessProductsPage />} />
-                    <Route path="inventory" element={<BusinessInventoryPage />} />
-                    <Route path="services" element={<BusinessServicesPage />} />
-                    <Route path="offers" element={<BusinessOffersPage />} />
-                    <Route path="delivery" element={<BusinessDeliveryZonesPage />} />
-                    <Route path="orders" element={<BusinessOrdersPage />} />
-                    <Route path="reviews" element={<BusinessReviewsPage />} />
-                    <Route path="analytics" element={<BusinessAnalyticsPage />} />
-                    <Route path="earnings" element={<BusinessEarningsPage />} />
-                    <Route path="messages" element={<BusinessMessagesPage />} />
-                    <Route path="settings" element={<BusinessSettingsPage />} />
-                  </Route>
+                    {/* Business Owner Portal */}
+                    <Route
+                      path="/business"
+                      element={
+                        <RequireOwner>
+                          <BusinessDashboardLayout />
+                        </RequireOwner>
+                      }
+                    >
+                      <Route index element={<Navigate to="/business/dashboard" replace />} />
+                      <Route path="dashboard" element={<BusinessDashboardPage />} />
+                      <Route path="status" element={<BusinessStatusPage />} />
+                      <Route path="profile" element={<BusinessProfilePage />} />
+                      <Route path="products" element={<BusinessProductsPage />} />
+                      <Route path="inventory" element={<BusinessInventoryPage />} />
+                      <Route path="services" element={<BusinessServicesPage />} />
+                      <Route path="offers" element={<BusinessOffersPage />} />
+                      <Route path="delivery" element={<BusinessDeliveryZonesPage />} />
+                      <Route path="orders" element={<BusinessOrdersPage />} />
+                      <Route path="reviews" element={<BusinessReviewsPage />} />
+                      <Route path="analytics" element={<BusinessAnalyticsPage />} />
+                      <Route path="earnings" element={<BusinessEarningsPage />} />
+                      <Route path="messages" element={<BusinessMessagesPage />} />
+                      <Route path="settings" element={<BusinessSettingsPage />} />
+                    </Route>
 
                     {/* SuperAdmin Portal */}
                     <Route

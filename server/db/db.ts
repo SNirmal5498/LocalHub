@@ -8,6 +8,7 @@ import { Offer, IOffer } from '../models/Offer.js';
 import { OfferRedemption, IOfferRedemption } from '../models/OfferRedemption.js';
 import { DeliveryZone, IDeliveryZone } from '../models/DeliveryZone.js';
 import { Order, IOrder } from '../models/Order.js';
+import { Cart, ICart } from '../models/Cart.js';
 import { Settlement, ISettlement } from '../models/Settlement.js';
 import { Review, IReview } from '../models/Review.js';
 import { Message, IMessage } from '../models/Message.js';
@@ -34,6 +35,7 @@ export {
   OfferRedemption,
   DeliveryZone,
   Order,
+  Cart,
   Settlement,
   Review,
   Favorite,
@@ -60,6 +62,7 @@ export type {
   IOfferRedemption,
   IDeliveryZone,
   IOrder,
+  ICart,
   ISettlement,
   IReview,
   IFavorite,

@@ -477,19 +477,6 @@ export async function handleOnlinePaymentWebhook(params: {
       },
       { returnDocument: 'after' }
     );
-    if (updated && updated.orderStatus !== 'Completed') {
-      try {
-        await restockOrderInventoryOnce({
-          orderId: String(updated._id),
-          movementType: 'payment_failure_restock',
-          reason: 'Gateway reported failed payment',
-          actorId: 'gateway_webhook',
-          actorRole: 'system',
-        });
-      } catch (restockErr) {
-        console.error(`[Webhook Failure Restock Warning] Order ${updated._id}:`, restockErr);
-      }
-    }
     return { duplicate: false, order: updated };
   }
 

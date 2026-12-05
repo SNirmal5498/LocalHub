@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.js';
 import { api } from '../services/api.js';
 import { AddressType, UserAddress } from '../types/index.js';
-import { getUserCurrentLocation } from '../utils/location.js';
+import { AddressFormCard } from '../components/common/AddressFormCard.js';
+import { formatAddressLines } from '../utils/addressValidation.js';
 import {
   User,
   Phone,
@@ -26,34 +27,6 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 
-const SUPPORTED_COUNTRIES = [
-  'India',
-  'United States',
-  'United Kingdom',
-  'Canada',
-  'United Arab Emirates',
-  'Singapore',
-  'Australia',
-];
-
-function emptyAddressForm(defaultName = '', defaultPhone = ''): UserAddress {
-  return {
-    fullName: defaultName,
-    phone: defaultPhone,
-    houseNumber: '',
-    street: '',
-    city: '',
-    state: '',
-    postalCode: '',
-    country: 'India',
-    landmark: '',
-    addressType: 'Home',
-    latitude: null,
-    longitude: null,
-    isDefault: false,
-  };
-}
-
 export const CustomerProfilePage: React.FC = () => {
   const { user, updateUser } = useAuth();
 
@@ -67,11 +40,7 @@ export const CustomerProfilePage: React.FC = () => {
 
   // Saved address form state (create or edit)
   const [addressFormOpen, setAddressFormOpen] = useState(false);
-  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
-  const [addressForm, setAddressForm] = useState<UserAddress>(() =>
-    emptyAddressForm(user?.name || '', user?.phone || '')
-  );
-  const [savingAddress, setSavingAddress] = useState(false);
+  const [editingAddress, setEditingAddress] = useState<UserAddress | null>(null);
   const [addressMsg, setAddressMsg] = useState<{ text: string; error: boolean } | null>(null);
 
   // Delete confirmation modal state
@@ -158,88 +127,15 @@ export const CustomerProfilePage: React.FC = () => {
   };
 
   const openAddAddressForm = () => {
-    setEditingAddressId(null);
-    setAddressForm(emptyAddressForm(name || user.name, phone || user.phone || ''));
+    setEditingAddress(null);
     setAddressMsg(null);
     setAddressFormOpen(true);
   };
 
   const openEditAddressForm = (addr: UserAddress) => {
-    setEditingAddressId(addr._id || null);
-    setAddressForm({
-      fullName: addr.fullName || '',
-      phone: addr.phone || '',
-      houseNumber: addr.houseNumber || '',
-      street: addr.street || '',
-      city: addr.city || '',
-      state: addr.state || '',
-      postalCode: addr.postalCode || '',
-      country: addr.country || 'India',
-      landmark: addr.landmark || '',
-      addressType: addr.addressType || 'Home',
-      latitude: typeof addr.latitude === 'number' ? addr.latitude : null,
-      longitude: typeof addr.longitude === 'number' ? addr.longitude : null,
-      isDefault: Boolean(addr.isDefault),
-    });
+    setEditingAddress(addr);
     setAddressMsg(null);
     setAddressFormOpen(true);
-  };
-
-  const validateClientAddress = (form: UserAddress): string | null => {
-    if (form.fullName.trim().length < 2) return 'Full name is required (at least 2 characters).';
-    const digits = form.phone.replace(/\D/g, '').length;
-    if (!/^[+]?[0-9\s\-().]{10,15}$/.test(form.phone.trim()) || digits < 10 || digits > 15) {
-      return 'Please enter a valid contact phone number (10 to 15 digits).';
-    }
-    if (!form.houseNumber.trim()) return 'House or door number is required.';
-    if (form.street.trim().length < 2) return 'Street or area is required.';
-    if (form.city.trim().length < 2) return 'City is required.';
-    if (form.state.trim().length < 2) return 'State or province is required.';
-    if (form.country.trim().length < 2) return 'Country is required.';
-
-    const isIndia = ['india', 'in', 'bharat'].includes(form.country.trim().toLowerCase());
-    const cleanPostal = isIndia ? form.postalCode.replace(/\s+/g, '') : form.postalCode.trim();
-    if (isIndia) {
-      if (!/^[1-9][0-9]{5}$/.test(cleanPostal)) {
-        return 'Please enter a valid 6-digit Indian PIN code (e.g. 560001).';
-      }
-    } else if (!/^[A-Za-z0-9][A-Za-z0-9\s-]{1,10}[A-Za-z0-9]$/.test(cleanPostal)) {
-      return 'Please enter a valid postal code (3 to 12 characters).';
-    }
-    return null;
-  };
-
-  const handleSaveAddress = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAddressMsg(null);
-
-    const validationError = validateClientAddress(addressForm);
-    if (validationError) {
-      setAddressMsg({ text: validationError, error: true });
-      return;
-    }
-
-    setSavingAddress(true);
-    const res = editingAddressId
-      ? await api.updateAddress(editingAddressId, addressForm)
-      : await api.addAddress(addressForm);
-    setSavingAddress(false);
-
-    if (res.success) {
-      const updatedList = Array.isArray((res as any).addresses)
-        ? ((res as any).addresses as UserAddress[])
-        : addresses;
-      setAddresses(updatedList);
-      updateUser({ ...user, addresses: updatedList });
-      setAddressFormOpen(false);
-      setEditingAddressId(null);
-      setAddressMsg({
-        text: editingAddressId ? 'Delivery address updated.' : 'New delivery address saved.',
-        error: false,
-      });
-    } else {
-      setAddressMsg({ text: res.message || 'Unable to save address.', error: true });
-    }
   };
 
   const handleSetDefaultAddress = async (addressId: string) => {
@@ -283,8 +179,6 @@ export const CustomerProfilePage: React.FC = () => {
     if (type === 'Other') return <MapPinned className="w-3.5 h-3.5 text-purple-500" />;
     return <Home className="w-3.5 h-3.5 text-amber-500" />;
   };
-
-  const isIndiaSelected = ['india', 'in', 'bharat'].includes(addressForm.country.trim().toLowerCase());
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-8">
@@ -498,287 +392,27 @@ export const CustomerProfilePage: React.FC = () => {
 
         {/* Create / Edit Address Form */}
         {addressFormOpen && (
-          <form
-            onSubmit={handleSaveAddress}
-            noValidate
-            className="p-5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-700 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
-                {editingAddressId ? 'Edit Delivery Address' : 'Add New Delivery Address'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddressFormOpen(false);
-                  setEditingAddressId(null);
-                  setAddressMsg(null);
-                }}
-                className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Address Type Pills */}
-            <div className="flex flex-wrap gap-2">
-              {(['Home', 'Work', 'Other'] as AddressType[]).map(type => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setAddressForm(prev => ({ ...prev, addressType: type }))}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors ${
-                    addressForm.addressType === type
-                      ? 'bg-amber-500 text-neutral-950 border-amber-500'
-                      : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700'
-                  }`}
-                >
-                  {renderAddressTypeIcon(type)}
-                  {type}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  Recipient Full Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressForm.fullName}
-                  onChange={e => setAddressForm({ ...addressForm, fullName: e.target.value })}
-                  placeholder="Full name"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  Contact Phone *
-                </label>
-                <input
-                  type="tel"
-                  required
-                  value={addressForm.phone}
-                  onChange={e => setAddressForm({ ...addressForm, phone: e.target.value })}
-                  placeholder="+91 98765 43210"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  House / Flat / Door No. *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressForm.houseNumber}
-                  onChange={e => setAddressForm({ ...addressForm, houseNumber: e.target.value })}
-                  placeholder="e.g. Flat 4B, 18/2"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  Street / Area / Locality *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressForm.street}
-                  onChange={e => setAddressForm({ ...addressForm, street: e.target.value })}
-                  placeholder="e.g. Indiranagar 100ft Road"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  Landmark (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={addressForm.landmark || ''}
-                  onChange={e => setAddressForm({ ...addressForm, landmark: e.target.value })}
-                  placeholder="e.g. Near Metro Station"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  City *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressForm.city}
-                  onChange={e => setAddressForm({ ...addressForm, city: e.target.value })}
-                  placeholder="e.g. Bengaluru"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  State / Province *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressForm.state}
-                  onChange={e => setAddressForm({ ...addressForm, state: e.target.value })}
-                  placeholder="e.g. Karnataka"
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  Country *
-                </label>
-                <select
-                  value={SUPPORTED_COUNTRIES.includes(addressForm.country) ? addressForm.country : 'Other'}
-                  onChange={e => {
-                    const val = e.target.value;
-                    setAddressForm({ ...addressForm, country: val === 'Other' ? '' : val });
-                  }}
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                >
-                  {SUPPORTED_COUNTRIES.map(c => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                  <option value="Other">Other Country</option>
-                </select>
-                {!SUPPORTED_COUNTRIES.includes(addressForm.country) && (
-                  <input
-                    type="text"
-                    required
-                    value={addressForm.country}
-                    onChange={e => setAddressForm({ ...addressForm, country: e.target.value })}
-                    placeholder="Enter country name"
-                    className="mt-2 w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                  />
-                )}
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  {isIndiaSelected ? 'PIN Code (6 digits) *' : 'Postal / ZIP Code *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addressForm.postalCode}
-                  onChange={e => setAddressForm({ ...addressForm, postalCode: e.target.value })}
-                  placeholder={isIndiaSelected ? 'e.g. 560001' : 'e.g. SW1A 1AA or 94107'}
-                  className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                />
-              </div>
-
-              <div className="sm:col-span-2 pt-2 border-t border-neutral-200/70 dark:border-neutral-700/70 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-400">
-                    GPS Coordinates (Optional — enables radius &amp; distance delivery verification)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const coords = await getUserCurrentLocation(4000);
-                      if (coords) {
-                        setAddressForm(prev => ({
-                          ...prev,
-                          latitude: coords.latitude,
-                          longitude: coords.longitude,
-                        }));
-                        setAddressMsg({
-                          text: `Pinned current coordinates [${coords.latitude}, ${coords.longitude}].`,
-                          error: false,
-                        });
-                      } else {
-                        setAddressMsg({
-                          text: 'Location permission denied or unavailable. You may enter coordinates manually.',
-                          error: true,
-                        });
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300"
-                  >
-                    <MapPinned className="w-3 h-3" /> Use My Location
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <input
-                    type="number"
-                    step="any"
-                    value={addressForm.latitude ?? ''}
-                    onChange={e =>
-                      setAddressForm({
-                        ...addressForm,
-                        latitude: e.target.value === '' ? null : Number(e.target.value),
-                      })
-                    }
-                    placeholder="Latitude (e.g. 11.0168)"
-                    className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                  />
-                  <input
-                    type="number"
-                    step="any"
-                    value={addressForm.longitude ?? ''}
-                    onChange={e =>
-                      setAddressForm({
-                        ...addressForm,
-                        longitude: e.target.value === '' ? null : Number(e.target.value),
-                      })
-                    }
-                    placeholder="Longitude (e.g. 76.9558)"
-                    className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                checked={Boolean(addressForm.isDefault)}
-                onChange={e => setAddressForm({ ...addressForm, isDefault: e.target.checked })}
-                className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
-              />
-              <span>Set as my default delivery address</span>
-            </label>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-700">
-              <button
-                type="button"
-                onClick={() => {
-                  setAddressFormOpen(false);
-                  setEditingAddressId(null);
-                }}
-                disabled={savingAddress}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-neutral-200/70 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingAddress}
-                className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs shadow-xs disabled:opacity-50"
-              >
-                {savingAddress
-                  ? 'Saving...'
-                  : editingAddressId
-                    ? 'Update Address'
-                    : 'Save Address'}
-              </button>
-            </div>
-          </form>
+          <AddressFormCard
+            initialAddress={editingAddress}
+            defaultName={name || user.name}
+            defaultPhone={phone || user.phone || ''}
+            allowMapPicker
+            onSaved={(_saved, updatedList) => {
+              const wasEdit = Boolean(editingAddress?._id);
+              setAddresses(updatedList);
+              updateUser({ ...user, addresses: updatedList });
+              setAddressFormOpen(false);
+              setEditingAddress(null);
+              setAddressMsg({
+                text: wasEdit ? 'Delivery address updated.' : 'New delivery address saved.',
+                error: false,
+              });
+            }}
+            onCancel={() => {
+              setAddressFormOpen(false);
+              setEditingAddress(null);
+            }}
+          />
         )}
 
         {/* Saved Address Cards */}
@@ -798,40 +432,42 @@ export const CustomerProfilePage: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3">
-            {addresses.map(addr => (
-              <div
-                key={addr._id}
-                className={`p-4 rounded-2xl border transition-colors ${
-                  addr.isDefault
-                    ? 'border-amber-500 bg-amber-50/40 dark:bg-amber-950/15'
-                    : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900'
-                }`}
-              >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                  <div className="space-y-1 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200">
-                        {renderAddressTypeIcon(addr.addressType || 'Home')}
-                        {addr.addressType || addr.label || 'Home'}
-                      </span>
-                      {addr.isDefault && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500 text-neutral-950">
-                          <Star className="w-2.5 h-2.5 fill-current" /> Default Address
+            {addresses.map(addr => {
+              const { primaryLine, secondaryLine, regionLine } = formatAddressLines(addr);
+              return (
+                <div
+                  key={addr._id}
+                  className={`p-4 rounded-2xl border transition-colors ${
+                    addr.isDefault
+                      ? 'border-amber-500 bg-amber-50/40 dark:bg-amber-950/15'
+                      : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200">
+                          {renderAddressTypeIcon(addr.addressType || 'Home')}
+                          {addr.label && addr.label !== addr.addressType
+                            ? `${addr.addressType} · ${addr.label}`
+                            : addr.addressType || addr.label || 'Home'}
                         </span>
-                      )}
-                    </div>
+                        {addr.isDefault && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500 text-neutral-950">
+                            <Star className="w-2.5 h-2.5 fill-current" /> Default Address
+                          </span>
+                        )}
+                      </div>
 
-                    <p className="font-bold text-neutral-900 dark:text-white pt-1">
-                      {addr.fullName} · <span className="font-medium text-neutral-500">{addr.phone}</span>
-                    </p>
-                    <p className="text-neutral-700 dark:text-neutral-300">
-                      {addr.houseNumber}, {addr.street}
-                      {addr.landmark ? ` (Near ${addr.landmark})` : ''}
-                    </p>
-                    <p className="text-neutral-500">
-                      {addr.city}, {addr.state} - {addr.postalCode}, {addr.country}
-                    </p>
-                  </div>
+                      <p className="font-bold text-neutral-900 dark:text-white pt-1">
+                        {addr.fullName} · <span className="font-medium text-neutral-500">{addr.phone}</span>
+                      </p>
+                      <p className="text-neutral-700 dark:text-neutral-300">{primaryLine}</p>
+                      {secondaryLine && (
+                        <p className="text-neutral-600 dark:text-neutral-400">{secondaryLine}</p>
+                      )}
+                      <p className="text-neutral-500">{regionLine}</p>
+                    </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {!addr.isDefault && addr._id && (
@@ -862,7 +498,8 @@ export const CustomerProfilePage: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

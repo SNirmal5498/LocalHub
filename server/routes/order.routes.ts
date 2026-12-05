@@ -58,6 +58,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       notes,
       paymentMethod,
       couponCode,
+      fromCart: Boolean(req.body?.fromCart),
       rawBody: req.body,
     });
 

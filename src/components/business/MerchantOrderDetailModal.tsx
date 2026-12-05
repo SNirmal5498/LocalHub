@@ -448,7 +448,25 @@ export const MerchantOrderDetailModal: React.FC<MerchantOrderDetailModalProps> =
                   <div className="flex items-start gap-1.5 text-neutral-600 dark:text-neutral-400">
                     <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-neutral-400" />
                     <div>
+                      {order.deliveryAddress.fullName && (
+                        <p className="font-semibold text-neutral-800 dark:text-neutral-200">
+                          {order.deliveryAddress.fullName}
+                          {order.deliveryAddress.phone ? ` (${order.deliveryAddress.phone})` : ''}
+                        </p>
+                      )}
                       <p>{order.deliveryAddress.street}</p>
+                      {(order.deliveryAddress.area || order.deliveryAddress.landmark) && (
+                        <p>
+                          {[
+                            order.deliveryAddress.area,
+                            order.deliveryAddress.landmark
+                              ? `Near ${order.deliveryAddress.landmark}`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
                       <p>
                         {[order.deliveryAddress.city, order.deliveryAddress.state, order.deliveryAddress.postalCode]
                           .filter(Boolean)

@@ -8,6 +8,7 @@ export interface IUserAddress {
   phone: string;
   houseNumber: string;
   street: string;
+  area?: string;
   city: string;
   state: string;
   postalCode: string;
@@ -46,6 +47,7 @@ const AddressSchema = new Schema<IUserAddress>(
     phone: { type: String, required: true, trim: true },
     houseNumber: { type: String, required: true, trim: true },
     street: { type: String, required: true, trim: true },
+    area: { type: String, default: '', trim: true },
     city: { type: String, required: true, trim: true },
     state: { type: String, required: true, trim: true },
     postalCode: { type: String, required: true, trim: true },

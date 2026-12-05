@@ -4,21 +4,22 @@ import { useCart } from '../context/CartContext.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api } from '../services/api.js';
 import {
+  AddressType,
   Business,
   CheckoutQuoteResult,
   DeliveryEvaluation,
   Offer,
+  UserAddress,
 } from '../types/index.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
-import { DeliveryZoneMap } from '../components/business/DeliveryZoneMap.js';
+import { AddressFormCard } from '../components/common/AddressFormCard.js';
+import { formatAddressLines } from '../utils/addressValidation.js';
 import {
   ShoppingBag,
   Truck,
   Store,
   MapPin,
   Phone,
-  User,
-  CreditCard,
   Banknote,
   ShieldCheck,
   ArrowRight,
@@ -26,10 +27,17 @@ import {
   Tag,
   Clock,
   CheckCircle2,
-  Compass,
+  Plus,
+  Pencil,
+  Trash2,
+  Star,
+  Home,
+  Briefcase,
+  MapPinned,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import { formatCurrency } from '../utils/currency.js';
-import { getUserCurrentLocation } from '../utils/location.js';
 
 export const CheckoutPage: React.FC = () => {
   const {
@@ -46,6 +54,10 @@ export const CheckoutPage: React.FC = () => {
     clearCouponWarning,
     priceChanges: cartPriceChanges,
     unavailableItems: cartUnavailableItems,
+    hasMultiMerchantConflict,
+    conflictingStores,
+    resolveMultiMerchantConflict,
+    refreshCartFromServer,
     acknowledgePriceChanges,
     removeUnavailableItems,
     syncCartFromBackendQuote,
@@ -55,32 +67,33 @@ export const CheckoutPage: React.FC = () => {
     total,
     clearCart,
   } = useCart();
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const navigate = useNavigate();
 
-  const defaultAddr =
-    user?.addresses?.find(a => a.isDefault) || user?.addresses?.[0] || null;
+  const [savedAddresses, setSavedAddresses] = useState<UserAddress[]>(() =>
+    Array.isArray(user?.addresses) ? user!.addresses : []
+  );
+  const [addressesLoading, setAddressesLoading] = useState<boolean>(Boolean(user?._id));
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(() => {
+    const list = Array.isArray(user?.addresses) ? user!.addresses : [];
+    const def = list.find(a => a.isDefault) || list[0] || null;
+    return def?._id || null;
+  });
+  const [addressFormMode, setAddressFormMode] = useState<
+    null | { mode: 'add' } | { mode: 'edit'; address: UserAddress }
+  >(null);
+  const [addressNotice, setAddressNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [addressToDelete, setAddressToDelete] = useState<UserAddress | null>(null);
+  const [deletingAddress, setDeletingAddress] = useState(false);
 
-  const formatStreetLine = (addr: NonNullable<typeof defaultAddr>) => {
-    const base = [addr.houseNumber, addr.street].filter(Boolean).join(', ');
-    return addr.landmark ? `${base} (Near ${addr.landmark})` : base;
-  };
+  const selectedAddress =
+    savedAddresses.find(a => a._id && a._id === selectedAddressId) || null;
 
   const [deliveryType, setDeliveryType] = useState<'delivery' | 'pickup'>('pickup');
-  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(defaultAddr?._id || null);
-  const [customerName, setCustomerName] = useState(defaultAddr?.fullName || user?.name || '');
-  const [phone, setPhone] = useState(defaultAddr?.phone || user?.phone || '');
-  const [street, setStreet] = useState(defaultAddr ? formatStreetLine(defaultAddr) : '');
-  const [city, setCity] = useState(defaultAddr?.city || '');
-  const [state, setState] = useState(defaultAddr?.state || '');
-  const [postalCode, setPostalCode] = useState(defaultAddr?.postalCode || '');
-  const [latitude, setLatitude] = useState<number | null>(
-    typeof defaultAddr?.latitude === 'number' ? defaultAddr.latitude : null
+  const [customerName, setCustomerName] = useState(
+    () => selectedAddress?.fullName || user?.name || ''
   );
-  const [longitude, setLongitude] = useState<number | null>(
-    typeof defaultAddr?.longitude === 'number' ? defaultAddr.longitude : null
-  );
-  const [showPinMap, setShowPinMap] = useState(false);
+  const [phone, setPhone] = useState(() => selectedAddress?.phone || user?.phone || '');
   const [notes, setNotes] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'pay_at_store'>('pay_at_store');
 
@@ -149,6 +162,57 @@ export const CheckoutPage: React.FC = () => {
     };
   }, [businessId]);
 
+  // Fetch authoritative saved addresses from server on mount/login so Checkout & Profile stay synced
+  useEffect(() => {
+    if (!user?._id) {
+      setSavedAddresses([]);
+      setSelectedAddressId(null);
+      setAddressesLoading(false);
+      return;
+    }
+    let active = true;
+    async function loadSavedAddresses() {
+      setAddressesLoading(true);
+      const res = await api.getAddresses();
+      if (!active) return;
+      setAddressesLoading(false);
+      if (res.success && Array.isArray(res.data)) {
+        const fetched = res.data as UserAddress[];
+        setSavedAddresses(fetched);
+        updateUser({ ...user!, addresses: fetched });
+        setSelectedAddressId(prevId => {
+          if (prevId && fetched.some(a => a._id === prevId)) return prevId;
+          const def = fetched.find(a => a.isDefault) || fetched[0] || null;
+          if (def) {
+            setCustomerName(def.fullName || user?.name || '');
+            setPhone(def.phone || user?.phone || '');
+          }
+          return def?._id || null;
+        });
+      }
+    }
+    void loadSavedAddresses();
+    return () => {
+      active = false;
+    };
+  }, [user?._id]);
+
+  // Keep selected address valid if savedAddresses mutates; preselect default when none selected
+  useEffect(() => {
+    if (savedAddresses.length === 0) {
+      if (selectedAddressId !== null) setSelectedAddressId(null);
+      return;
+    }
+    if (!selectedAddressId || !savedAddresses.some(a => a._id === selectedAddressId)) {
+      const def = savedAddresses.find(a => a.isDefault) || savedAddresses[0];
+      if (def?._id) {
+        setSelectedAddressId(def._id);
+        setCustomerName(def.fullName || user?.name || '');
+        setPhone(def.phone || user?.phone || '');
+      }
+    }
+  }, [savedAddresses, selectedAddressId]);
+
   const isPickupSupported = business ? business.pickupAvailable !== false : true;
   const isDeliverySupported = business ? business.deliveryAvailable !== false : true;
   const hasAnyFulfillment = isPickupSupported || isDeliverySupported;
@@ -157,11 +221,23 @@ export const CheckoutPage: React.FC = () => {
   const cartItemsSignature = items
     .map(i => `${i.product._id}:${i.variant?._id || ''}:${i.quantity}`)
     .join(',');
-  const quoteContextKey = `${businessId || ''}|${cartItemsSignature}|${deliveryType}|${selectedAddressId || ''}|${postalCode.trim()}|${city.trim()}|${couponCode || ''}`;
+  const selectedAddressSignature = selectedAddress
+    ? `${selectedAddress._id || ''}|${selectedAddress.postalCode || ''}|${selectedAddress.area || ''}|${selectedAddress.city || ''}|${selectedAddress.street || ''}|${selectedAddress.latitude ?? ''}|${selectedAddress.longitude ?? ''}`
+    : '';
+  const quoteContextKey = `${businessId || ''}|${cartItemsSignature}|${deliveryType}|${selectedAddressSignature}|${couponCode || ''}`;
 
-  // Live backend delivery coverage & authoritative checkout quote whenever cart, address, coordinates, or mode changes
+  // Live backend delivery coverage & authoritative checkout quote whenever cart, selected address, or fulfillment mode changes
   useEffect(() => {
     if (!businessId || businessLoading || items.length === 0) return;
+
+    if (deliveryType === 'delivery' && !selectedAddress?._id) {
+      setDeliveryEval(null);
+      setBackendQuote(null);
+      setCheckingDelivery(false);
+      setQuoteLoading(false);
+      return;
+    }
+
     let active = true;
     const timer = setTimeout(async () => {
       setCheckingDelivery(true);
@@ -173,23 +249,28 @@ export const CheckoutPage: React.FC = () => {
         expectedUnitPrice: item.addedUnitPrice,
       }));
       const addressPayload =
-        deliveryType === 'delivery'
+        deliveryType === 'delivery' && selectedAddress
           ? {
-              street: street.trim(),
-              city: city.trim(),
-              state: state.trim(),
-              postalCode: postalCode.trim(),
-              latitude,
-              longitude,
+              houseNumber: selectedAddress.houseNumber || '',
+              street: selectedAddress.street || '',
+              area: selectedAddress.area || '',
+              landmark: selectedAddress.landmark || '',
+              city: selectedAddress.city || '',
+              state: selectedAddress.state || '',
+              postalCode: selectedAddress.postalCode || '',
+              country: selectedAddress.country || 'India',
+              latitude: selectedAddress.latitude ?? null,
+              longitude: selectedAddress.longitude ?? null,
             }
           : undefined;
 
       const res = await api.checkDeliveryAvailability({
         businessId,
         deliveryType,
-        addressId: selectedAddressId || undefined,
+        addressId: deliveryType === 'delivery' && selectedAddress?._id ? selectedAddress._id : undefined,
         address: addressPayload,
         items: quoteItems,
+        couponCode: couponCode || null,
       });
       if (!active) return;
       setCheckingDelivery(false);
@@ -197,14 +278,14 @@ export const CheckoutPage: React.FC = () => {
         const evalData = res.data as DeliveryEvaluation;
         setDeliveryEval(evalData);
 
-        if (user && (deliveryType === 'pickup' || (evalData.deliverable && evalData.meetsMinOrder))) {
+        if (user && (deliveryType === 'pickup' || evalData.deliverable)) {
           setQuoteLoading(true);
           const qRes = await api.getCheckoutQuote({
             businessId,
             items: quoteItems,
             deliveryType,
-            deliveryAddressId: deliveryType === 'delivery' ? selectedAddressId : null,
-            deliveryAddress: addressPayload || null,
+            deliveryAddressId: deliveryType === 'delivery' ? selectedAddress?._id || null : null,
+            deliveryAddress: null,
             couponCode: couponCode || null,
           });
           if (!active) return;
@@ -243,8 +324,19 @@ export const CheckoutPage: React.FC = () => {
               });
             }
           } else if (qRes.message) {
+            setBackendQuote(null);
             setQuoteError(qRes.message);
+          } else {
+            setBackendQuote(null);
           }
+        } else {
+          setBackendQuote(null);
+        }
+      } else {
+        setDeliveryEval(null);
+        setBackendQuote(null);
+        if (res.message) {
+          setQuoteError(res.message);
         }
       }
     }, 220);
@@ -256,68 +348,168 @@ export const CheckoutPage: React.FC = () => {
   }, [
     businessId,
     businessLoading,
-    user,
+    user?._id,
     cartItemsSignature,
     deliveryType,
-    selectedAddressId,
-    street,
-    city,
-    state,
-    postalCode,
-    latitude,
-    longitude,
+    selectedAddress?._id,
+    selectedAddressSignature,
     couponCode,
     quoteContextKey,
   ]);
 
-  const effectiveSubtotal = backendQuote ? backendQuote.subtotal : subtotal;
-  const effectiveDiscount = backendQuote ? backendQuote.discount : discount;
-  const activeDeliveryFee = backendQuote
-    ? backendQuote.deliveryFee
-    : deliveryType === 'delivery' && deliveryEval?.deliverable
-      ? Number(deliveryEval.finalDeliveryFee || 0)
-      : 0;
-  const effectiveTaxAmount = backendQuote ? backendQuote.taxAmount : taxAmount;
-  const effectiveTaxConfigured = backendQuote ? backendQuote.taxConfigured : taxConfigured;
-  const computedPayableTotal = backendQuote
-    ? backendQuote.totalAmount
-    : Math.max(0, Number((total + activeDeliveryFee).toFixed(2)));
+  const effectiveSubtotal = backendQuote ? backendQuote.subtotal : null;
+  const effectiveDiscount = backendQuote ? backendQuote.discount : null;
+  const activeDeliveryFee = backendQuote ? backendQuote.deliveryFee : null;
+  const effectiveTaxAmount = backendQuote ? backendQuote.taxAmount : null;
+  const effectiveTaxConfigured = backendQuote ? backendQuote.taxConfigured : false;
+  const computedPayableTotal = backendQuote ? backendQuote.totalAmount : null;
+  const minimumOrderStatus = backendQuote?.minimumOrder || deliveryEval?.minimumOrder || null;
+  const requiredMinimumAmount =
+    minimumOrderStatus?.requiredMinimumAmount ??
+    deliveryEval?.effectiveMinOrder ??
+    Number(business?.minOrderAmount ?? 0);
+  const meetsMinimumOrder =
+    minimumOrderStatus !== null
+      ? minimumOrderStatus.meetsMinOrder
+      : deliveryEval
+        ? deliveryEval.meetsMinOrder
+        : true;
+  const eligibleMerchandiseSubtotal =
+    minimumOrderStatus?.eligibleMerchandiseSubtotal ??
+    (effectiveSubtotal !== null ? Math.max(0, effectiveSubtotal - (effectiveDiscount || 0)) : null);
+  const minimumOrderShortfall =
+    minimumOrderStatus?.shortfallAmount ?? deliveryEval?.shortfallForMinOrder ?? 0;
+
+  const blockedByDeliveryAvailability =
+    deliveryType === 'delivery' && Boolean(deliveryEval) && !deliveryEval!.deliverable;
+  const blockedByMinimumOrder = requiredMinimumAmount > 0 && !meetsMinimumOrder;
   const blockedByDeliveryRule =
-    deliveryType === 'delivery' &&
-    Boolean(deliveryEval) &&
-    (!deliveryEval!.deliverable || !deliveryEval!.meetsMinOrder);
+    blockedByDeliveryAvailability || (deliveryType === 'delivery' && blockedByMinimumOrder);
   const blockedByPickupMinOrder =
-    deliveryType === 'pickup' && Boolean(deliveryEval) && !deliveryEval!.meetsMinOrder;
+    deliveryType === 'pickup' && blockedByMinimumOrder;
   const hasCartIssues = cartUnavailableItems.length > 0;
   const needsExplicitPriceConfirm = priceConfirmationRequired || cartPriceChanges.length > 0;
 
-  const handleConfirmUpdatedPrices = () => {
-    if (backendQuote) {
-      syncCartFromBackendQuote(backendQuote);
-      setConfirmedQuoteSnapshot({
-        contextKey: quoteContextKey,
-        subtotal: backendQuote.subtotal,
-        discount: backendQuote.discount,
-        deliveryFee: backendQuote.deliveryFee,
-        taxAmount: backendQuote.taxAmount,
-        totalAmount: backendQuote.totalAmount,
-      });
+  const selectAddressCard = (addr: UserAddress) => {
+    if (!addr._id) return;
+    setSelectedAddressId(addr._id);
+    setCustomerName(addr.fullName || user?.name || '');
+    setPhone(addr.phone || user?.phone || '');
+    setError(null);
+  };
+
+  const handleSetDefaultAddressCard = async (addressId: string) => {
+    setAddressNotice(null);
+    const res = await api.setDefaultAddress(addressId);
+    if (res.success && Array.isArray((res as any).addresses)) {
+      const updatedList = (res as any).addresses as UserAddress[];
+      setSavedAddresses(updatedList);
+      if (user) {
+        updateUser({ ...user, addresses: updatedList });
+      }
+      setAddressNotice({ text: 'Default delivery address updated.', error: false });
     } else {
-      acknowledgePriceChanges();
-      setConfirmedQuoteSnapshot({
-        contextKey: quoteContextKey,
-        subtotal: effectiveSubtotal,
-        discount: effectiveDiscount,
-        deliveryFee: activeDeliveryFee,
-        taxAmount: effectiveTaxAmount,
-        totalAmount: computedPayableTotal,
-      });
+      setAddressNotice({ text: res.message || 'Unable to set default address.', error: true });
     }
+  };
+
+  const confirmDeleteAddressCard = async () => {
+    if (!user || !addressToDelete?._id) return;
+    const deletingId = addressToDelete._id;
+    setDeletingAddress(true);
+    setAddressNotice(null);
+    const res = await api.deleteAddress(deletingId);
+    setDeletingAddress(false);
+
+    if (res.success) {
+      const updatedList = Array.isArray((res as any).addresses)
+        ? ((res as any).addresses as UserAddress[])
+        : savedAddresses.filter(a => a._id !== deletingId);
+      setSavedAddresses(updatedList);
+      updateUser({ ...user, addresses: updatedList });
+      if (selectedAddressId === deletingId) {
+        const nextDefault = updatedList.find(a => a.isDefault) || updatedList[0] || null;
+        setSelectedAddressId(nextDefault?._id || null);
+        if (nextDefault) {
+          setCustomerName(nextDefault.fullName || user.name || '');
+          setPhone(nextDefault.phone || user.phone || '');
+        }
+      }
+      setAddressToDelete(null);
+      setAddressNotice({ text: 'Delivery address removed.', error: false });
+    } else {
+      setAddressNotice({ text: res.message || 'Unable to remove address.', error: true });
+      setAddressToDelete(null);
+    }
+  };
+
+  const renderAddressTypeIcon = (type: AddressType) => {
+    if (type === 'Work') return <Briefcase className="w-3.5 h-3.5 text-sky-500" />;
+    if (type === 'Other') return <MapPinned className="w-3.5 h-3.5 text-purple-500" />;
+    return <Home className="w-3.5 h-3.5 text-amber-500" />;
+  };
+
+  const handleConfirmUpdatedPrices = () => {
+    if (!backendQuote) return;
+    syncCartFromBackendQuote(backendQuote);
+    setConfirmedQuoteSnapshot({
+      contextKey: quoteContextKey,
+      subtotal: backendQuote.subtotal,
+      discount: backendQuote.discount,
+      deliveryFee: backendQuote.deliveryFee,
+      taxAmount: backendQuote.taxAmount,
+      totalAmount: backendQuote.totalAmount,
+    });
     setPriceConfirmationRequired(false);
     setPriceChangeDiffs([]);
     setStaleTotalNotice(null);
     setError(null);
   };
+
+  if (hasMultiMerchantConflict) {
+    return (
+      <div className="max-w-2xl mx-auto py-16 px-4 space-y-6">
+        <div className="p-6 rounded-3xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-4">
+          <h2 className="text-xl font-black text-amber-900 dark:text-amber-200">
+            One Merchant per Checkout Conflict
+          </h2>
+          <p className="text-xs text-amber-800 dark:text-amber-300">
+            Your bag currently contains items from multiple merchants. Choose one store to keep before checking out, or return to the Cart page.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {conflictingStores.map(st => (
+              <button
+                key={st.businessId}
+                type="button"
+                disabled={!st.isActive}
+                onClick={() => void resolveMultiMerchantConflict(st.businessId)}
+                className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-amber-200 dark:border-amber-700 text-left space-y-1 disabled:opacity-50"
+              >
+                <span className="font-bold text-sm block text-neutral-900 dark:text-white">{st.businessName}</span>
+                <span className="text-xs text-neutral-500 block">{st.itemCount} item(s)</span>
+                <span className="text-xs font-bold text-amber-600 block pt-1">Keep {st.businessName} Only →</span>
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to="/cart"
+              className="px-4 py-2 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 text-xs font-bold"
+            >
+              Review Cart Page
+            </Link>
+            <button
+              type="button"
+              onClick={() => void resolveMultiMerchantConflict('clear')}
+              className="px-4 py-2 rounded-xl border border-amber-400 text-xs font-bold text-amber-900 dark:text-amber-200"
+            >
+              Clear Cart
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -374,13 +566,20 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
-    if (!phone.trim()) {
-      setError('A contact phone number is required for fulfillment.');
+    if (deliveryType === 'delivery' && addressFormMode !== null) {
+      setError('Please save or cancel the open delivery address form before placing your order.');
       return;
     }
 
-    if (deliveryType === 'delivery' && !street.trim()) {
-      setError('Please enter a street address for delivery.');
+    if (deliveryType === 'delivery' && (!selectedAddressId || !selectedAddress)) {
+      setError('Please select or add a delivery address to place a delivery order.');
+      return;
+    }
+
+    const effectivePhone =
+      phone.trim() || (deliveryType === 'delivery' ? selectedAddress?.phone || '' : '');
+    if (!effectivePhone) {
+      setError('A contact phone number is required for fulfillment.');
       return;
     }
 
@@ -389,11 +588,11 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
-    if (deliveryEval && !deliveryEval.meetsMinOrder) {
+    if (blockedByMinimumOrder) {
       setError(
-        `Minimum order subtotal is ${formatCurrency(deliveryEval.effectiveMinOrder)}. Add ${formatCurrency(
-          deliveryEval.shortfallForMinOrder
-        )} more to proceed.`
+        `Minimum order is ${formatCurrency(requiredMinimumAmount)}. Add ${formatCurrency(
+          minimumOrderShortfall
+        )} more in eligible items to meet this store's minimum order.`
       );
       return;
     }
@@ -408,15 +607,20 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
+    if (!backendQuote) {
+      setError(quoteError || 'Unable to verify server pricing breakdown. Please wait or resolve cart issues.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
     const confirmed = confirmedQuoteSnapshot || {
-      subtotal: effectiveSubtotal,
-      discount: effectiveDiscount,
-      deliveryFee: activeDeliveryFee,
-      taxAmount: effectiveTaxAmount,
-      totalAmount: computedPayableTotal,
+      subtotal: backendQuote.subtotal,
+      discount: backendQuote.discount,
+      deliveryFee: backendQuote.deliveryFee,
+      taxAmount: backendQuote.taxAmount,
+      totalAmount: backendQuote.totalAmount,
     };
 
     const orderPayload = {
@@ -427,19 +631,9 @@ export const CheckoutPage: React.FC = () => {
         quantity: item.quantity,
       })),
       deliveryType,
-      deliveryAddressId: deliveryType === 'delivery' ? selectedAddressId : null,
-      deliveryAddress:
-        deliveryType === 'delivery'
-          ? {
-              street: street.trim(),
-              city: city.trim(),
-              state: state.trim(),
-              postalCode: postalCode.trim(),
-              latitude,
-              longitude,
-            }
-          : null,
-      phone: phone.trim(),
+      deliveryAddressId: deliveryType === 'delivery' ? selectedAddress!._id! : null,
+      deliveryAddress: null,
+      phone: effectivePhone,
       notes: notes.trim(),
       paymentMethod,
       couponCode: couponCode || null,
@@ -490,6 +684,9 @@ export const CheckoutPage: React.FC = () => {
         setStaleTotalNotice(
           `${msg} Your discount was updated and the current order total is shown below. Confirm the updated total before placing your order.`
         );
+      } else if (res.code === 'CROSS_MERCHANT_CHECKOUT_REJECTED' || res.code === 'LEGACY_MULTI_MERCHANT_CART') {
+        await refreshCartFromServer();
+        setError(msg);
       } else {
         setError(msg);
       }
@@ -516,10 +713,15 @@ export const CheckoutPage: React.FC = () => {
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
       <div className="mb-8">
         <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white">
-          Checkout & Order Confirmation
+          Checkout &amp; Order Confirmation
         </h1>
-        <p className="text-xs sm:text-sm text-neutral-500 mt-1">
-          Ordering from: <span className="font-semibold text-neutral-800 dark:text-neutral-200">{businessName}</span>
+        <p className="text-xs sm:text-sm text-neutral-500 mt-1 flex flex-wrap items-center gap-2">
+          <span>
+            Ordering from: <span className="font-semibold text-neutral-800 dark:text-neutral-200">{businessName}</span>
+          </span>
+          <span className="text-[11px] px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-medium">
+            One merchant per checkout
+          </span>
         </p>
       </div>
 
@@ -630,228 +832,304 @@ export const CheckoutPage: React.FC = () => {
             )}
           </div>
 
-          {/* Delivery Address (if Delivery) */}
+          {/* Delivery Address Selection (when Delivery is chosen) */}
           {hasAnyFulfillment && deliveryType === 'delivery' && isDeliverySupported && (
             <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-amber-500" /> Delivery Address
-                </h3>
-                {user?.addresses && user.addresses.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {user.addresses.map((addr, idx) => (
-                      <button
-                        key={addr._id || idx}
-                        type="button"
-                        onClick={() => {
-                          setSelectedAddressId(addr._id || null);
-                          setCustomerName(addr.fullName || user?.name || '');
-                          setPhone(addr.phone || user?.phone || '');
-                          setStreet(formatStreetLine(addr));
-                          setCity(addr.city);
-                          setState(addr.state || '');
-                          setPostalCode(addr.postalCode);
-                          setLatitude(typeof addr.latitude === 'number' ? addr.latitude : null);
-                          setLongitude(typeof addr.longitude === 'number' ? addr.longitude : null);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                          selectedAddressId && selectedAddressId === addr._id
-                            ? 'bg-amber-500 text-neutral-950 border-amber-500'
-                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
-                        }`}
-                      >
-                        Use {addr.addressType || addr.label || 'Saved'}
-                      </button>
-                    ))}
-                  </div>
+                <div>
+                  <h3 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-amber-500" /> 2. Select Delivery Address
+                  </h3>
+                  <p className="text-[11px] text-neutral-500 mt-0.5">
+                    Choose a saved address or add a new one without leaving checkout
+                  </p>
+                </div>
+
+                {user && addressFormMode === null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddressNotice(null);
+                      setAddressFormMode({ mode: 'add' });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 hover:opacity-90 transition-opacity"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add New Address
+                  </button>
                 )}
               </div>
 
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                    Street Address & Apartment / Suite
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={street}
-                    onChange={e => {
-                      setSelectedAddressId(null);
-                      setStreet(e.target.value);
-                    }}
-                    placeholder="Street address, building, suite..."
-                    className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                  />
+              {addressNotice && (
+                <div
+                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+                    addressNotice.error
+                      ? 'bg-red-50 text-red-600 dark:bg-red-950/30 dark:text-red-400'
+                      : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
+                  }`}
+                >
+                  {addressNotice.error ? (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{addressNotice.text}</span>
                 </div>
+              )}
 
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                      City
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={city}
-                      onChange={e => {
-                        setSelectedAddressId(null);
-                        setCity(e.target.value);
-                      }}
-                      placeholder="e.g. Coimbatore"
-                      className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                      State
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={state}
-                      onChange={e => {
-                        setSelectedAddressId(null);
-                        setState(e.target.value);
-                      }}
-                      placeholder="e.g. Tamil Nadu"
-                      className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                      Postal Code
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={postalCode}
-                      onChange={e => {
-                        setSelectedAddressId(null);
-                        setPostalCode(e.target.value);
-                      }}
-                      placeholder="e.g. 641 001"
-                      className="w-full p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
+              {!user ? (
+                <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                  <p className="font-semibold">Sign in to select or save a delivery address.</p>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/login?redirect=/checkout')}
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-500 text-neutral-950 font-bold text-xs"
+                  >
+                    Sign In to Continue
+                  </button>
                 </div>
-
-                {/* Coordinate Pin Helper for Radius / Distance Zones */}
-                <div className="pt-2 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const coords = await getUserCurrentLocation(4000);
-                          if (coords) {
-                            setLatitude(coords.latitude);
-                            setLongitude(coords.longitude);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200"
-                      >
-                        <Compass className="w-3 h-3 text-amber-500" /> Use Current Location
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowPinMap(prev => !prev)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
-                      >
-                        <MapPin className="w-3 h-3 text-amber-500" />
-                        {showPinMap ? 'Hide Map Picker' : 'Pin on Map'}
-                      </button>
-                    </div>
-                    {latitude !== null && longitude !== null && (
-                      <span className="font-mono text-neutral-500">
-                        Pin: [{latitude.toFixed(4)}, {longitude.toFixed(4)}]
-                      </span>
-                    )}
-                  </div>
-
-                  {showPinMap && (
-                    <DeliveryZoneMap
-                      centerLatitude={business?.latitude ?? latitude ?? 11.0168}
-                      centerLongitude={business?.longitude ?? longitude ?? 76.9558}
-                      storeName={business?.name || 'Store'}
-                      pinCoordinates={
-                        latitude !== null && longitude !== null
-                          ? { latitude, longitude }
+              ) : (
+                <>
+                  {/* Inline Add / Edit Address Form inside Checkout */}
+                  {addressFormMode && (
+                    <AddressFormCard
+                      initialAddress={
+                        addressFormMode.mode === 'edit' ? addressFormMode.address : null
+                      }
+                      defaultName={user.name || customerName}
+                      defaultPhone={user.phone || phone}
+                      allowMapPicker
+                      storeCenter={
+                        typeof business?.latitude === 'number' &&
+                        typeof business?.longitude === 'number'
+                          ? {
+                              latitude: business.latitude,
+                              longitude: business.longitude,
+                              name: business.name,
+                            }
                           : null
                       }
-                      onPickCoordinates={(lat, lng) => {
-                        setLatitude(lat);
-                        setLongitude(lng);
+                      onSaved={(saved, updatedList) => {
+                        const wasEdit = addressFormMode.mode === 'edit';
+                        setSavedAddresses(updatedList);
+                        updateUser({ ...user, addresses: updatedList });
+                        if (saved._id) {
+                          setSelectedAddressId(saved._id);
+                        }
+                        setCustomerName(saved.fullName || user.name || '');
+                        setPhone(saved.phone || user.phone || '');
+                        setAddressFormMode(null);
+                        setError(null);
+                        setAddressNotice({
+                          text: wasEdit
+                            ? 'Delivery address updated and selected.'
+                            : 'New delivery address saved and selected.',
+                          error: false,
+                        });
                       }}
-                      height="200px"
+                      onCancel={() => setAddressFormMode(null)}
                     />
                   )}
-                </div>
 
-                {/* Live Delivery Coverage & Fee Feedback */}
-                {checkingDelivery ? (
-                  <p className="text-[11px] text-neutral-400">
-                    Checking store delivery zone &amp; charges...
-                  </p>
-                ) : deliveryEval ? (
-                  deliveryEval.deliverable ? (
-                    <div
-                      className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
-                        deliveryEval.meetsMinOrder
-                          ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-200'
-                          : 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                        <span className="inline-flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          {deliveryEval.matchedZone
-                            ? `Zone Matched: ${deliveryEval.matchedZone.name}`
-                            : 'Local Delivery Covered'}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px]">
-                          <Clock className="w-3.5 h-3.5" />
-                          {deliveryEval.estimatedDeliveryTime}
-                        </span>
-                      </div>
-                      <p className="text-[11px] opacity-90">{deliveryEval.ruleDescription}</p>
-                      {deliveryEval.amountToFreeDelivery !== null &&
-                        deliveryEval.amountToFreeDelivery > 0 && (
-                          <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                            Add {formatCurrency(deliveryEval.amountToFreeDelivery)} more to unlock FREE delivery!
-                          </p>
-                        )}
-                      {!deliveryEval.meetsMinOrder && (
-                        <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
-                          Minimum order required: {formatCurrency(deliveryEval.effectiveMinOrder)} (add{' '}
-                          {formatCurrency(deliveryEval.shortfallForMinOrder)} more)
-                        </p>
-                      )}
+                  {/* Saved Address Cards */}
+                  {addressesLoading ? (
+                    <div className="py-6 text-center text-xs text-neutral-500">
+                      Loading your saved delivery addresses...
                     </div>
-                  ) : (
-                    <div className="p-3.5 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs space-y-2">
-                      <div className="flex items-start gap-2 font-semibold">
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span>{deliveryEval.message}</span>
-                      </div>
-                      {isPickupSupported && (
+                  ) : savedAddresses.length === 0 ? (
+                    !addressFormMode && (
+                      <div className="py-8 px-4 text-center rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-800 space-y-3">
+                        <MapPin className="w-8 h-8 text-amber-500 mx-auto" />
+                        <div className="space-y-1">
+                          <p className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
+                            No saved delivery addresses found
+                          </p>
+                          <p className="text-[11px] text-neutral-500">
+                            Add a delivery address below to confirm coverage and complete your order.
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            setDeliveryType('pickup');
-                            setPaymentMethod('pay_at_store');
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-red-200 dark:border-red-800 text-neutral-900 dark:text-white text-[11px] font-bold"
+                          onClick={() => setAddressFormMode({ mode: 'add' })}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs"
                         >
-                          Switch to In-Store Pickup (FREE)
+                          <Plus className="w-3.5 h-3.5" /> Add Delivery Address
                         </button>
-                      )}
+                      </div>
+                    )
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3">
+                      {savedAddresses.map(addr => {
+                        const isSelected = Boolean(addr._id && addr._id === selectedAddressId);
+                        const { primaryLine, secondaryLine, regionLine } = formatAddressLines(addr);
+                        return (
+                          <div
+                            key={addr._id}
+                            role="radio"
+                            aria-checked={isSelected}
+                            tabIndex={0}
+                            onClick={() => selectAddressCard(addr)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                selectAddressCard(addr);
+                              }
+                            }}
+                            className={`p-4 rounded-2xl border cursor-pointer transition-all ${
+                              isSelected
+                                ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 ring-1 ring-amber-500/40'
+                                : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50/40 dark:bg-neutral-900 hover:border-amber-300 dark:hover:border-neutral-700'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="flex items-start gap-3 min-w-0">
+                                <span
+                                  className={`mt-1 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                    isSelected
+                                      ? 'border-amber-500 bg-amber-500'
+                                      : 'border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800'
+                                  }`}
+                                >
+                                  {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-neutral-950" />}
+                                </span>
+
+                                <div className="space-y-1 text-xs min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200">
+                                      {renderAddressTypeIcon(addr.addressType || 'Home')}
+                                      {addr.label && addr.label !== addr.addressType
+                                        ? `${addr.addressType} · ${addr.label}`
+                                        : addr.addressType || addr.label || 'Home'}
+                                    </span>
+                                    {addr.isDefault && (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500 text-neutral-950">
+                                        <Star className="w-2.5 h-2.5 fill-current" /> Default
+                                      </span>
+                                    )}
+                                    {isSelected && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                                        <CheckCircle2 className="w-3 h-3" /> Selected
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="font-bold text-neutral-900 dark:text-white pt-0.5">
+                                    {addr.fullName} ·{' '}
+                                    <span className="font-medium text-neutral-500">{addr.phone}</span>
+                                  </p>
+                                  <p className="text-neutral-700 dark:text-neutral-300">{primaryLine}</p>
+                                  {secondaryLine && (
+                                    <p className="text-neutral-600 dark:text-neutral-400">
+                                      {secondaryLine}
+                                    </p>
+                                  )}
+                                  <p className="text-neutral-500">{regionLine}</p>
+                                </div>
+                              </div>
+
+                              <div
+                                className="flex flex-wrap items-center gap-1.5 shrink-0 pl-7 sm:pl-0"
+                                onClick={e => e.stopPropagation()}
+                              >
+                                {!addr.isDefault && addr._id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSetDefaultAddressCard(addr._id!)}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100"
+                                  >
+                                    Set Default
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAddressNotice(null);
+                                    setAddressFormMode({ mode: 'edit', address: addr });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                                >
+                                  <Pencil className="w-3 h-3" /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Delete saved address"
+                                  onClick={() => setAddressToDelete(addr)}
+                                  className="p-1.5 rounded-lg text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  )
-                ) : null}
-              </div>
+                  )}
+
+                  {/* Live Delivery Coverage & Fee Feedback for Selected Address */}
+                  {selectedAddress && (
+                    checkingDelivery ? (
+                      <p className="text-[11px] text-neutral-400">
+                        Checking delivery coverage for selected address...
+                      </p>
+                    ) : deliveryEval ? (
+                      deliveryEval.deliverable ? (
+                        <div
+                          className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                            meetsMinimumOrder
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-200'
+                              : 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                              {deliveryEval.matchedZone
+                                ? `Zone Matched: ${deliveryEval.matchedZone.name}`
+                                : 'Local Delivery Covered'}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px]">
+                              <Clock className="w-3.5 h-3.5" />
+                              {deliveryEval.estimatedDeliveryTime}
+                            </span>
+                          </div>
+                          <p className="text-[11px] opacity-90">{deliveryEval.ruleDescription}</p>
+                          {deliveryEval.amountToFreeDelivery !== null &&
+                            deliveryEval.amountToFreeDelivery > 0 && (
+                              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                Add {formatCurrency(deliveryEval.amountToFreeDelivery)} more to unlock FREE delivery!
+                              </p>
+                            )}
+                          {blockedByMinimumOrder && (
+                            <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                              Add {formatCurrency(minimumOrderShortfall)} more to meet the{' '}
+                              {formatCurrency(requiredMinimumAmount)} minimum order (excluding delivery charges).
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="p-3.5 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs space-y-2">
+                          <div className="flex items-start gap-2 font-semibold">
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{deliveryEval.message}</span>
+                          </div>
+                          {isPickupSupported && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeliveryType('pickup');
+                                setPaymentMethod('pay_at_store');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-red-200 dark:border-red-800 text-neutral-900 dark:text-white text-[11px] font-bold"
+                            >
+                              Switch to In-Store Pickup (FREE)
+                            </button>
+                          )}
+                        </div>
+                      )
+                    ) : null
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -966,17 +1244,8 @@ export const CheckoutPage: React.FC = () => {
                 const quotedLine = backendQuote?.items?.find(
                   q => (q.variantId ? `${q.productId}::${q.variantId}` : q.productId) === itemKey
                 );
-                const fallbackUnitPrice = variant
-                  ? variant.discountPrice !== null && variant.discountPrice !== undefined
-                    ? variant.discountPrice
-                    : variant.price
-                  : product.discountPrice !== null && product.discountPrice !== undefined
-                    ? product.discountPrice
-                    : product.price;
-                const price = quotedLine ? quotedLine.unitPrice : fallbackUnitPrice;
-                const lineSubtotal = quotedLine
-                  ? quotedLine.lineSubtotal
-                  : Math.round(price * 100) * quantity / 100;
+                const price = quotedLine ? quotedLine.unitPrice : null;
+                const lineSubtotal = quotedLine ? quotedLine.lineSubtotal : null;
                 const imageSrc = variant?.images?.[0] || product.images?.[0];
                 const variantLabel = variant
                   ? Object.entries(variant.options || {})
@@ -984,6 +1253,7 @@ export const CheckoutPage: React.FC = () => {
                       .join(' · ') || variant.name
                   : '';
                 const hasInlineChange =
+                  price !== null &&
                   item.addedUnitPrice !== undefined &&
                   Math.round(item.addedUnitPrice * 100) !== Math.round(price * 100);
                 return (
@@ -1010,7 +1280,7 @@ export const CheckoutPage: React.FC = () => {
                           </p>
                         )}
                         <p className="text-[11px] text-neutral-400">
-                          Qty: {quantity} × {formatCurrency(price)}
+                          Qty: {quantity} × {price !== null ? formatCurrency(price) : 'Verifying...'}
                           {hasInlineChange && (
                             <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-semibold">
                               (was {formatCurrency(item.addedUnitPrice)})
@@ -1020,7 +1290,7 @@ export const CheckoutPage: React.FC = () => {
                       </div>
                     </div>
                     <span className="text-xs font-bold text-neutral-900 dark:text-white tabular-nums shrink-0">
-                      {formatCurrency(lineSubtotal)}
+                      {lineSubtotal !== null ? formatCurrency(lineSubtotal) : '—'}
                     </span>
                   </div>
                 );
@@ -1134,127 +1404,217 @@ export const CheckoutPage: React.FC = () => {
                       ))}
                     </ul>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleConfirmUpdatedPrices}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-[11px]"
-                  >
-                    Accept Updated Total ({formatCurrency(computedPayableTotal)})
-                  </button>
-                </div>
-              )}
-
-              {couponFeedback && (
-                <p className={`text-[11px] ${couponFeedback.error ? 'text-red-500' : 'text-emerald-600'}`}>
-                  {couponFeedback.text}
-                </p>
-              )}
+              <button
+                type="button"
+                onClick={handleConfirmUpdatedPrices}
+                disabled={computedPayableTotal === null}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-[11px] disabled:opacity-50"
+              >
+                Accept Updated Total ({computedPayableTotal !== null ? formatCurrency(computedPayableTotal) : '...'})
+              </button>
             </div>
+          )}
 
-            {/* Calculations */}
-            <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-2 text-xs text-neutral-600 dark:text-neutral-400">
-              <div className="flex justify-between">
+          {couponCode && (
+            <div className="p-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 flex items-center justify-between gap-2 text-xs">
+              <span className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-200">
+                <Tag className="w-3.5 h-3.5 text-amber-500" />
                 <span>
-                  Item Subtotal{quoteLoading ? ' (verifying...)' : ''}
+                  Coupon: <strong className="font-mono">{couponCode}</strong>
                 </span>
-                <span className="font-medium text-neutral-900 dark:text-neutral-100 tabular-nums">
-                  {formatCurrency(effectiveSubtotal)}
-                </span>
-              </div>
-
-              {effectiveDiscount > 0 && (
-                <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
-                  <span className="flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5" />
-                    <span>
-                      {couponCode
-                        ? `Coupon (${couponCode})`
-                        : backendQuote?.appliedOfferTitle || appliedOfferTitle || 'Promotional Discount'}
-                    </span>
-                    {couponCode && (
-                      <button
-                        type="button"
-                        onClick={removeCoupon}
-                        className="text-[10px] underline text-neutral-400 hover:text-red-500 ml-1"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </span>
-                  <span className="font-medium tabular-nums">-{formatCurrency(effectiveDiscount)}</span>
-                </div>
-              )}
-
-              <div className="flex justify-between">
-                <span>
-                  Delivery / Fulfilment Fee
-                  {deliveryType === 'delivery' && deliveryEval?.matchedZone
-                    ? ` (${deliveryEval.matchedZone.name})`
-                    : ''}
-                </span>
-                {deliveryType === 'pickup' || activeDeliveryFee === 0 ? (
-                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                    FREE
-                    {deliveryType === 'delivery' && deliveryEval?.freeDeliveryApplied
-                      ? ' (Unlocked)'
-                      : ''}
-                  </span>
-                ) : (
-                  <span className="font-semibold text-neutral-900 dark:text-white tabular-nums">
-                    {formatCurrency(activeDeliveryFee)}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex justify-between">
-                <span>Applicable Taxes</span>
-                <span className="tabular-nums font-medium text-neutral-900 dark:text-neutral-100">
-                  {effectiveTaxConfigured
-                    ? formatCurrency(effectiveTaxAmount)
-                    : `${formatCurrency(0)} (Not configured)`}
-                </span>
-              </div>
-
-              <div className="flex justify-between text-base font-bold text-neutral-900 dark:text-white pt-3 border-t border-neutral-100 dark:border-neutral-800">
-                <span>Confirmed Total Payable</span>
-                <span className="tabular-nums">{formatCurrency(computedPayableTotal)}</span>
-              </div>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  removeCoupon();
+                  setCouponFeedback(null);
+                  setQuoteError(null);
+                }}
+                className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+              >
+                Remove
+              </button>
             </div>
+          )}
 
-            {blockedByPickupMinOrder && deliveryEval && (
-              <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                Minimum order for {business?.name} is {formatCurrency(deliveryEval.effectiveMinOrder)}. Add{' '}
-                {formatCurrency(deliveryEval.shortfallForMinOrder)} more to place order.
-              </p>
-            )}
+          {couponFeedback && (
+            <p className={`text-[11px] ${couponFeedback.error ? 'text-red-500' : 'text-emerald-600'}`}>
+              {couponFeedback.text}
+            </p>
+          )}
+        </div>
 
-            {/* Place Order CTA */}
-            <button
-              type="submit"
-              disabled={
-                loading ||
-                businessLoading ||
-                checkingDelivery ||
-                quoteLoading ||
-                !hasAnyFulfillment ||
-                !isBusinessActive ||
-                blockedByDeliveryRule ||
-                blockedByPickupMinOrder ||
-                hasCartIssues ||
-                needsExplicitPriceConfirm
-              }
-              className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {loading ? (
-                'Verifying & Placing Order...'
-              ) : needsExplicitPriceConfirm ? (
-                'Accept Updated Total Above to Continue'
+        {/* Calculations */}
+        <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-2 text-xs text-neutral-600 dark:text-neutral-400">
+          <div className="flex justify-between">
+            <span>
+              Merchandise Subtotal{quoteLoading ? ' (verifying...)' : ''}
+            </span>
+            <span className="font-medium text-neutral-900 dark:text-neutral-100 tabular-nums">
+              {effectiveSubtotal !== null ? formatCurrency(effectiveSubtotal) : quoteLoading ? '...' : '—'}
+            </span>
+          </div>
+
+          {effectiveDiscount !== null && effectiveDiscount > 0 && (
+            <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
+              <span className="flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5" />
+                <span>
+                  {backendQuote?.appliedCoupon || couponCode
+                    ? `Coupon (${backendQuote?.appliedCoupon || couponCode})`
+                    : backendQuote?.appliedOfferTitle || appliedOfferTitle || 'Promotional Discount'}
+                </span>
+              </span>
+              <span className="font-medium tabular-nums">-{formatCurrency(effectiveDiscount)}</span>
+            </div>
+          )}
+
+          <div className="flex justify-between">
+            <span>
+              Delivery Charge
+              {deliveryType === 'delivery' && deliveryEval?.matchedZone
+                ? ` (${deliveryEval.matchedZone.name})`
+                : ''}
+            </span>
+            {deliveryType === 'pickup' ? (
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">FREE (Pickup)</span>
+            ) : activeDeliveryFee !== null ? (
+              activeDeliveryFee === 0 ? (
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                  FREE
+                  {deliveryEval?.freeDeliveryApplied ? ' (Unlocked)' : ''}
+                </span>
               ) : (
-                <>
-                  Place Order ({formatCurrency(computedPayableTotal)}) <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
+                <span className="font-semibold text-neutral-900 dark:text-white tabular-nums">
+                  {formatCurrency(activeDeliveryFee)}
+                </span>
+              )
+            ) : (
+              <span className="text-neutral-400">
+                {!selectedAddress
+                  ? 'Select address'
+                  : blockedByDeliveryAvailability
+                    ? 'Unavailable'
+                    : checkingDelivery || quoteLoading
+                      ? 'Calculating...'
+                      : '—'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex justify-between">
+            <span>Applicable Taxes</span>
+            <span className="tabular-nums font-medium text-neutral-900 dark:text-neutral-100">
+              {effectiveTaxAmount === null
+                ? '—'
+                : effectiveTaxConfigured
+                  ? formatCurrency(effectiveTaxAmount)
+                  : `${formatCurrency(0)} (Not configured)`}
+            </span>
+          </div>
+
+          <div className="flex justify-between text-base font-bold text-neutral-900 dark:text-white pt-3 border-t border-neutral-100 dark:border-neutral-800">
+            <span>Final Payable Amount</span>
+            <span className="tabular-nums">
+              {computedPayableTotal !== null
+                ? formatCurrency(computedPayableTotal)
+                : quoteLoading || checkingDelivery
+                  ? 'Verifying...'
+                  : '—'}
+            </span>
+          </div>
+        </div>
+
+        {requiredMinimumAmount > 0 && (
+          <div
+            className={`rounded-2xl border p-3.5 text-xs space-y-1.5 ${
+              meetsMinimumOrder
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-900/40 text-emerald-800 dark:text-emerald-200'
+                : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 font-bold">
+              <span>Store Minimum Order</span>
+              <span className="tabular-nums">{formatCurrency(requiredMinimumAmount)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] opacity-90">
+              <span>
+                Eligible Merchandise Subtotal
+                {(effectiveDiscount ?? 0) > 0 ? ' (after discount)' : ''}
+              </span>
+              <span className="font-semibold tabular-nums">
+                {eligibleMerchandiseSubtotal !== null
+                  ? formatCurrency(eligibleMerchandiseSubtotal)
+                  : '—'}
+              </span>
+            </div>
+            {meetsMinimumOrder ? (
+              <p className="text-[11px] font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 pt-0.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                Minimum order requirement met
+              </p>
+            ) : (
+              <div className="pt-1 space-y-2">
+                <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                  Add {formatCurrency(minimumOrderShortfall)} more to meet this store&apos;s minimum order (delivery charges excluded).
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link
+                    to="/cart"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-900 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-neutral-900 dark:text-white hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors"
+                  >
+                    Return to Cart
+                  </Link>
+                  {business?._id && (
+                    <Link
+                      to={`/business/${business._id}`}
+                      className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline"
+                    >
+                      Browse more items
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Place Order CTA */}
+        <button
+          type="submit"
+          disabled={
+            loading ||
+            businessLoading ||
+            checkingDelivery ||
+            quoteLoading ||
+            !hasAnyFulfillment ||
+            !isBusinessActive ||
+            blockedByDeliveryAvailability ||
+            blockedByMinimumOrder ||
+            blockedByPickupMinOrder ||
+            hasCartIssues ||
+            needsExplicitPriceConfirm ||
+            !backendQuote ||
+            Boolean(quoteError)
+          }
+          className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+        >
+          {loading ? (
+            'Verifying & Placing Order...'
+          ) : blockedByMinimumOrder ? (
+            `Add ${formatCurrency(minimumOrderShortfall)} More for Min Order`
+          ) : needsExplicitPriceConfirm ? (
+            'Accept Updated Total Above to Continue'
+          ) : computedPayableTotal !== null ? (
+            <>
+              Place Order ({formatCurrency(computedPayableTotal)}) <ArrowRight className="w-4 h-4" />
+            </>
+          ) : checkingDelivery || quoteLoading ? (
+            'Verifying Server Totals...'
+          ) : (
+            'Complete Delivery & Cart Details'
+          )}
+        </button>
 
             <div className="flex items-center justify-center gap-2 text-[11px] text-neutral-500 text-center pt-1">
               <ShieldCheck className="w-4 h-4 text-emerald-500" />
@@ -1263,6 +1623,49 @@ export const CheckoutPage: React.FC = () => {
           </div>
         </div>
       </form>
+
+      {/* Delete Confirmation Modal for Saved Address */}
+      {addressToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-500" />
+                Delete Delivery Address?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAddressToDelete(null)}
+                className="text-neutral-400 hover:text-neutral-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+              Remove <strong>{addressToDelete.label || addressToDelete.addressType || 'this'}</strong> address ({addressToDelete.houseNumber},{' '}
+              {addressToDelete.street}, {addressToDelete.city}) from your saved delivery locations?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+              <button
+                type="button"
+                onClick={() => setAddressToDelete(null)}
+                disabled={deletingAddress}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDeleteAddressCard()}
+                disabled={deletingAddress}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+              >
+                {deletingAddress ? 'Deleting...' : 'Delete Address'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

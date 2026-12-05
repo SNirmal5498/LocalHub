@@ -10,11 +10,14 @@ import {
   validateAndNormalizeDeliveryZonePayload,
 } from '../services/deliveryZone.service.js';
 import {
+  evaluateMinimumOrderRequirement,
   normalizeAndAggregatePricingItems,
   PricingError,
+  resolveBusinessMinOrderPaise,
   resolveProductOrVariantPricePaise,
 } from '../services/pricing.service.js';
-import { fromPaise } from '../utils/currency.js';
+import { EvaluatedCartLine, evaluateOfferForCart } from '../services/offer.service.js';
+import { fromPaise, toPaise } from '../utils/currency.js';
 
 const router = Router();
 
@@ -105,7 +108,8 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
         businessName: business.name,
         deliveryAvailable: business.deliveryAvailable === true,
         pickupAvailable: business.pickupAvailable === true,
-        minOrderAmount: Number(business.minOrderAmount || 0),
+        minOrderAmount: fromPaise(resolveBusinessMinOrderPaise(business)),
+        minOrderAmountPaise: resolveBusinessMinOrderPaise(business),
         enforceZones: Boolean(business.deliveryConfig?.enforceZones) || totalZonesCount > 0,
         deliveryConfig: {
           enforceZones: Boolean(business.deliveryConfig?.enforceZones) || totalZonesCount > 0,
@@ -127,7 +131,7 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
 // Public / Customer: Evaluate real-time delivery availability, matching zone, and charges
 router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { businessId, deliveryType, address, addressId, subtotal, items } = req.body || {};
+    const { businessId, deliveryType, address, addressId, subtotal, items, couponCode } = req.body || {};
 
     if (typeof businessId !== 'string' || !businessId.trim()) {
       return res.status(400).json({ success: false, message: 'businessId is required.' });
@@ -141,7 +145,7 @@ router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
       });
     }
 
-    const business = await Business.findById(businessId.trim());
+    const business: any = await Business.findById(businessId.trim()).lean();
     if (!business || business.isDeleted) {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
@@ -150,38 +154,54 @@ router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
       address && typeof address === 'object' && !Array.isArray(address) ? { ...address } : {};
 
     // Allow authenticated user to evaluate against one of their OWN saved addresses by ID
-    if (typeof addressId === 'string' && addressId.trim()) {
-      if (!req.user) {
-        return res.status(401).json({
+    if (addressId !== undefined && addressId !== null) {
+      if (typeof addressId !== 'string') {
+        return res.status(400).json({
           success: false,
-          message: 'Authentication required to evaluate saved profile addresses.',
+          message: 'Invalid addressId format.',
         });
       }
-      const userDoc = await User.findById(req.user._id).select('addresses').lean();
-      const saved = Array.isArray((userDoc as any)?.addresses)
-        ? (userDoc as any).addresses.find((a: any) => String(a._id) === addressId.trim())
-        : null;
-      if (!saved) {
-        return res.status(404).json({
-          success: false,
-          message: 'Saved delivery address not found in your account.',
-        });
+      const trimmedAddressId = addressId.trim();
+      if (trimmedAddressId) {
+        if (!req.user) {
+          return res.status(401).json({
+            success: false,
+            message: 'Authentication required to evaluate saved profile addresses.',
+          });
+        }
+        const userDoc = await User.findById(req.user._id).select('addresses').lean();
+        const saved = Array.isArray((userDoc as any)?.addresses)
+          ? (userDoc as any).addresses.find((a: any) => String(a._id) === trimmedAddressId)
+          : null;
+        if (!saved) {
+          return res.status(404).json({
+            success: false,
+            message: 'Saved delivery address not found in your account.',
+          });
+        }
+        resolvedAddress = {
+          addressId: String(saved._id),
+          fullName: saved.fullName || '',
+          phone: saved.phone || '',
+          addressType: saved.addressType || 'Home',
+          label: saved.label || saved.addressType || 'Home',
+          houseNumber: saved.houseNumber || '',
+          street: [saved.houseNumber, saved.street].filter(Boolean).join(', '),
+          area: saved.area || '',
+          landmark: saved.landmark || '',
+          city: saved.city || '',
+          state: saved.state || '',
+          postalCode: saved.postalCode || '',
+          country: saved.country || 'India',
+          latitude: saved.latitude ?? null,
+          longitude: saved.longitude ?? null,
+        };
       }
-      resolvedAddress = {
-        houseNumber: saved.houseNumber,
-        street: [saved.houseNumber, saved.street].filter(Boolean).join(', '),
-        landmark: saved.landmark,
-        city: saved.city,
-        state: saved.state,
-        postalCode: saved.postalCode,
-        country: saved.country,
-        latitude: saved.latitude ?? null,
-        longitude: saved.longitude ?? null,
-        ...resolvedAddress,
-      };
     }
 
     let evaluatedSubtotal: number;
+    let evaluatedSubtotalPaise = 0;
+    let discountPaise = 0;
     if (items !== undefined) {
       const normalized = normalizeAndAggregatePricingItems(items);
       const prodIds = Array.from(new Set(normalized.map(i => i.productId)));
@@ -190,6 +210,7 @@ router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
         isDeleted: { $ne: true },
       }).lean();
       const prodMap = new Map(prods.map(p => [String(p._id), p]));
+      const evaluatedCartLines: EvaluatedCartLine[] = [];
       let sumPaise = 0;
       for (const item of normalized) {
         const prod = prodMap.get(item.productId);
@@ -200,9 +221,48 @@ router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
           });
         }
         const resolved = resolveProductOrVariantPricePaise(prod, item.variantId);
-        sumPaise += resolved.unitPricePaise * item.quantity;
+        const lineSubtotalPaise = resolved.unitPricePaise * item.quantity;
+        sumPaise += lineSubtotalPaise;
+        evaluatedCartLines.push({
+          productId: String(prod._id),
+          category: prod.category || '',
+          categoryId: prod.categoryId ? String(prod.categoryId) : null,
+          lineSubtotal: fromPaise(lineSubtotalPaise),
+        });
       }
+      evaluatedSubtotalPaise = sumPaise;
       evaluatedSubtotal = fromPaise(sumPaise);
+
+      try {
+        const offerEvaluation = await evaluateOfferForCart({
+          businessId: String(business._id),
+          cartItems: evaluatedCartLines,
+          fallbackSubtotal: evaluatedSubtotal,
+          couponCode,
+          customerId: req.user?._id ? String(req.user._id) : null,
+        });
+        discountPaise = offerEvaluation
+          ? Math.max(0, Math.min(toPaise(offerEvaluation.discount), evaluatedSubtotalPaise))
+          : 0;
+      } catch {
+        // Invalid/ineligible coupon codes are validated explicitly via /pricing/checkout-quote;
+        // fall back cleanly to automatic offers so delivery availability still evaluates.
+        if (couponCode) {
+          try {
+            const autoOffer = await evaluateOfferForCart({
+              businessId: String(business._id),
+              cartItems: evaluatedCartLines,
+              fallbackSubtotal: evaluatedSubtotal,
+              customerId: req.user?._id ? String(req.user._id) : null,
+            });
+            discountPaise = autoOffer
+              ? Math.max(0, Math.min(toPaise(autoOffer.discount), evaluatedSubtotalPaise))
+              : 0;
+          } catch {
+            discountPaise = 0;
+          }
+        }
+      }
     } else {
       const parsedSubtotal =
         subtotal !== undefined && subtotal !== null && subtotal !== ''
@@ -214,7 +274,8 @@ router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
           message: 'subtotal must be a non-negative number.',
         });
       }
-      evaluatedSubtotal = parsedSubtotal;
+      evaluatedSubtotalPaise = toPaise(parsedSubtotal);
+      evaluatedSubtotal = fromPaise(evaluatedSubtotalPaise);
     }
 
     const zones = await DeliveryZone.find({ business: String(business._id) });
@@ -226,9 +287,24 @@ router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
       subtotal: evaluatedSubtotal,
     });
 
+    const minimumOrder = evaluateMinimumOrderRequirement({
+      business,
+      deliveryType: mode,
+      deliveryEvaluation: evaluation,
+      subtotalPaise: evaluatedSubtotalPaise,
+      discountPaise,
+      deliveryFeePaise: Math.max(0, toPaise(evaluation.finalDeliveryFee)),
+    });
+    evaluation.effectiveMinOrder = minimumOrder.requiredMinimumAmount;
+    evaluation.meetsMinOrder = minimumOrder.meetsMinOrder;
+    evaluation.shortfallForMinOrder = minimumOrder.shortfallAmount;
+
     return res.json({
       success: true,
-      data: evaluation,
+      data: {
+        ...evaluation,
+        minimumOrder,
+      },
     });
   } catch (error: any) {
     return handleDeliveryZoneError(res, error);

@@ -187,10 +187,12 @@ export const OrderConfirmationPage: React.FC = () => {
           </div>
 
           {order.deliveryAddress && (
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-4">
               <span>Delivery Address</span>
               <span className="font-medium text-neutral-900 dark:text-white text-right max-w-xs truncate">
-                {order.deliveryAddress.street}, {order.deliveryAddress.city}
+                {[order.deliveryAddress.street, order.deliveryAddress.area, order.deliveryAddress.city]
+                  .filter(Boolean)
+                  .join(', ')}
               </span>
             </div>
           )}

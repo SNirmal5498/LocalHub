@@ -121,8 +121,14 @@ export interface IOrder {
   totalAmount: number;
   deliveryType: 'delivery' | 'pickup';
   deliveryAddress?: {
+    addressId?: string | null;
+    fullName?: string;
+    phone?: string;
+    addressType?: string;
+    label?: string;
     houseNumber?: string;
     street?: string;
+    area?: string;
     landmark?: string;
     city?: string;
     state?: string;
@@ -200,8 +206,14 @@ const OrderSchema = new Schema<IOrder>({
   totalAmount: { type: Number, required: true, min: [0, 'Total amount cannot be negative'] },
   deliveryType: { type: String, enum: ['delivery', 'pickup'], default: 'pickup' },
   deliveryAddress: {
+    addressId: { type: String, default: null },
+    fullName: String,
+    phone: String,
+    addressType: String,
+    label: String,
     houseNumber: String,
     street: String,
+    area: String,
     landmark: String,
     city: String,
     state: String,

@@ -1,4 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
+import { fromPaise, toPaise } from '../utils/currency.js';
 
 export type BusinessStatus =
   | 'draft'
@@ -79,6 +80,7 @@ export interface IBusiness {
   deliveryAvailable: boolean;
   pickupAvailable: boolean;
   minOrderAmount: number;
+  minOrderAmountPaise?: number;
   deliveryConfig?: {
     enforceZones?: boolean;
     defaultDeliveryFee?: number;
@@ -185,7 +187,8 @@ const BusinessSchema = new Schema<IBusiness>({
   reviewCount: { type: Number, default: 0 },
   deliveryAvailable: { type: Boolean, default: true },
   pickupAvailable: { type: Boolean, default: true },
-  minOrderAmount: { type: Number, default: 0 },
+  minOrderAmount: { type: Number, default: 0, min: 0 },
+  minOrderAmountPaise: { type: Number, default: 0, min: 0 },
   deliveryConfig: {
     enforceZones: { type: Boolean, default: false },
     defaultDeliveryFee: { type: Number, default: 0, min: 0 },
@@ -221,6 +224,31 @@ const BusinessSchema = new Schema<IBusiness>({
   timestamps: true,
   toJSON: { virtuals: true },
   toObject: { virtuals: true },
+});
+
+BusinessSchema.pre('validate', function () {
+  const doc = this as any;
+  if (doc.isModified('minOrderAmountPaise') && !doc.isModified('minOrderAmount')) {
+    const rawPaise = Number(doc.minOrderAmountPaise);
+    if (Number.isFinite(rawPaise) && rawPaise >= 0) {
+      const normalizedPaise = Math.round(rawPaise);
+      doc.minOrderAmountPaise = normalizedPaise;
+      doc.minOrderAmount = fromPaise(normalizedPaise);
+    }
+    return;
+  }
+
+  if (doc.minOrderAmount !== undefined && doc.minOrderAmount !== null) {
+    const rawAmount = Number(doc.minOrderAmount);
+    if (Number.isFinite(rawAmount) && rawAmount >= 0) {
+      const normalizedPaise = toPaise(rawAmount);
+      doc.minOrderAmountPaise = normalizedPaise;
+      doc.minOrderAmount = fromPaise(normalizedPaise);
+    }
+  } else {
+    doc.minOrderAmount = 0;
+    doc.minOrderAmountPaise = 0;
+  }
 });
 
 BusinessSchema.index({ status: 1, isDeleted: 1, rating: -1 });

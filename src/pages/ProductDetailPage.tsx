@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Offer, Product, ProductVariant } from '../types/index.js';
-import { useCart } from '../context/CartContext.js';
+import { getCartItemKey, MAX_CART_ITEM_QUANTITY, useCart } from '../context/CartContext.js';
 import { useRecentlyViewed } from '../context/RecentlyViewedContext.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { RatingStars } from '../components/common/RatingStars.js';
@@ -27,7 +27,7 @@ import {
 
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { addToCart, setIsCartOpen } = useCart();
+  const { items: cartItems, addToCart, setIsCartOpen } = useCart();
   const { recordProductView } = useRecentlyViewed();
   const recordProductViewRef = useRef(recordProductView);
   recordProductViewRef.current = recordProductView;
@@ -262,12 +262,23 @@ export const ProductDetailPage: React.FC = () => {
       : 0
     : isTracked
       ? Number(product.stock ?? 0)
-      : 99;
+      : MAX_CART_ITEM_QUANTITY;
   const variantRequiredAndMissing = hasVariants && !selectedVariant;
+  const targetCartKey = getCartItemKey(
+    product._id,
+    hasVariants ? selectedVariant?._id || null : null
+  );
+  const existingInCartQty =
+    cartItems.find(ci => getCartItemKey(ci.product._id, ci.variant?._id) === targetCartKey)
+      ?.quantity || 0;
+  const maxSelectableLimit = isTracked
+    ? Math.max(0, Math.min(MAX_CART_ITEM_QUANTITY, availableStock) - existingInCartQty)
+    : Math.max(0, MAX_CART_ITEM_QUANTITY - existingInCartQty);
   const isPurchasable =
     Boolean(product.isAvailable) &&
     !variantRequiredAndMissing &&
     (!isTracked || availableStock > 0);
+  const canAddRequestedMore = isPurchasable && maxSelectableLimit > 0;
 
   const businessSlug = product.businessInfo?.slug || product.businessSlug;
   const businessName = product.businessInfo?.name || product.businessName || 'Local Merchant';
@@ -284,12 +295,29 @@ export const ProductDetailPage: React.FC = () => {
       return;
     }
     if (!isPurchasable) return;
-    const clampedQty = Math.min(Math.max(1, quantity), availableStock);
-    const res = addToCart(product, clampedQty, businessName, hasVariants ? selectedVariant : null);
+    if (maxSelectableLimit <= 0) {
+      setCartFeedback(
+        `Maximum available quantity (${Math.min(MAX_CART_ITEM_QUANTITY, availableStock)}) is already in your cart.`
+      );
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      setCartFeedback('Please enter a valid positive whole quantity.');
+      return;
+    }
+    if (quantity > maxSelectableLimit) {
+      setCartFeedback(
+        existingInCartQty > 0
+          ? `Only ${maxSelectableLimit} more unit(s) can be added (${existingInCartQty} already in your cart, ${availableStock} in stock).`
+          : `Only ${availableStock} unit(s) available in stock.`
+      );
+      return;
+    }
+    const res = addToCart(product, quantity, businessName, hasVariants ? selectedVariant : null);
     if (res.success) {
       setAdded(true);
       setTimeout(() => setAdded(false), 1800);
-    } else if (res.message) {
+    } else if (res.message && !res.conflict) {
       setCartFeedback(res.message);
     }
   };
@@ -526,7 +554,7 @@ export const ProductDetailPage: React.FC = () => {
               <div className="flex items-center border border-neutral-200 dark:border-neutral-700 rounded-xl overflow-hidden bg-neutral-50 dark:bg-neutral-800">
                 <button
                   type="button"
-                  disabled={!isPurchasable || quantity <= 1}
+                  disabled={!canAddRequestedMore || quantity <= 1}
                   onClick={() => setQuantity(q => Math.max(1, q - 1))}
                   className="p-2.5 text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
                   aria-label="Decrease quantity"
@@ -538,8 +566,10 @@ export const ProductDetailPage: React.FC = () => {
                 </span>
                 <button
                   type="button"
-                  disabled={!isPurchasable || quantity >= availableStock}
-                  onClick={() => setQuantity(q => Math.min(availableStock, q + 1))}
+                  disabled={!canAddRequestedMore || quantity >= maxSelectableLimit}
+                  onClick={() =>
+                    setQuantity(q => Math.min(Math.max(1, maxSelectableLimit), q + 1))
+                  }
                   className="p-2.5 text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
                   aria-label="Increase quantity"
                 >
@@ -549,12 +579,12 @@ export const ProductDetailPage: React.FC = () => {
 
               <button
                 type="button"
-                disabled={!isPurchasable}
+                disabled={!canAddRequestedMore}
                 onClick={handleAddToCart}
                 className={`flex-1 py-3 px-5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
                   added
                     ? 'bg-emerald-600 text-white'
-                    : isPurchasable
+                    : canAddRequestedMore
                       ? 'bg-amber-500 hover:bg-amber-600 text-neutral-950 shadow-sm'
                       : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 cursor-not-allowed'
                 }`}
@@ -566,11 +596,15 @@ export const ProductDetailPage: React.FC = () => {
                 ) : (
                   <>
                     <ShoppingBag className="w-4 h-4" />
-                    {isPurchasable
-                      ? `Add to Cart · ${formatCurrency(effectivePrice * quantity)}`
+                    {!product.isAvailable
+                      ? 'Currently Unavailable'
                       : variantRequiredAndMissing
                         ? 'Select Variant'
-                        : 'Out of Stock'}
+                        : !isPurchasable
+                          ? 'Out of Stock'
+                          : maxSelectableLimit <= 0
+                            ? 'Max Limit in Cart'
+                            : `Add to Cart · ${formatCurrency(effectivePrice * quantity)}`}
                   </>
                 )}
               </button>
@@ -582,6 +616,15 @@ export const ProductDetailPage: React.FC = () => {
               >
                 View Cart
               </button>
+
+              {existingInCartQty > 0 && (
+                <p className="w-full text-[11px] text-neutral-500">
+                  {existingInCartQty} unit{existingInCartQty === 1 ? '' : 's'} already in your cart
+                  {isTracked && availableStock > existingInCartQty
+                    ? ` · Up to ${maxSelectableLimit} more available to add`
+                    : ''}
+                </p>
+              )}
 
               <WishlistHeartButton
                 productId={product._id}

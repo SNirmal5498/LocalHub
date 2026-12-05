@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Business } from '../../types/index.js';
+import { formatCurrency } from '../../utils/currency.js';
 import { Settings, CheckCircle2, AlertCircle, ShieldAlert, Truck, ArrowRight } from 'lucide-react';
 
 export const BusinessSettingsPage: React.FC = () => {
@@ -10,7 +11,7 @@ export const BusinessSettingsPage: React.FC = () => {
     setBusiness: (b: Business) => void;
   }>();
 
-  const [minOrderAmount, setMinOrderAmount] = useState(String(business.minOrderAmount || '15'));
+  const [minOrderAmount, setMinOrderAmount] = useState(String(business.minOrderAmount ?? 0));
   const [timezone, setTimezone] = useState(business.timezone || 'Asia/Kolkata');
   const [deliveryAvailable, setDeliveryAvailable] = useState(business.deliveryAvailable !== false);
   const [pickupAvailable, setPickupAvailable] = useState(business.pickupAvailable !== false);
@@ -22,13 +23,37 @@ export const BusinessSettingsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
+  useEffect(() => {
+    setMinOrderAmount(String(business.minOrderAmount ?? 0));
+    setTimezone(business.timezone || 'Asia/Kolkata');
+    setDeliveryAvailable(business.deliveryAvailable !== false);
+    setPickupAvailable(business.pickupAvailable !== false);
+    setIsOpen(business.isOpen !== false);
+    setReturnPolicy(business.policies?.returnPolicy || '');
+    setCancellationPolicy(business.policies?.cancellationPolicy || '');
+    setDeliveryInfo(business.policies?.deliveryInfo || '');
+  }, [business]);
+
+  const savedMinOrderAmount = Number(business.minOrderAmount ?? 0);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setMessage(null);
 
+    const trimmedMinOrder = minOrderAmount.trim();
+    const parsedMinOrder = trimmedMinOrder === '' ? 0 : Number(trimmedMinOrder);
+    if (!Number.isFinite(parsedMinOrder) || parsedMinOrder < 0) {
+      setMessage({
+        text: 'Minimum order amount must be a valid non-negative number (enter 0 for no minimum order).',
+        error: true,
+      });
+      return;
+    }
+
+    setSaving(true);
+
     const res = await api.updateBusiness(business._id, {
-      minOrderAmount: parseFloat(minOrderAmount) || 0,
+      minOrderAmount: Math.round(parsedMinOrder * 100) / 100,
       timezone,
       deliveryAvailable,
       pickupAvailable,
@@ -44,6 +69,7 @@ export const BusinessSettingsPage: React.FC = () => {
 
     if (res.success && res.data) {
       setBusiness(res.data);
+      setMinOrderAmount(String(res.data.minOrderAmount ?? 0));
       setMessage({ text: 'Store settings saved successfully!', error: false });
     } else {
       setMessage({ text: res.message || 'Failed to save settings.', error: true });
@@ -135,18 +161,47 @@ export const BusinessSettingsPage: React.FC = () => {
 
           <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                Minimum Order Subtotal (₹)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={minOrderAmount}
-                onChange={e => setMinOrderAmount(e.target.value)}
-                className="w-48 p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-              />
-              <p className="text-[11px] text-neutral-400 mt-1">
-                Orders below this subtotal will prompt customers to add more items.
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="business-min-order-amount"
+                  className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300"
+                >
+                  Minimum Order Amount (₹)
+                </label>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    savedMinOrderAmount > 0
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                      : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
+                  }`}
+                >
+                  {savedMinOrderAmount > 0
+                    ? `Current: ${formatCurrency(savedMinOrderAmount)}`
+                    : 'Current: No minimum (₹0)'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="business-min-order-amount"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={minOrderAmount}
+                  onChange={e => setMinOrderAmount(e.target.value)}
+                  className="w-48 p-2.5 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+                />
+                {Number(minOrderAmount || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMinOrderAmount('0')}
+                    className="px-2.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                  >
+                    Set ₹0
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-neutral-400 mt-1.5 leading-relaxed">
+                Checked against the discounted merchandise subtotal (after offers/coupons), excluding delivery charges. Set to 0 for no minimum order requirement.
               </p>
             </div>
 

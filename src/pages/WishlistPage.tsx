@@ -33,7 +33,7 @@ export const WishlistPage: React.FC = () => {
       window.setTimeout(() => {
         setAddedId(prev => (prev === product._id ? null : prev));
       }, 1500);
-    } else if (res.message) {
+    } else if (res.message && !res.conflict) {
       setCartNotice(res.message);
     }
   };

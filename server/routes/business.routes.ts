@@ -6,9 +6,43 @@ import { geocodeAddress, isSanFranciscoPlaceholder, isValidCoordinate } from '..
 import { isIndiaCountry } from '../utils/addressValidation.js';
 import { validateVerificationDocumentPayload } from './upload.routes.js';
 import { queryMarketplaceProducts } from '../services/productQuery.js';
+import { fromPaise, toPaise } from '../utils/currency.js';
 
 const router = Router();
 const VALID_BUSINESS_IDENTIFIER = /^[a-zA-Z0-9_-]{1,120}$/;
+const MAX_MIN_ORDER_AMOUNT_INR = 10_000_000;
+
+function parseMinOrderAmountInput(
+  raw: unknown
+): { amount: number; paise: number } | { error: string } {
+  if (
+    raw === null ||
+    raw === undefined ||
+    typeof raw === 'boolean' ||
+    Array.isArray(raw) ||
+    typeof raw === 'object'
+  ) {
+    return { error: 'minOrderAmount must be a non-negative number (0 for no minimum).' };
+  }
+  const numeric =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw.trim())
+        : NaN;
+
+  if (!Number.isFinite(numeric) || numeric < 0) {
+    return { error: 'minOrderAmount must be a valid non-negative number (0 for no minimum).' };
+  }
+  if (numeric > MAX_MIN_ORDER_AMOUNT_INR) {
+    return { error: `minOrderAmount cannot exceed ₹${MAX_MIN_ORDER_AMOUNT_INR.toLocaleString('en-IN')}.` };
+  }
+  const paise = toPaise(numeric);
+  return {
+    paise,
+    amount: fromPaise(paise),
+  };
+}
 
 function validateBusinessIdentifier(raw: string): string | null {
   const trimmed = decodeURIComponent(String(raw || '')).trim();
@@ -780,6 +814,15 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
           : '',
     };
 
+    let parsedCreateMinOrder = { amount: 0, paise: 0 };
+    if (minOrderAmount !== undefined && minOrderAmount !== null && minOrderAmount !== '') {
+      const parsed = parseMinOrderAmountInput(minOrderAmount);
+      if ('error' in parsed) {
+        return res.status(400).json({ success: false, message: parsed.error });
+      }
+      parsedCreateMinOrder = parsed;
+    }
+
     const newBusiness = await Business.create({
       owner: req.user!._id,
       name: name.trim(),
@@ -817,7 +860,8 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       coverImage: coverImage || '',
       deliveryAvailable: true,
       pickupAvailable: true,
-      minOrderAmount: Number(minOrderAmount) || 0,
+      minOrderAmount: parsedCreateMinOrder.amount,
+      minOrderAmountPaise: parsedCreateMinOrder.paise,
     });
 
     // Applicant intentionally remains a customer until an administrator approves the application.
@@ -885,6 +929,7 @@ const ALLOWED_BUSINESS_UPDATE_FIELDS = new Set([
   'deliveryAvailable',
   'pickupAvailable',
   'minOrderAmount',
+  'minOrderAmountPaise',
   'deliveryConfig',
   'contactVisibility',
   'policies',
@@ -986,12 +1031,45 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       updates.pickupAvailable = body.pickupAvailable;
     }
 
+    let parsedMinPaiseFromRupees: number | null = null;
     if (body.minOrderAmount !== undefined) {
-      const parsedMin = Number(body.minOrderAmount);
-      if (typeof body.minOrderAmount !== 'number' || !Number.isFinite(parsedMin) || parsedMin < 0) {
-        return res.status(400).json({ success: false, message: 'minOrderAmount must be a non-negative number.' });
+      const parsed = parseMinOrderAmountInput(body.minOrderAmount);
+      if ('error' in parsed) {
+        return res.status(400).json({ success: false, message: parsed.error });
       }
-      updates.minOrderAmount = Number(parsedMin.toFixed(2));
+      parsedMinPaiseFromRupees = parsed.paise;
+      updates.minOrderAmount = parsed.amount;
+      updates.minOrderAmountPaise = parsed.paise;
+    }
+
+    if (body.minOrderAmountPaise !== undefined) {
+      if (
+        typeof body.minOrderAmountPaise !== 'number' ||
+        !Number.isInteger(body.minOrderAmountPaise) ||
+        body.minOrderAmountPaise < 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'minOrderAmountPaise must be a non-negative integer.',
+        });
+      }
+      if (body.minOrderAmountPaise > MAX_MIN_ORDER_AMOUNT_INR * 100) {
+        return res.status(400).json({
+          success: false,
+          message: `minOrderAmountPaise cannot exceed ${MAX_MIN_ORDER_AMOUNT_INR * 100}.`,
+        });
+      }
+      if (
+        parsedMinPaiseFromRupees !== null &&
+        parsedMinPaiseFromRupees !== body.minOrderAmountPaise
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'minOrderAmount and minOrderAmountPaise disagree.',
+        });
+      }
+      updates.minOrderAmountPaise = body.minOrderAmountPaise;
+      updates.minOrderAmount = fromPaise(body.minOrderAmountPaise);
     }
 
     if (body.deliveryConfig !== undefined) {

@@ -8,6 +8,7 @@ export interface UserAddress {
   phone: string;
   houseNumber: string;
   street: string;
+  area?: string;
   city: string;
   state: string;
   postalCode: string;
@@ -150,6 +151,7 @@ export interface Business {
   deliveryAvailable?: boolean;
   pickupAvailable?: boolean;
   minOrderAmount?: number;
+  minOrderAmountPaise?: number;
   deliveryConfig?: {
     enforceZones?: boolean;
     defaultDeliveryFee?: number;
@@ -609,6 +611,7 @@ export interface DeliveryEvaluation {
   estimatedTimeMax: number | null;
   estimatedDeliveryTime: string;
   ruleDescription: string;
+  minimumOrder?: CheckoutMinimumOrderStatus;
   snapshot: OrderDeliverySnapshot;
 }
 
@@ -645,8 +648,14 @@ export interface Order {
   totalAmount: number;
   deliveryType: 'delivery' | 'pickup';
   deliveryAddress?: {
+    addressId?: string | null;
+    fullName?: string;
+    phone?: string;
+    addressType?: string;
+    label?: string;
     houseNumber?: string;
     street: string;
+    area?: string;
     landmark?: string;
     city: string;
     state: string;
@@ -1468,6 +1477,30 @@ export interface CartPriceChangeItem {
   quantity: number;
 }
 
+export interface CartConflictingStore {
+  businessId: string;
+  businessName: string;
+  businessStatus: string;
+  isActive: boolean;
+  itemCount: number;
+  items: Array<{
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+    name: string;
+    image: string;
+  }>;
+}
+
+export type CartAvailabilityStatus =
+  | 'in_stock'
+  | 'limited_stock'
+  | 'out_of_stock'
+  | 'product_unavailable'
+  | 'variant_unavailable'
+  | 'exceeds_stock'
+  | 'not_found';
+
 export interface CartUnavailableItem {
   key: string;
   productId: string;
@@ -1475,6 +1508,7 @@ export interface CartUnavailableItem {
   name?: string;
   variantName?: string;
   reason: 'not_found' | 'unavailable' | 'variant_unavailable' | 'insufficient_stock';
+  availabilityStatus?: CartAvailabilityStatus;
   availableStock?: number;
   requestedQuantity?: number;
   message: string;
@@ -1494,8 +1528,12 @@ export interface ValidatedCartItem {
   quantity: number;
   effectiveQuantity: number;
   availableStock: number;
+  maxAllowedQuantity?: number;
   trackInventory: boolean;
+  isPurchasable?: boolean;
   stockInsufficient: boolean;
+  availabilityStatus?: CartAvailabilityStatus;
+  availabilityMessage?: string;
   lineSubtotal: number;
   productSnapshot: Product;
   variantSnapshot: ProductVariant | null;
@@ -1521,6 +1559,24 @@ export interface CartValidationResult {
   taxConfigured: boolean;
   taxRatePercent: number | null;
   totalBeforeDelivery: number;
+}
+
+export interface CheckoutMinimumOrderStatus {
+  requiredMinimumAmount: number;
+  requiredMinimumPaise: number;
+  businessMinOrderAmount: number;
+  zoneMinOrderAmount: number;
+  zoneName: string | null;
+  merchandiseSubtotal: number;
+  discountAmount: number;
+  eligibleMerchandiseSubtotal: number;
+  eligibleMerchandisePaise: number;
+  deliveryChargeExcluded: number;
+  meetsMinOrder: boolean;
+  shortfallAmount: number;
+  shortfallPaise: number;
+  hasMinimumOrder: boolean;
+  message: string;
 }
 
 export interface CheckoutQuoteResult {
@@ -1552,10 +1608,18 @@ export interface CheckoutQuoteResult {
   appliedOfferSnapshot: Order['appliedOfferSnapshot'] | null;
   deliveryFee: number;
   delivery: DeliveryEvaluation;
+  minimumOrder?: CheckoutMinimumOrderStatus;
   taxAmount: number;
   taxConfigured: boolean;
   taxRatePercent: number | null;
   totalAmount: number;
+  breakdown?: {
+    itemSubtotal: number;
+    discountAmount: number;
+    deliveryCharge: number;
+    taxAmount: number;
+    finalPayableAmount: number;
+  };
   priceChanges: Array<{
     productId: string;
     variantId: string | null;

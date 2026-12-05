@@ -412,9 +412,32 @@ export const CustomerOrderDetailPage: React.FC = () => {
 
             {order.deliveryAddress ? (
               <div className="text-xs text-neutral-600 dark:text-neutral-400 space-y-1">
-                <p className="font-medium text-neutral-900 dark:text-white">Delivery Address:</p>
+                <p className="font-medium text-neutral-900 dark:text-white">
+                  Delivery Address
+                  {order.deliveryAddress.addressType
+                    ? ` (${order.deliveryAddress.label && order.deliveryAddress.label !== order.deliveryAddress.addressType ? `${order.deliveryAddress.addressType} · ${order.deliveryAddress.label}` : order.deliveryAddress.addressType})`
+                    : ''}:
+                </p>
+                {order.deliveryAddress.fullName && (
+                  <p className="font-medium text-neutral-800 dark:text-neutral-200">
+                    {order.deliveryAddress.fullName}
+                    {order.deliveryAddress.phone ? ` · ${order.deliveryAddress.phone}` : ''}
+                  </p>
+                )}
                 <p>{order.deliveryAddress.street}</p>
-                <p>{order.deliveryAddress.city}, {order.deliveryAddress.state} {order.deliveryAddress.postalCode}</p>
+                {(order.deliveryAddress.area || order.deliveryAddress.landmark) && (
+                  <p>
+                    {[
+                      order.deliveryAddress.area,
+                      order.deliveryAddress.landmark ? `Near ${order.deliveryAddress.landmark}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+                <p>
+                  {order.deliveryAddress.city}, {order.deliveryAddress.state} {order.deliveryAddress.postalCode}
+                </p>
               </div>
             ) : (
               <p className="text-xs text-neutral-500">

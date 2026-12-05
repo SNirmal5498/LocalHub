@@ -549,6 +549,7 @@ export function ensureNoZoneConflicts(
 export interface DeliveryCheckAddressInput {
   houseNumber?: unknown;
   street?: unknown;
+  area?: unknown;
   landmark?: unknown;
   city?: unknown;
   state?: unknown;
@@ -845,6 +846,7 @@ export function evaluateBusinessDelivery(params: {
 
   const normalizedPin = normalizePostalCode(address?.postalCode);
   const localityFields = [
+    typeof address?.area === 'string' ? address.area.trim() : '',
     typeof address?.street === 'string' ? address.street.trim() : '',
     typeof address?.landmark === 'string' ? address.landmark.trim() : '',
     typeof address?.city === 'string' ? address.city.trim() : '',
@@ -876,8 +878,21 @@ export function evaluateBusinessDelivery(params: {
 
   // Storewide fallback mode (zero zones configured and zone restriction not enabled)
   if (!enforceZones) {
-    const config = business.deliveryConfig || {};
-    const defaultFee = roundMoney(Math.max(0, Number(config.defaultDeliveryFee || 0)));
+    const config = business.deliveryConfig;
+    const rawDefaultFee = config?.defaultDeliveryFee;
+    if (
+      !config ||
+      rawDefaultFee === null ||
+      rawDefaultFee === undefined ||
+      !Number.isFinite(Number(rawDefaultFee)) ||
+      Number(rawDefaultFee) < 0
+    ) {
+      return buildUnavailableResult(
+        'DELIVERY_FEE_UNCONFIGURED',
+        `Delivery pricing is not configured for ${business.name}. Please choose In-Store Pickup or contact the store.`
+      );
+    }
+    const defaultFee = roundMoney(Math.max(0, Number(rawDefaultFee)));
     const freeThreshold =
       config.freeDeliveryThreshold !== null && config.freeDeliveryThreshold !== undefined
         ? roundMoney(Math.max(0, Number(config.freeDeliveryThreshold)))

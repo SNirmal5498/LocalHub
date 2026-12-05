@@ -512,6 +512,7 @@ export const api = {
     address?: {
       houseNumber?: string;
       street?: string;
+      area?: string;
       landmark?: string;
       city?: string;
       state?: string;
@@ -522,6 +523,7 @@ export const api = {
     };
     subtotal?: number;
     items?: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+    couponCode?: string | null;
   }) =>
     apiRequest('/delivery-zones/check', {
       method: 'POST',
@@ -586,6 +588,60 @@ export const api = {
     apiRequest('/offers/validate', {
       method: 'POST',
       body: JSON.stringify({ businessId, items, subtotal }),
+    }),
+
+  // Persistent Server Cart & One-Merchant-Per-Checkout
+  getCart: () => apiRequest('/cart'),
+  addCartItem: (body: {
+    productId: string;
+    variantId?: string | null;
+    quantity: number;
+    businessId?: string | null;
+    replaceCart?: boolean;
+  }) =>
+    apiRequest('/cart/items', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateCartItem: (body: {
+    productId: string;
+    variantId?: string | null;
+    quantity: number;
+    businessId?: string | null;
+  }) =>
+    apiRequest('/cart/items', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  removeCartItem: (body: { productId: string; variantId?: string | null }) =>
+    apiRequest('/cart/items', {
+      method: 'DELETE',
+      body: JSON.stringify(body),
+    }),
+  clearServerCart: () => apiRequest('/cart', { method: 'DELETE' }),
+  setCartCoupon: (couponCode: string | null) =>
+    apiRequest('/cart/coupon', {
+      method: 'PUT',
+      body: JSON.stringify({ couponCode }),
+    }),
+  resolveCartConflict: (body: { keepBusinessId?: string; action?: 'clear' }) =>
+    apiRequest('/cart/resolve-conflict', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  syncGuestCart: (body: {
+    items: Array<{
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+      addedUnitPrice?: number;
+    }>;
+    couponCode?: string | null;
+    replaceExisting?: boolean;
+  }) =>
+    apiRequest('/cart/sync-guest', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   // Authoritative Backend Cart & Checkout Pricing

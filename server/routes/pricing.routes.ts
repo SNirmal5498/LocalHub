@@ -69,6 +69,7 @@ router.post('/checkout-quote', authenticateToken, async (req: AuthRequest, res: 
       couponCode,
       userId: String(req.user!._id),
       strictStock: true,
+      enforceMinimumOrder: false,
     });
 
     return res.json({
@@ -102,10 +103,18 @@ router.post('/checkout-quote', authenticateToken, async (req: AuthRequest, res: 
         appliedOfferSnapshot: evaluated.pricing.appliedOfferSnapshot,
         deliveryFee: evaluated.pricing.deliveryFee,
         delivery: evaluated.deliveryEvaluation,
+        minimumOrder: evaluated.minimumOrder,
         taxAmount: evaluated.pricing.taxAmount,
         taxConfigured: evaluated.pricing.taxConfigured,
         taxRatePercent: evaluated.pricing.taxRatePercent,
         totalAmount: evaluated.pricing.totalAmount,
+        breakdown: {
+          itemSubtotal: evaluated.pricing.subtotal,
+          discountAmount: evaluated.pricing.discount,
+          deliveryCharge: evaluated.pricing.deliveryFee,
+          taxAmount: evaluated.pricing.taxAmount,
+          finalPayableAmount: evaluated.pricing.totalAmount,
+        },
         priceChanges: evaluated.priceChanges,
         hasPriceChanges: evaluated.priceChanges.length > 0,
       },

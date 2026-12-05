@@ -79,6 +79,87 @@ export interface VerifiedPricingLine {
   trackInventory: boolean;
 }
 
+export interface CheckoutMinimumOrderSummary {
+  requiredMinimumAmount: number;
+  requiredMinimumPaise: number;
+  businessMinOrderAmount: number;
+  zoneMinOrderAmount: number;
+  zoneName: string | null;
+  merchandiseSubtotal: number;
+  discountAmount: number;
+  eligibleMerchandiseSubtotal: number;
+  eligibleMerchandisePaise: number;
+  deliveryChargeExcluded: number;
+  meetsMinOrder: boolean;
+  shortfallAmount: number;
+  shortfallPaise: number;
+  hasMinimumOrder: boolean;
+  message: string;
+}
+
+export function resolveBusinessMinOrderPaise(business: any): number {
+  const rawPaise = Number(business?.minOrderAmountPaise);
+  if (Number.isFinite(rawPaise) && rawPaise >= 0 && Number.isInteger(rawPaise)) {
+    return rawPaise;
+  }
+  const rawAmount = Number(business?.minOrderAmount ?? 0);
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    return 0;
+  }
+  return toPaise(rawAmount);
+}
+
+export function evaluateMinimumOrderRequirement(params: {
+  business: any;
+  deliveryType: 'delivery' | 'pickup';
+  deliveryEvaluation: DeliveryEvaluationResult;
+  subtotalPaise: number;
+  discountPaise: number;
+  deliveryFeePaise: number;
+}): CheckoutMinimumOrderSummary {
+  const businessMinOrderPaise = resolveBusinessMinOrderPaise(params.business);
+  const zoneMinOrderPaise =
+    params.deliveryType === 'delivery' && params.deliveryEvaluation.matchedZone
+      ? Math.max(0, toPaise(params.deliveryEvaluation.matchedZone.minOrderAmount || 0))
+      : 0;
+  const requiredMinimumPaise = Math.max(businessMinOrderPaise, zoneMinOrderPaise);
+  const requiredMinimumAmount = fromPaise(requiredMinimumPaise);
+  const eligibleMerchandisePaise = Math.max(0, params.subtotalPaise - params.discountPaise);
+  const eligibleMerchandiseSubtotal = fromPaise(eligibleMerchandisePaise);
+  const meetsMinOrder = requiredMinimumPaise === 0 || eligibleMerchandisePaise >= requiredMinimumPaise;
+  const shortfallPaise = meetsMinOrder ? 0 : Math.max(0, requiredMinimumPaise - eligibleMerchandisePaise);
+  const shortfallAmount = fromPaise(shortfallPaise);
+
+  const scopeLabel =
+    zoneMinOrderPaise > businessMinOrderPaise && params.deliveryEvaluation.matchedZone
+      ? `delivery zone "${params.deliveryEvaluation.matchedZone.name}"`
+      : String(params.business?.name || 'this store');
+
+  const message = meetsMinOrder
+    ? requiredMinimumPaise > 0
+      ? `Minimum order requirement of ${formatCurrency(requiredMinimumAmount)} is met.`
+      : 'No minimum order requirement for this store.'
+    : `Minimum order amount for ${scopeLabel} is ${formatCurrency(requiredMinimumAmount)}. Eligible merchandise subtotal${params.discountPaise > 0 ? ' (after discount)' : ''}: ${formatCurrency(eligibleMerchandiseSubtotal)}. Add ${formatCurrency(shortfallAmount)} more to place order.`;
+
+  return {
+    requiredMinimumAmount,
+    requiredMinimumPaise,
+    businessMinOrderAmount: fromPaise(businessMinOrderPaise),
+    zoneMinOrderAmount: fromPaise(zoneMinOrderPaise),
+    zoneName: params.deliveryEvaluation.matchedZone?.name || null,
+    merchandiseSubtotal: fromPaise(params.subtotalPaise),
+    discountAmount: fromPaise(params.discountPaise),
+    eligibleMerchandiseSubtotal,
+    eligibleMerchandisePaise,
+    deliveryChargeExcluded: fromPaise(params.deliveryFeePaise),
+    meetsMinOrder,
+    shortfallAmount,
+    shortfallPaise,
+    hasMinimumOrder: requiredMinimumPaise > 0,
+    message,
+  };
+}
+
 export interface AuthoritativePricingBreakdown {
   currency: 'INR';
   subtotal: number;
@@ -99,35 +180,50 @@ export interface AuthoritativePricingBreakdown {
   appliedOfferSnapshot: AppliedOfferSummary['snapshot'] | null;
 }
 
+export type CartAvailabilityStatus =
+  | 'in_stock'
+  | 'limited_stock'
+  | 'out_of_stock'
+  | 'product_unavailable'
+  | 'variant_unavailable'
+  | 'exceeds_stock'
+  | 'not_found';
+
 export function validateStrictQuantity(rawQuantity: unknown, itemLabel: string): number {
   if (rawQuantity === undefined || rawQuantity === null) {
     throw new PricingError(
       400,
-      `Invalid quantity for "${itemLabel}". Quantity is required and must be a positive integer.`
+      `Invalid quantity for "${itemLabel}". Quantity is required and must be a positive integer.`,
+      'INVALID_QUANTITY'
     );
   }
   if (typeof rawQuantity !== 'number' || !Number.isFinite(rawQuantity)) {
     throw new PricingError(
       400,
-      `Invalid quantity for "${itemLabel}". Quantity must be a valid finite number.`
+      `Invalid quantity for "${itemLabel}". Quantity must be a valid finite number.`,
+      'INVALID_QUANTITY'
     );
   }
   if (!Number.isInteger(rawQuantity)) {
     throw new PricingError(
       400,
-      `Invalid quantity for "${itemLabel}". Quantity must be a whole integer.`
+      `Invalid quantity for "${itemLabel}". Quantity must be a whole integer.`,
+      'INVALID_QUANTITY'
     );
   }
   if (rawQuantity <= 0) {
     throw new PricingError(
       400,
-      `Invalid quantity for "${itemLabel}". Quantity must be greater than zero.`
+      `Invalid quantity for "${itemLabel}". Quantity must be greater than zero.`,
+      'INVALID_QUANTITY'
     );
   }
   if (rawQuantity > MAX_ITEM_QUANTITY) {
     throw new PricingError(
       400,
-      `Invalid quantity for "${itemLabel}". Maximum allowed quantity per product is ${MAX_ITEM_QUANTITY}.`
+      `Invalid quantity for "${itemLabel}". Maximum allowed quantity per product is ${MAX_ITEM_QUANTITY}.`,
+      'MAX_QUANTITY_EXCEEDED',
+      { maxQuantity: MAX_ITEM_QUANTITY, requestedQuantity: rawQuantity }
     );
   }
   return rawQuantity;
@@ -245,18 +341,24 @@ export function resolveProductOrVariantPricePaise(
     if (!variantId) {
       throw new PricingError(
         400,
-        `Please select a valid variant for "${prod.name}" before ordering.`
+        `Please select a valid variant for "${prod.name}" before ordering.`,
+        'VARIANT_REQUIRED'
       );
     }
 
     const matchedVariant = prod.variants.find((v: any) => String(v._id) === variantId);
     if (!matchedVariant) {
-      throw new PricingError(400, `Selected variant for "${prod.name}" no longer exists.`);
+      throw new PricingError(
+        400,
+        `Selected variant for "${prod.name}" no longer exists.`,
+        'VARIANT_UNAVAILABLE'
+      );
     }
     if (matchedVariant.isActive === false) {
       throw new PricingError(
         400,
-        `Selected variant "${matchedVariant.name}" for "${prod.name}" is currently unavailable.`
+        `Selected variant "${matchedVariant.name}" for "${prod.name}" is currently unavailable.`,
+        'VARIANT_UNAVAILABLE'
       );
     }
 
@@ -296,7 +398,8 @@ export function resolveProductOrVariantPricePaise(
   if (variantId) {
     throw new PricingError(
       400,
-      `Selected variant "${variantId}" does not belong to "${prod.name}".`
+      `Selected variant "${variantId}" does not belong to "${prod.name}".`,
+      'VARIANT_UNAVAILABLE'
     );
   }
 
@@ -348,43 +451,71 @@ export async function resolveCheckoutDeliveryAddress(params: {
       ? { ...params.deliveryAddress }
       : null;
 
-  if (typeof params.deliveryAddressId === 'string' && params.deliveryAddressId.trim()) {
-    if (!params.userId) {
+  let resolvedSavedId: string | null = null;
+
+  if (params.deliveryAddressId !== undefined && params.deliveryAddressId !== null) {
+    if (typeof params.deliveryAddressId !== 'string') {
+      throw new PricingError(400, 'Invalid deliveryAddressId format.', 'INVALID_DELIVERY_ADDRESS_ID');
+    }
+
+    const trimmedAddressId = params.deliveryAddressId.trim();
+    if (trimmedAddressId) {
+      if (!params.userId) {
+        throw new PricingError(
+          401,
+          'Authentication required to use a saved delivery address.',
+          'AUTH_REQUIRED'
+        );
+      }
+      const userQuery = User.findById(params.userId).select('addresses');
+      const userDoc = params.session ? await userQuery.session(params.session) : await userQuery;
+      const saved = Array.isArray((userDoc as any)?.addresses)
+        ? (userDoc as any).addresses.find(
+            (a: any) => String(a._id) === trimmedAddressId
+          )
+        : null;
+      if (!saved) {
+        throw new PricingError(
+          404,
+          'Selected saved delivery address was not found in your account.',
+          'DELIVERY_ADDRESS_NOT_FOUND'
+        );
+      }
+
+      // Strictly use saved DB address fields — never allow client-submitted deliveryAddress to override
+      resolvedSavedId = String(saved._id);
+      rawAddrObj = {
+        addressId: resolvedSavedId,
+        fullName: saved.fullName || '',
+        phone: saved.phone || '',
+        addressType: saved.addressType || 'Home',
+        label: saved.label || saved.addressType || 'Home',
+        houseNumber: saved.houseNumber || '',
+        street: [saved.houseNumber, saved.street].filter(Boolean).join(', '),
+        area: saved.area || '',
+        landmark: saved.landmark || '',
+        city: saved.city || '',
+        state: saved.state || '',
+        postalCode: saved.postalCode || '',
+        country: saved.country || 'India',
+        latitude: saved.latitude ?? null,
+        longitude: saved.longitude ?? null,
+      };
+    } else if (!rawAddrObj) {
       throw new PricingError(
-        401,
-        'Authentication required to use a saved delivery address.',
-        'AUTH_REQUIRED'
+        400,
+        'Delivery address is required for delivery orders.',
+        'DELIVERY_ADDRESS_REQUIRED'
       );
     }
-    const userQuery = User.findById(params.userId).select('addresses');
-    const userDoc = params.session ? await userQuery.session(params.session) : await userQuery;
-    const saved = Array.isArray((userDoc as any)?.addresses)
-      ? (userDoc as any).addresses.find(
-          (a: any) => String(a._id) === String(params.deliveryAddressId).trim()
-        )
-      : null;
-    if (!saved) {
-      throw new PricingError(
-        404,
-        'Selected saved delivery address was not found in your account.'
-      );
-    }
-    rawAddrObj = {
-      houseNumber: saved.houseNumber || '',
-      street: [saved.houseNumber, saved.street].filter(Boolean).join(', '),
-      landmark: saved.landmark || '',
-      city: saved.city || '',
-      state: saved.state || '',
-      postalCode: saved.postalCode || '',
-      country: saved.country || 'India',
-      latitude: saved.latitude ?? null,
-      longitude: saved.longitude ?? null,
-      ...(rawAddrObj || {}),
-    };
   }
 
   if (!rawAddrObj || typeof rawAddrObj.street !== 'string' || !rawAddrObj.street.trim()) {
-    throw new PricingError(400, 'Delivery address is required for delivery orders.');
+    throw new PricingError(
+      400,
+      'Delivery address is required for delivery orders.',
+      'DELIVERY_ADDRESS_REQUIRED'
+    );
   }
 
   let parsedLat: number | null = null;
@@ -413,8 +544,14 @@ export async function resolveCheckoutDeliveryAddress(params: {
   }
 
   return {
+    addressId: resolvedSavedId,
+    fullName: typeof rawAddrObj.fullName === 'string' ? rawAddrObj.fullName.trim() : '',
+    phone: typeof rawAddrObj.phone === 'string' ? rawAddrObj.phone.trim() : '',
+    addressType: typeof rawAddrObj.addressType === 'string' ? rawAddrObj.addressType.trim() : '',
+    label: typeof rawAddrObj.label === 'string' ? rawAddrObj.label.trim() : '',
     houseNumber: typeof rawAddrObj.houseNumber === 'string' ? rawAddrObj.houseNumber.trim() : '',
     street: String(rawAddrObj.street || '').trim(),
+    area: typeof rawAddrObj.area === 'string' ? rawAddrObj.area.trim() : '',
     landmark: typeof rawAddrObj.landmark === 'string' ? rawAddrObj.landmark.trim() : '',
     city: typeof rawAddrObj.city === 'string' ? rawAddrObj.city.trim() : '',
     state: typeof rawAddrObj.state === 'string' ? rawAddrObj.state.trim() : '',
@@ -441,6 +578,7 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   couponCode?: unknown;
   userId?: string | null;
   strictStock?: boolean;
+  enforceMinimumOrder?: boolean;
   session?: ClientSession;
 }) {
   if (typeof params.businessId !== 'string' || !params.businessId.trim()) {
@@ -449,8 +587,8 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   const businessId = params.businessId.trim();
   const normalizedItems = normalizeAndAggregatePricingItems(params.items);
 
-  const bizQuery = Business.findById(businessId);
-  const business = params.session ? await bizQuery.session(params.session) : await bizQuery;
+  const bizQuery = Business.findById(businessId).lean();
+  const business: any = params.session ? await bizQuery.session(params.session) : await bizQuery;
   if (!business || business.isDeleted) {
     throw new PricingError(404, 'Business not found.');
   }
@@ -496,6 +634,21 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   const products = params.session ? await prodQuery.session(params.session) : await prodQuery;
   const productMap = new Map(products.map(p => [String(p._id), p]));
 
+  const distinctItemBusinesses = new Set<string>();
+  for (const item of normalizedItems) {
+    const prod = productMap.get(item.productId);
+    if (prod && !prod.isDeleted && typeof prod.business === 'string' && prod.business.trim()) {
+      distinctItemBusinesses.add(prod.business.trim());
+    }
+  }
+  if (distinctItemBusinesses.size > 1) {
+    throw new PricingError(
+      400,
+      'One merchant per checkout: your order cannot combine products from multiple stores.',
+      'CROSS_MERCHANT_CHECKOUT_REJECTED'
+    );
+  }
+
   let subtotalPaise = 0;
   const untrackedNonVariantProductIds = new Set<string>();
   const evaluatedCartLines: EvaluatedCartLine[] = [];
@@ -527,11 +680,16 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     if (prod.business.trim() !== String(business._id)) {
       throw new PricingError(
         400,
-        `Product "${prod.name}" does not belong to the selected business.`
+        `Product "${prod.name}" does not belong to the selected business.`,
+        'CROSS_MERCHANT_CHECKOUT_REJECTED'
       );
     }
     if (!prod.isAvailable) {
-      throw new PricingError(400, `Item "${prod.name}" is currently unavailable.`);
+      throw new PricingError(
+        400,
+        `Item "${prod.name}" is currently unavailable.`,
+        'PRODUCT_UNAVAILABLE'
+      );
     }
 
     const {
@@ -543,15 +701,31 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     } = resolveProductOrVariantPricePaise(prod, item.variantId);
 
     if (params.strictStock !== false && trackInventory && availableStock < item.quantity) {
+      const safeAvailable = Math.max(0, availableStock);
+      const errCode = safeAvailable <= 0 ? 'OUT_OF_STOCK' : 'INSUFFICIENT_STOCK';
       if (matchedVariant) {
         throw new PricingError(
           400,
-          `Insufficient stock for "${prod.name}" (${matchedVariant.name}). Only ${Math.max(0, availableStock)} remaining.`
+          `Insufficient stock for "${prod.name}" (${matchedVariant.name}). Only ${safeAvailable} remaining.`,
+          errCode,
+          {
+            productId: String(prod._id),
+            variantId: String(matchedVariant._id),
+            availableStock: safeAvailable,
+            requestedQuantity: item.quantity,
+          }
         );
       }
       throw new PricingError(
         400,
-        `Insufficient stock for "${prod.name}". Only ${Math.max(0, availableStock)} remaining.`
+        `Insufficient stock for "${prod.name}". Only ${safeAvailable} remaining.`,
+        errCode,
+        {
+          productId: String(prod._id),
+          variantId: null,
+          availableStock: safeAvailable,
+          requestedQuantity: item.quantity,
+        }
       );
     }
 
@@ -617,32 +791,7 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
 
   const normalizedSubtotal = fromPaise(subtotalPaise);
 
-  const zonesQuery = DeliveryZone.find({ business: String(business._id) });
-  const businessZones = params.session ? await zonesQuery.session(params.session) : await zonesQuery;
-  const deliveryEvaluation: DeliveryEvaluationResult = evaluateBusinessDelivery({
-    business,
-    zones: businessZones as any,
-    deliveryType,
-    address: resolvedAddress,
-    subtotal: normalizedSubtotal,
-  });
-
-  if (!deliveryEvaluation.deliverable) {
-    throw new PricingError(400, deliveryEvaluation.message, deliveryEvaluation.reasonCode);
-  }
-  if (!deliveryEvaluation.meetsMinOrder) {
-    const scopeLabel =
-      deliveryEvaluation.matchedZone &&
-      deliveryEvaluation.matchedZone.minOrderAmount > Number(business.minOrderAmount || 0)
-        ? `delivery zone "${deliveryEvaluation.matchedZone.name}"`
-        : business.name;
-    throw new PricingError(
-      400,
-      `Minimum order amount for ${scopeLabel} is ${formatCurrency(deliveryEvaluation.effectiveMinOrder)}. Current subtotal: ${formatCurrency(normalizedSubtotal)}`,
-      'MINIMUM_ORDER_NOT_MET'
-    );
-  }
-
+  // Evaluate discounts/offers first so minimum-order checks validate discounted merchandise subtotal.
   let offerEvaluation: AppliedOfferSummary | null = null;
   try {
     offerEvaluation = await evaluateOfferForCart({
@@ -663,7 +812,40 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   const discountPaise = offerEvaluation
     ? Math.max(0, Math.min(toPaise(offerEvaluation.discount), subtotalPaise))
     : 0;
+
+  const zonesQuery = DeliveryZone.find({ business: String(business._id) }).lean();
+  const businessZones = params.session ? await zonesQuery.session(params.session) : await zonesQuery;
+  const deliveryEvaluation: DeliveryEvaluationResult = evaluateBusinessDelivery({
+    business,
+    zones: businessZones as any,
+    deliveryType,
+    address: resolvedAddress,
+    subtotal: normalizedSubtotal,
+  });
+
+  if (!deliveryEvaluation.deliverable) {
+    throw new PricingError(400, deliveryEvaluation.message, deliveryEvaluation.reasonCode);
+  }
+
   const deliveryFeePaise = Math.max(0, toPaise(deliveryEvaluation.finalDeliveryFee));
+  const minimumOrder = evaluateMinimumOrderRequirement({
+    business,
+    deliveryType,
+    deliveryEvaluation,
+    subtotalPaise,
+    discountPaise,
+    deliveryFeePaise,
+  });
+
+  deliveryEvaluation.effectiveMinOrder = minimumOrder.requiredMinimumAmount;
+  deliveryEvaluation.meetsMinOrder = minimumOrder.meetsMinOrder;
+  deliveryEvaluation.shortfallForMinOrder = minimumOrder.shortfallAmount;
+
+  if (params.enforceMinimumOrder !== false && !minimumOrder.meetsMinOrder) {
+    throw new PricingError(400, minimumOrder.message, 'MINIMUM_ORDER_NOT_MET', {
+      minimumOrder,
+    });
+  }
   // No tax rule is configured on Business or PlatformSetting; never invent tax rates.
   const taxPaise = 0;
   const totalPaise = Math.max(0, subtotalPaise - discountPaise + deliveryFeePaise + taxPaise);
@@ -697,6 +879,7 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     evaluatedCartLines,
     untrackedNonVariantProductIds,
     deliveryEvaluation,
+    minimumOrder,
     offerEvaluation,
     pricing,
     priceChanges,
@@ -728,6 +911,21 @@ export async function validateCartStateAgainstDb(params: {
   const products = await Product.find({ _id: { $in: productIds } }).lean();
   const productMap = new Map(products.map(p => [String(p._id), p]));
 
+  const distinctStores = new Set<string>();
+  for (const item of normalizedItems) {
+    const prod = productMap.get(item.productId);
+    if (prod && !prod.isDeleted && typeof prod.business === 'string' && prod.business.trim()) {
+      distinctStores.add(prod.business.trim());
+    }
+  }
+  if (distinctStores.size > 1) {
+    throw new PricingError(
+      400,
+      'One merchant per cart: cart contains items from multiple stores.',
+      'CROSS_MERCHANT_CART_CONFLICT'
+    );
+  }
+
   let subtotalPaise = 0;
   const validatedItems: Array<Record<string, any>> = [];
   const evaluatedCartLines: EvaluatedCartLine[] = [];
@@ -744,7 +942,33 @@ export async function validateCartStateAgainstDb(params: {
         productId: item.productId,
         variantId: item.variantId,
         reason: 'not_found',
+        availabilityStatus: 'not_found',
         message: 'Product is no longer available.',
+      });
+      validatedItems.push({
+        key,
+        productId: item.productId,
+        variantId: item.variantId,
+        name: 'Unavailable Product',
+        variantName: '',
+        sku: '',
+        originalUnitPrice: 0,
+        unitPrice: 0,
+        previousUnitPrice:
+          item.expectedUnitPricePaise !== null ? fromPaise(item.expectedUnitPricePaise) : 0,
+        priceChanged: false,
+        quantity: item.quantity,
+        effectiveQuantity: 0,
+        availableStock: 0,
+        maxAllowedQuantity: 0,
+        trackInventory: true,
+        isPurchasable: false,
+        stockInsufficient: true,
+        availabilityStatus: 'not_found' as CartAvailabilityStatus,
+        availabilityMessage: 'Product is no longer available.',
+        lineSubtotal: 0,
+        productSnapshot: prod || null,
+        variantSnapshot: null,
       });
       continue;
     }
@@ -753,18 +977,59 @@ export async function validateCartStateAgainstDb(params: {
       throw new PricingError(
         400,
         `Product "${prod.name}" does not belong to this store (${business.name}).`,
-        'CROSS_MERCHANT_ITEM'
+        'CROSS_MERCHANT_CART_CONFLICT'
       );
     }
 
     if (!prod.isAvailable) {
+      const rawVar =
+        item.variantId && Array.isArray(prod.variants)
+          ? prod.variants.find((v: any) => String(v._id) === item.variantId) || null
+          : null;
       unavailableItems.push({
         key,
         productId: String(prod._id),
         variantId: item.variantId,
         name: prod.name,
+        variantName: rawVar ? formatVariantLabel(rawVar.options || {}, rawVar.name) : '',
         reason: 'unavailable',
+        availabilityStatus: 'product_unavailable',
         message: `"${prod.name}" is currently unavailable.`,
+      });
+      validatedItems.push({
+        key,
+        productId: String(prod._id),
+        variantId: item.variantId,
+        name: prod.name,
+        variantName: rawVar ? formatVariantLabel(rawVar.options || {}, rawVar.name) : '',
+        sku: rawVar?.sku || prod.sku || '',
+        originalUnitPrice: fromPaise(toPaise(rawVar?.price ?? prod.price ?? 0)),
+        unitPrice: fromPaise(
+          toPaise(
+            rawVar?.discountPrice ?? rawVar?.price ?? prod.discountPrice ?? prod.price ?? 0
+          )
+        ),
+        previousUnitPrice:
+          item.expectedUnitPricePaise !== null
+            ? fromPaise(item.expectedUnitPricePaise)
+            : fromPaise(
+                toPaise(
+                  rawVar?.discountPrice ?? rawVar?.price ?? prod.discountPrice ?? prod.price ?? 0
+                )
+              ),
+        priceChanged: false,
+        quantity: item.quantity,
+        effectiveQuantity: 0,
+        availableStock: 0,
+        maxAllowedQuantity: 0,
+        trackInventory: true,
+        isPurchasable: false,
+        stockInsufficient: true,
+        availabilityStatus: 'product_unavailable' as CartAvailabilityStatus,
+        availabilityMessage: `"${prod.name}" is currently unavailable.`,
+        lineSubtotal: 0,
+        productSnapshot: prod,
+        variantSnapshot: rawVar,
       });
       continue;
     }
@@ -773,19 +1038,90 @@ export async function validateCartStateAgainstDb(params: {
     try {
       resolved = resolveProductOrVariantPricePaise(prod, item.variantId);
     } catch (err: any) {
+      const rawVar =
+        item.variantId && Array.isArray(prod.variants)
+          ? prod.variants.find((v: any) => String(v._id) === item.variantId) || null
+          : null;
+      const errMsg = err?.message || `Selected variant for "${prod.name}" is unavailable.`;
       unavailableItems.push({
         key,
         productId: String(prod._id),
         variantId: item.variantId,
         name: prod.name,
+        variantName: rawVar ? formatVariantLabel(rawVar.options || {}, rawVar.name) : '',
         reason: 'variant_unavailable',
-        message: err?.message || `Selected variant for "${prod.name}" is unavailable.`,
+        availabilityStatus: 'variant_unavailable',
+        message: errMsg,
+      });
+      validatedItems.push({
+        key,
+        productId: String(prod._id),
+        variantId: item.variantId,
+        name: prod.name,
+        variantName: rawVar ? formatVariantLabel(rawVar.options || {}, rawVar.name) : '',
+        sku: rawVar?.sku || prod.sku || '',
+        originalUnitPrice: fromPaise(toPaise(rawVar?.price ?? prod.price ?? 0)),
+        unitPrice: fromPaise(
+          toPaise(
+            rawVar?.discountPrice ?? rawVar?.price ?? prod.discountPrice ?? prod.price ?? 0
+          )
+        ),
+        previousUnitPrice:
+          item.expectedUnitPricePaise !== null
+            ? fromPaise(item.expectedUnitPricePaise)
+            : fromPaise(
+                toPaise(
+                  rawVar?.discountPrice ?? rawVar?.price ?? prod.discountPrice ?? prod.price ?? 0
+                )
+              ),
+        priceChanged: false,
+        quantity: item.quantity,
+        effectiveQuantity: 0,
+        availableStock: 0,
+        maxAllowedQuantity: 0,
+        trackInventory: true,
+        isPurchasable: false,
+        stockInsufficient: true,
+        availabilityStatus: 'variant_unavailable' as CartAvailabilityStatus,
+        availabilityMessage: errMsg,
+        lineSubtotal: 0,
+        productSnapshot: prod,
+        variantSnapshot: rawVar,
       });
       continue;
     }
 
-    const stockInsufficient =
-      resolved.trackInventory && resolved.availableStock < item.quantity;
+    const lowThreshold =
+      typeof prod.lowStockThreshold === 'number' && Number.isInteger(prod.lowStockThreshold)
+        ? Math.max(0, prod.lowStockThreshold)
+        : 5;
+    const safeAvailable = resolved.trackInventory
+      ? Math.max(0, resolved.availableStock)
+      : MAX_ITEM_QUANTITY;
+    const maxAllowedQuantity = resolved.trackInventory
+      ? Math.min(MAX_ITEM_QUANTITY, safeAvailable)
+      : MAX_ITEM_QUANTITY;
+    const stockInsufficient = resolved.trackInventory && safeAvailable < item.quantity;
+
+    let availabilityStatus: CartAvailabilityStatus = 'in_stock';
+    let availabilityMessage = resolved.trackInventory ? 'In stock' : 'Available';
+
+    if (resolved.trackInventory) {
+      if (safeAvailable <= 0) {
+        availabilityStatus = 'out_of_stock';
+        availabilityMessage = `"${prod.name}"${resolved.matchedVariant ? ` (${resolved.matchedVariant.name})` : ''} is currently out of stock.`;
+      } else if (stockInsufficient) {
+        availabilityStatus = 'exceeds_stock';
+        availabilityMessage = `Only ${safeAvailable} unit(s) available for "${prod.name}"${resolved.matchedVariant ? ` (${resolved.matchedVariant.name})` : ''}. Reduce quantity from ${item.quantity} to continue.`;
+      } else if (safeAvailable <= lowThreshold) {
+        availabilityStatus = 'limited_stock';
+        availabilityMessage = `Limited stock · Only ${safeAvailable} left`;
+      } else {
+        availabilityStatus = 'in_stock';
+        availabilityMessage = `In stock (${safeAvailable} available)`;
+      }
+    }
+
     if (stockInsufficient) {
       unavailableItems.push({
         key,
@@ -794,17 +1130,15 @@ export async function validateCartStateAgainstDb(params: {
         name: prod.name,
         variantName: resolved.matchedVariant?.name || '',
         reason: 'insufficient_stock',
-        availableStock: Math.max(0, resolved.availableStock),
+        availabilityStatus,
+        availableStock: safeAvailable,
         requestedQuantity: item.quantity,
-        message:
-          resolved.availableStock <= 0
-            ? `"${prod.name}" is currently out of stock.`
-            : `Only ${resolved.availableStock} unit(s) available for "${prod.name}".`,
+        message: availabilityMessage,
       });
     }
 
     const effectiveQty = stockInsufficient
-      ? Math.max(0, Math.min(item.quantity, resolved.availableStock))
+      ? Math.max(0, Math.min(item.quantity, safeAvailable))
       : item.quantity;
 
     const unitPrice = fromPaise(resolved.unitPricePaise);
@@ -857,9 +1191,13 @@ export async function validateCartStateAgainstDb(params: {
       priceChanged,
       quantity: item.quantity,
       effectiveQuantity: effectiveQty,
-      availableStock: Math.max(0, resolved.availableStock),
+      availableStock: safeAvailable,
+      maxAllowedQuantity,
       trackInventory: resolved.trackInventory,
+      isPurchasable: !stockInsufficient,
       stockInsufficient,
+      availabilityStatus,
+      availabilityMessage,
       lineSubtotal,
       productSnapshot: prod,
       variantSnapshot: resolved.matchedVariant || null,

@@ -23,6 +23,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 }) => {
   const { addToCart } = useCart();
   const [added, setAdded] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const resolvedBusinessName = businessName || product.businessName;
   const resolvedBusinessSlug = businessSlug || product.businessSlug;
@@ -35,7 +36,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const totalVariantStock = activeVariants.reduce((sum, v) => sum + Number(v.stock || 0), 0);
   const hasStock = hasVariants
     ? activeVariants.some(v => Number(v.stock || 0) > 0)
-    : product.stock === undefined
+    : product.trackInventory === false || product.stock === undefined
       ? true
       : Number(product.stock) > 0;
   const isPurchasable = Boolean(product.isAvailable) && hasStock;
@@ -60,10 +61,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
   const handleAdd = () => {
     if (!isPurchasable) return;
+    setAddError(null);
     const res = addToCart(product, 1, resolvedBusinessName);
     if (res.success) {
       setAdded(true);
       setTimeout(() => setAdded(false), 1500);
+    } else if (res.message && !res.conflict) {
+      setAddError(res.message);
+      setTimeout(() => setAddError(null), 2500);
     }
   };
 
@@ -125,7 +130,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
                 </span>
               </>
             )}
-            {isPurchasable && (hasVariants ? totalVariantStock : product.stock) !== undefined && (hasVariants ? totalVariantStock : Number(product.stock)) > 0 && (hasVariants ? totalVariantStock : Number(product.stock)) <= 5 && (
+            {isPurchasable && (hasVariants || product.trackInventory !== false) && (hasVariants ? totalVariantStock : product.stock) !== undefined && (hasVariants ? totalVariantStock : Number(product.stock)) > 0 && (hasVariants ? totalVariantStock : Number(product.stock)) <= 5 && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-600 dark:text-amber-400 font-medium">
@@ -189,6 +194,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         </div>
 
         {/* Price & Action */}
+        {addError && (
+          <p className="mt-2 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+            {addError}
+          </p>
+        )}
         <div className="pt-4 mt-3 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-1.5 min-w-0">
             <span className="text-base font-bold text-neutral-900 dark:text-neutral-100 tabular-nums truncate">

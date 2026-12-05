@@ -417,6 +417,13 @@ export async function evaluateOfferForCart(params: {
   const totalSubtotal = fromPaise(totalSubtotalPaise);
 
   const now = new Date();
+  if (
+    params.couponCode !== undefined &&
+    params.couponCode !== null &&
+    typeof params.couponCode !== 'string'
+  ) {
+    throw new OfferServiceError(400, 'Coupon code must be text.');
+  }
   const hasCouponInput =
     typeof params.couponCode === 'string' && params.couponCode.trim().length > 0;
 
