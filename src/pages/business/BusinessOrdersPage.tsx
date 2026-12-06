@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { api } from '../../services/api.js';
-import { Business, Order, OrderSummaryCounts, PaginationMeta } from '../../types/index.js';
+import {
+  Business,
+  DeliveryPersonnelMember,
+  Order,
+  OrderSummaryCounts,
+  PaginationMeta,
+} from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
 import {
   formatPaymentMethodLabel,
@@ -13,6 +19,19 @@ import {
   MerchantOrderAction,
 } from '../../utils/orderDisplay.js';
 import { MerchantOrderDetailModal } from '../../components/business/MerchantOrderDetailModal.js';
+import {
+  formatPickupLocationAddress,
+  getVerifiedDeliveryInstructions,
+  getVerifiedPickupInstructions,
+} from '../../utils/pickupDisplay.js';
+import {
+  getCancellationStatusBadgeClasses,
+  getRefundStatusBadgeClasses,
+} from '../../components/orders/CancellationRefundReviewPanel.js';
+import {
+  getDeliveryFailureBadgeClasses,
+  getDeliveryFailureStatusLabel,
+} from '../../components/orders/DeliveryFailurePanel.js';
 import { ImageWithFallback } from '../../components/common/ImageWithFallback.js';
 import {
   ShoppingBag,
@@ -46,13 +65,16 @@ const EMPTY_SUMMARY: OrderSummaryCounts = {
 
 export const BusinessOrdersPage: React.FC = () => {
   const { business } = useOutletContext<{ business: Business }>();
+  const [searchParams] = useSearchParams();
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [deliveryPersonnel, setDeliveryPersonnel] = useState<DeliveryPersonnelMember[]>([]);
   const [summaryCounts, setSummaryCounts] = useState<OrderSummaryCounts>(EMPTY_SUMMARY);
   const [pagination, setPagination] = useState<PaginationMeta | null>(null);
 
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(() => searchParams.get('status') || 'all');
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
   const [deliveryFilter, setDeliveryFilter] = useState<string>('all');
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
@@ -73,6 +95,10 @@ export const BusinessOrdersPage: React.FC = () => {
   const [rejectError, setRejectError] = useState<string | null>(null);
 
   const [completeConfirmTarget, setCompleteConfirmTarget] = useState<Order | null>(null);
+  const [handoverNote, setHandoverNote] = useState<string>('');
+  const [pickupOtpInput, setPickupOtpInput] = useState<string>('');
+  const [completeConfirmError, setCompleteConfirmError] = useState<string | null>(null);
+  const [completeConfirmBusy, setCompleteConfirmBusy] = useState<boolean>(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -95,9 +121,12 @@ export const BusinessOrdersPage: React.FC = () => {
       const dateFromIso = dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined;
       const dateToIso = dateTo ? new Date(`${dateTo}T23:59:59.999`).toISOString() : undefined;
 
+      const isIssueFilter = statusFilter === 'Delivery Issues';
       const res = await api.getBusinessOrders(business._id, {
-        status: statusFilter,
+        status: isIssueFilter ? undefined : statusFilter,
+        deliveryFailureStatus: isIssueFilter ? 'issues' : undefined,
         paymentStatus: paymentFilter,
+        paymentMethod: paymentMethodFilter,
         deliveryType: deliveryFilter,
         q: debouncedSearch || undefined,
         dateFrom: dateFromIso,
@@ -124,12 +153,25 @@ export const BusinessOrdersPage: React.FC = () => {
       setLoading(false);
       setRefreshing(false);
     },
-    [business?._id, statusFilter, paymentFilter, deliveryFilter, debouncedSearch, dateFrom, dateTo, sortBy, page]
+    [business?._id, statusFilter, paymentFilter, paymentMethodFilter, deliveryFilter, debouncedSearch, dateFrom, dateTo, sortBy, page]
   );
 
   useEffect(() => {
     loadOrders(false);
   }, [loadOrders]);
+
+  useEffect(() => {
+    if (!business?._id) return;
+    let cancelled = false;
+    api.getDeliveryPersonnel(business._id).then((res) => {
+      if (!cancelled && res.success && Array.isArray(res.data)) {
+        setDeliveryPersonnel(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [business?._id]);
 
   // Lightweight polling while tab is visible and no confirmation dialog is open
   useEffect(() => {
@@ -162,6 +204,9 @@ export const BusinessOrdersPage: React.FC = () => {
     }
 
     if (action.targetStatus === 'Completed') {
+      setHandoverNote('');
+      setPickupOtpInput('');
+      setCompleteConfirmError(null);
       setCompleteConfirmTarget(order);
       return;
     }
@@ -221,23 +266,49 @@ export const BusinessOrdersPage: React.FC = () => {
   };
 
   const handleConfirmComplete = async () => {
-    if (!completeConfirmTarget) return;
+    if (!completeConfirmTarget || completeConfirmBusy) return;
     const order = completeConfirmTarget;
-    setCompleteConfirmTarget(null);
+    const trimmedNote = handoverNote.trim();
+    const trimmedOtp = pickupOtpInput.trim();
+
+    if (order.deliveryType === 'pickup' && !/^\d{6}$/.test(trimmedOtp)) {
+      setCompleteConfirmError('Please enter the customer’s 6-digit numeric Pickup OTP.');
+      return;
+    }
+
+    setCompleteConfirmBusy(true);
+    setCompleteConfirmError(null);
     setBusyOrderId(order._id);
     setError(null);
     setSuccessMsg(null);
 
-    const res = await api.updateOrderStatus(
-      order._id,
-      'Completed',
-      order.deliveryType === 'pickup' ? 'Pickup handed over at store' : 'Delivery confirmed completed'
-    );
+    const res =
+      order.deliveryType === 'pickup'
+        ? await api.verifyPickupOtp(order._id, {
+          otp: trimmedOtp,
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        })
+        : await api.completeDeliveryHandover(order._id, trimmedNote || 'Delivery confirmed completed');
     setBusyOrderId(null);
+    setCompleteConfirmBusy(false);
 
     if (res.success && res.data) {
-      await syncUpdatedOrder(res.data as Order, `Order #${order.orderNumber} marked as Completed.`);
+      setCompleteConfirmTarget(null);
+      setHandoverNote('');
+      setPickupOtpInput('');
+      setCompleteConfirmError(null);
+      await syncUpdatedOrder(
+        res.data as Order,
+        order.deliveryType === 'pickup'
+          ? `Order #${order.orderNumber} Pickup OTP verified and completed.`
+          : `Order #${order.orderNumber} marked as Completed.`
+      );
+    } else if (order.deliveryType === 'pickup') {
+      setCompleteConfirmError(res.message || 'Unable to verify Pickup OTP.');
+      await loadOrders(true);
     } else {
+      setCompleteConfirmTarget(null);
+      setHandoverNote('');
       setError(res.message || 'Unable to complete order.');
     }
   };
@@ -256,10 +327,13 @@ export const BusinessOrdersPage: React.FC = () => {
   const handleConfirmOfflinePayment = async (
     orderId: string,
     reference: string,
-    reason: string
+    reason: string,
+    collectedAmount?: number
   ): Promise<boolean> => {
     setError(null);
-    const res = await api.confirmOrderPayment(orderId, reference, reason);
+    const res = await api.confirmOrderPayment(orderId, reference, reason, {
+      ...(collectedAmount !== undefined ? { collectedAmount } : {}),
+    });
     if (res.success && res.data) {
       await syncUpdatedOrder(res.data as Order, 'Offline payment verified and marked Paid.');
       return true;
@@ -286,6 +360,7 @@ export const BusinessOrdersPage: React.FC = () => {
   const resetFilters = () => {
     setStatusFilter('all');
     setPaymentFilter('all');
+    setPaymentMethodFilter('all');
     setDeliveryFilter('all');
     setSearchInput('');
     setDebouncedSearch('');
@@ -298,6 +373,7 @@ export const BusinessOrdersPage: React.FC = () => {
   const hasActiveFilters =
     statusFilter !== 'all' ||
     paymentFilter !== 'all' ||
+    paymentMethodFilter !== 'all' ||
     deliveryFilter !== 'all' ||
     Boolean(debouncedSearch) ||
     Boolean(dateFrom) ||
@@ -367,9 +443,11 @@ export const BusinessOrdersPage: React.FC = () => {
     { id: 'Processing', label: `Processing (${summaryCounts.processingOrders})` },
     { id: 'Accepted', label: 'Accepted' },
     { id: 'Preparing', label: 'Preparing' },
-    { id: 'Ready for Pickup', label: 'Ready for Pickup' },
+    { id: 'Ready for Pickup', label: `Ready for Pickup (${summaryCounts.readyForPickupOrders})` },
+    { id: 'Ready for Dispatch', label: `Ready for Dispatch (${summaryCounts.readyForDeliveryOrders})` },
     { id: 'Ready', label: 'All Ready' },
     { id: 'Out for Delivery', label: 'Out for Delivery' },
+    { id: 'Delivery Issues', label: 'Delivery Issues' },
     { id: 'Completed', label: 'Completed' },
     { id: 'Cancelled', label: 'Cancelled' },
     { id: 'Rejected', label: `Rejected (${summaryCounts.rejectedOrders})` },
@@ -412,11 +490,10 @@ export const BusinessOrdersPage: React.FC = () => {
                 setStatusFilter(card.key);
                 setPage(1);
               }}
-              className={`text-left p-3.5 rounded-2xl border transition-all ${
-                active
-                  ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/25 shadow-xs'
-                  : 'border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:border-neutral-300 dark:hover:border-neutral-700'
-              }`}
+              className={`text-left p-3.5 rounded-2xl border transition-all ${active
+                ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/25 shadow-xs'
+                : 'border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:border-neutral-300 dark:hover:border-neutral-700'
+                }`}
             >
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[11px] font-semibold text-neutral-500 truncate">{card.label}</span>
@@ -475,11 +552,26 @@ export const BusinessOrdersPage: React.FC = () => {
             aria-label="Filter by payment status"
             className="lg:col-span-2 p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
           >
-            <option value="all">All Payments</option>
-            <option value="pending">Pending</option>
-            <option value="paid">Paid</option>
+            <option value="all">All Payment Statuses</option>
+            <option value="pending">Pending Collection / Unpaid</option>
+            <option value="paid">Paid / Collected</option>
             <option value="failed">Failed</option>
             <option value="refunded">Refunded</option>
+          </select>
+
+          <select
+            value={paymentMethodFilter}
+            onChange={e => {
+              setPaymentMethodFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by payment method"
+            className="lg:col-span-2 p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+          >
+            <option value="all">All Methods</option>
+            <option value="cod">Cash on Delivery (COD)</option>
+            <option value="pay_at_store">Pay at Store</option>
+            <option value="online">Online Payment</option>
           </select>
 
           <select
@@ -545,11 +637,10 @@ export const BusinessOrdersPage: React.FC = () => {
                   setStatusFilter(tab.id);
                   setPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-                  statusFilter === tab.id
-                    ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-xs'
-                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200 dark:hover:bg-neutral-700'
-                }`}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${statusFilter === tab.id
+                  ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-xs'
+                  : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200 dark:hover:bg-neutral-700'
+                  }`}
               >
                 {tab.label}
               </button>
@@ -626,7 +717,12 @@ export const BusinessOrdersPage: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-neutral-500">
-                    <span>{new Date(order.createdAt).toLocaleString()}</span>
+                    <span>Placed {new Date(order.createdAt).toLocaleString()}</span>
+                    {order.lastStatusUpdateAt && (
+                      <span className="text-[11px] text-neutral-400">
+                        · Updated {new Date(order.lastStatusUpdateAt).toLocaleString()}
+                      </span>
+                    )}
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getOrderStatusBadgeClasses(
                         order.orderStatus
@@ -641,6 +737,53 @@ export const BusinessOrdersPage: React.FC = () => {
                     >
                       {formatPaymentMethodLabel(order.paymentMethod)} · {order.paymentStatus}
                     </span>
+                    {order.cancellationRequest?.status && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${getCancellationStatusBadgeClasses(
+                          order.cancellationRequest.status
+                        )}`}
+                      >
+                        Cancel: {order.cancellationRequest.status}
+                      </span>
+                    )}
+                    {order.refundRequest?.status && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${getRefundStatusBadgeClasses(
+                          order.refundRequest.status
+                        )}`}
+                      >
+                        Refund: {order.refundRequest.status}
+                      </span>
+                    )}
+                    {order.deliveryFailure?.status && order.deliveryFailure.status !== 'none' && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${getDeliveryFailureBadgeClasses(
+                          order.deliveryFailure.status
+                        )}`}
+                      >
+                        {getDeliveryFailureStatusLabel(order.deliveryFailure.status)}
+                      </span>
+                    )}
+                    {order.deliveryType === 'pickup' && order.pickupOtp?.status && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${order.pickupOtp.status === 'verified'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : order.pickupOtp.status === 'locked'
+                            ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                            : order.pickupOtp.status === 'expired'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                          }`}
+                      >
+                        {order.pickupOtp.status === 'verified'
+                          ? 'OTP Verified'
+                          : order.pickupOtp.status === 'locked'
+                            ? 'OTP Locked'
+                            : order.pickupOtp.status === 'expired'
+                              ? 'OTP Expired'
+                              : 'OTP Active'}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -656,8 +799,8 @@ export const BusinessOrdersPage: React.FC = () => {
                         const variantLabel =
                           item.variantOptions && Object.keys(item.variantOptions).length > 0
                             ? Object.entries(item.variantOptions)
-                                .map(([k, v]) => `${k}: ${v}`)
-                                .join(' · ')
+                              .map(([k, v]) => `${k}: ${v}`)
+                              .join(' · ')
                             : item.variantName;
 
                         return (
@@ -713,14 +856,71 @@ export const BusinessOrdersPage: React.FC = () => {
                       <span className="capitalize">{order.deliveryType} Fulfilment</span>
                     </div>
 
-                    {order.deliveryType === 'delivery' && order.deliveryAddress ? (
-                      <p className="text-neutral-500 text-[11px]">
-                        {[order.deliveryAddress.street, order.deliveryAddress.city, order.deliveryAddress.postalCode]
-                          .filter(Boolean)
-                          .join(', ')}
-                      </p>
+                    {order.deliveryType === 'delivery' ? (
+                      <div className="space-y-1 text-[11px] text-neutral-500">
+                        {order.deliveryAddress ? (
+                          <p>
+                            {order.deliveryAddress.fullName ? `${order.deliveryAddress.fullName} · ` : ''}
+                            {[order.deliveryAddress.street, order.deliveryAddress.city, order.deliveryAddress.postalCode]
+                              .filter(Boolean)
+                              .join(', ')}
+                          </p>
+                        ) : (
+                          <p>Delivery order (address attached)</p>
+                        )}
+                        {getVerifiedDeliveryInstructions(order.deliveryDispatchSnapshot) && (
+                          <p className="text-sky-700 dark:text-sky-300 font-medium line-clamp-2">
+                            Delivery note: {getVerifiedDeliveryInstructions(order.deliveryDispatchSnapshot)}
+                          </p>
+                        )}
+                        {order.deliveryFulfillmentMode === 'third_party' ? (
+                          <p className="text-sky-700 dark:text-sky-300 font-medium">
+                            Partner: {order.thirdPartyDelivery?.providerLabel || 'Third-Party Courier'} (
+                            {order.thirdPartyDelivery?.status || 'requested'})
+                            {order.thirdPartyDelivery?.trackingReference
+                              ? ` · ${order.thirdPartyDelivery.trackingReference}`
+                              : ''}
+                          </p>
+                        ) : (
+                          <p className={order.deliveryAssignment ? 'text-emerald-700 dark:text-emerald-300 font-medium' : 'text-neutral-400'}>
+                            {order.deliveryAssignment
+                              ? `Assigned: ${order.deliveryAssignment.deliveryPersonName}`
+                              : 'Delivery staff: Unassigned'}
+                          </p>
+                        )}
+                        {order.outForDeliveryAt && (
+                          <p className="text-sky-600 dark:text-sky-400">
+                            Dispatched: {new Date(order.outForDeliveryAt).toLocaleString()}
+                          </p>
+                        )}
+                        {order.deliveredAt && (
+                          <p className="text-emerald-600 dark:text-emerald-400 font-medium">
+                            Delivered: {new Date(order.deliveredAt).toLocaleString()}
+                          </p>
+                        )}
+                      </div>
                     ) : (
-                      <p className="text-neutral-500 text-[11px]">Counter pickup by customer</p>
+                      <div className="space-y-1 text-[11px] text-neutral-500">
+                        <p>
+                          {formatPickupLocationAddress(order.pickupSnapshot) ||
+                            'Counter pickup by customer'}
+                        </p>
+                        {getVerifiedPickupInstructions(order.pickupSnapshot) && (
+                          <p className="text-amber-700 dark:text-amber-300 font-medium line-clamp-2">
+                            Pickup note: {getVerifiedPickupInstructions(order.pickupSnapshot)}
+                          </p>
+                        )}
+                        {order.readyForPickupAt && (
+                          <p className="text-sky-600 dark:text-sky-400">
+                            Ready: {new Date(order.readyForPickupAt).toLocaleString()}
+                          </p>
+                        )}
+                        {order.pickedUpAt && (
+                          <p className="text-emerald-600 dark:text-emerald-400 font-medium">
+                            Picked up: {new Date(order.pickedUpAt).toLocaleString()}
+                          </p>
+                        )}
+                      </div>
                     )}
 
                     <div className="pt-2 flex justify-between font-bold text-sm text-neutral-900 dark:text-white border-t border-neutral-100 dark:border-neutral-800">
@@ -748,15 +948,14 @@ export const BusinessOrdersPage: React.FC = () => {
                         type="button"
                         disabled={isBusy}
                         onClick={() => executeAction(order, action)}
-                        className={`px-3.5 py-1.5 rounded-lg font-semibold text-xs transition-colors disabled:opacity-50 ${
-                          action.tone === 'emerald'
-                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                            : action.tone === 'red'
-                              ? 'bg-red-100 hover:bg-red-200 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                              : action.tone === 'amber'
-                                ? 'bg-amber-500 hover:bg-amber-600 text-black'
-                                : 'bg-sky-600 hover:bg-sky-700 text-white'
-                        }`}
+                        className={`px-3.5 py-1.5 rounded-lg font-semibold text-xs transition-colors disabled:opacity-50 ${action.tone === 'emerald'
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : action.tone === 'red'
+                            ? 'bg-red-100 hover:bg-red-200 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                            : action.tone === 'amber'
+                              ? 'bg-amber-500 hover:bg-amber-600 text-black'
+                              : 'bg-sky-600 hover:bg-sky-700 text-white'
+                          }`}
                       >
                         {isBusy ? 'Updating...' : action.label}
                       </button>
@@ -802,12 +1001,14 @@ export const BusinessOrdersPage: React.FC = () => {
       {selectedOrder && (
         <MerchantOrderDetailModal
           order={selectedOrder}
+          deliveryPersonnel={deliveryPersonnel}
           busy={busyOrderId === selectedOrder._id}
           onClose={() => setSelectedOrder(null)}
           onTriggerAction={executeAction}
           onRecordProgress={handleRecordProgress}
           onConfirmOfflinePayment={handleConfirmOfflinePayment}
           onUpdatePaymentOutcome={handleUpdatePaymentOutcome}
+          onOrderUpdated={syncUpdatedOrder}
         />
       )}
 
@@ -874,27 +1075,98 @@ export const BusinessOrdersPage: React.FC = () => {
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs">
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 p-6 space-y-4 shadow-2xl">
             <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-              Complete Order #{completeConfirmTarget.orderNumber}?
+              {completeConfirmTarget.deliveryType === 'pickup'
+                ? `Verify Pickup OTP — Order #${completeConfirmTarget.orderNumber}`
+                : `Complete Order #${completeConfirmTarget.orderNumber}?`}
             </h3>
             <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
               {completeConfirmTarget.deliveryType === 'pickup'
-                ? 'Confirm that the customer has picked up this order at your counter. Marking completed does not automatically mark unpaid payments as paid.'
+                ? 'Enter the 6-digit Pickup OTP provided by the customer to verify handover. This does not automatically mark unpaid payments as paid.'
                 : 'Confirm that this delivery order has been handed over to the customer. Marking completed does not automatically mark COD payment as paid.'}
             </p>
+            {completeConfirmError && (
+              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs">
+                {completeConfirmError}
+              </div>
+            )}
+            {completeConfirmTarget.deliveryType === 'pickup' && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                    6-Digit Customer Pickup OTP *
+                  </label>
+                  {completeConfirmTarget.pickupOtp && (
+                    <span className="text-[10px] text-neutral-500">
+                      Attempts left:{' '}
+                      {completeConfirmTarget.pickupOtp.remainingAttempts ??
+                        completeConfirmTarget.pickupOtp.maxAttempts ??
+                        5}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pickupOtpInput}
+                  onChange={e =>
+                    setPickupOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                  }
+                  placeholder="Enter 6-digit OTP"
+                  disabled={completeConfirmBusy}
+                  className="w-full px-3 py-2 text-sm font-mono tracking-widest rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                {completeConfirmTarget.deliveryType === 'pickup'
+                  ? 'Handover Note (Optional)'
+                  : 'Completion Note (Optional)'}
+              </label>
+              <input
+                type="text"
+                maxLength={300}
+                value={handoverNote}
+                onChange={e => setHandoverNote(e.target.value)}
+                disabled={completeConfirmBusy}
+                placeholder={
+                  completeConfirmTarget.deliveryType === 'pickup'
+                    ? 'e.g. Verified Order ID & handed bags at counter'
+                    : 'e.g. Delivered cleanly at door'
+                }
+                className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setCompleteConfirmTarget(null)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-neutral-500"
+                disabled={completeConfirmBusy}
+                onClick={() => {
+                  setCompleteConfirmTarget(null);
+                  setHandoverNote('');
+                  setPickupOtpInput('');
+                  setCompleteConfirmError(null);
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-neutral-500 disabled:opacity-45"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={
+                  completeConfirmBusy ||
+                  (completeConfirmTarget.deliveryType === 'pickup' &&
+                    !/^\d{6}$/.test(pickupOtpInput.trim()))
+                }
                 onClick={handleConfirmComplete}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs disabled:opacity-45"
               >
-                Yes, Mark Completed
+                {completeConfirmBusy
+                  ? 'Verifying...'
+                  : completeConfirmTarget.deliveryType === 'pickup'
+                    ? 'Verify OTP & Complete'
+                    : 'Yes, Mark Completed'}
               </button>
             </div>
           </div>

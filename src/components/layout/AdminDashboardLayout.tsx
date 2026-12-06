@@ -14,6 +14,10 @@ import {
   X,
   ArrowLeft,
   LogOut,
+  RotateCcw,
+  Percent,
+  Landmark,
+  FileText,
 } from 'lucide-react';
 
 export const AdminDashboardLayout: React.FC = () => {
@@ -26,6 +30,10 @@ export const AdminDashboardLayout: React.FC = () => {
     { label: 'Manage Businesses', icon: Store, path: '/admin/businesses' },
     { label: 'Manage Users', icon: Users, path: '/admin/users' },
     { label: 'Platform Orders', icon: ShoppingBag, path: '/admin/orders' },
+    { label: 'Refund Management', icon: RotateCcw, path: '/admin/refunds' },
+    { label: 'Commissions', icon: Percent, path: '/admin/commissions' },
+    { label: 'Settlements', icon: Landmark, path: '/admin/settlements' },
+    { label: 'Invoices & Receipts', icon: FileText, path: '/admin/documents' },
     { label: 'Review Moderation', icon: Star, path: '/admin/reviews' },
     { label: 'Categories', icon: Tags, path: '/admin/categories' },
     { label: 'Settings', icon: Settings, path: '/admin/settings' },

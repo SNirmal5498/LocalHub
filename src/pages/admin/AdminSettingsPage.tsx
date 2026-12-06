@@ -248,7 +248,8 @@ export const AdminSettingsPage: React.FC = () => {
                               ...prev,
                               commissionBasis: e.target.value as
                                 | 'order_total'
-                                | 'product_subtotal_after_discount',
+                                | 'product_subtotal_after_discount'
+                                | 'subtotal_minus_discount_plus_tax',
                             }
                           : prev
                       )
@@ -258,6 +259,9 @@ export const AdminSettingsPage: React.FC = () => {
                     <option value="order_total">Full Eligible Order Total</option>
                     <option value="product_subtotal_after_discount">
                       Product Subtotal After Discounts (Excl. Delivery)
+                    </option>
+                    <option value="subtotal_minus_discount_plus_tax">
+                      Subtotal − Discounts + Taxes (Excl. Delivery)
                     </option>
                   </select>
                 </div>

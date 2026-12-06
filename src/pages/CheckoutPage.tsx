@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -9,8 +9,13 @@ import {
   CheckoutQuoteResult,
   DeliveryEvaluation,
   Offer,
+  OnlinePaymentSession,
+  Order,
+  PaymentGatewayConfigStatus,
+  ThirdPartyQuotePreview,
   UserAddress,
 } from '../types/index.js';
+import { OnlinePaymentModal } from '../components/payments/OnlinePaymentModal.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { AddressFormCard } from '../components/common/AddressFormCard.js';
 import { formatAddressLines } from '../utils/addressValidation.js';
@@ -35,9 +40,17 @@ import {
   Briefcase,
   MapPinned,
   AlertTriangle,
+  CreditCard,
   X,
 } from 'lucide-react';
 import { formatCurrency } from '../utils/currency.js';
+import {
+  formatPickupLocationAddress,
+  formatWeeklyOpeningHours,
+  getTodayOpeningHoursLabel,
+  getVerifiedDeliveryInstructions,
+  getVerifiedPickupInstructions,
+} from '../utils/pickupDisplay.js';
 
 export const CheckoutPage: React.FC = () => {
   const {
@@ -65,10 +78,13 @@ export const CheckoutPage: React.FC = () => {
     removeCoupon,
     revalidateCartDiscounts,
     total,
-    clearCart,
+    getCartMutationEpoch,
+    completeOrderCartClearance,
   } = useCart();
   const { user, updateUser } = useAuth();
   const navigate = useNavigate();
+  const submittingOrderRef = useRef(false);
+  const idempotencyRef = useRef<{ signature: string; key: string } | null>(null);
 
   const [savedAddresses, setSavedAddresses] = useState<UserAddress[]>(() =>
     Array.isArray(user?.addresses) ? user!.addresses : []
@@ -90,12 +106,23 @@ export const CheckoutPage: React.FC = () => {
     savedAddresses.find(a => a._id && a._id === selectedAddressId) || null;
 
   const [deliveryType, setDeliveryType] = useState<'delivery' | 'pickup'>('pickup');
+  const [deliveryFulfillmentMode, setDeliveryFulfillmentMode] = useState<'merchant' | 'third_party'>('merchant');
+  const [thirdPartyQuote, setThirdPartyQuote] = useState<ThirdPartyQuotePreview | null>(null);
+  const [thirdPartyLoading, setThirdPartyLoading] = useState(false);
+  const [thirdPartyError, setThirdPartyError] = useState<string | null>(null);
+  const [thirdPartyRetryTick, setThirdPartyRetryTick] = useState(0);
   const [customerName, setCustomerName] = useState(
     () => selectedAddress?.fullName || user?.name || ''
   );
   const [phone, setPhone] = useState(() => selectedAddress?.phone || user?.phone || '');
   const [notes, setNotes] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'pay_at_store'>('pay_at_store');
+  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'pay_at_store' | 'online'>('pay_at_store');
+  const [paymentGatewayConfig, setPaymentGatewayConfig] = useState<PaymentGatewayConfigStatus | null>(null);
+  const [pendingOnlinePayment, setPendingOnlinePayment] = useState<{
+    order: Order;
+    session: OnlinePaymentSession | null;
+    error?: string | null;
+  } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -149,14 +176,21 @@ export const CheckoutPage: React.FC = () => {
         const supportsDelivery = fetched.deliveryAvailable !== false;
         if (!supportsPickup && supportsDelivery) {
           setDeliveryType('delivery');
-          setPaymentMethod('cod');
+          setPaymentMethod(prev => (prev === 'online' ? 'online' : 'cod'));
         } else if (supportsPickup && !supportsDelivery) {
           setDeliveryType('pickup');
-          setPaymentMethod('pay_at_store');
+          setPaymentMethod(prev => (prev === 'online' ? 'online' : 'pay_at_store'));
         }
+        setDeliveryFulfillmentMode('merchant');
+        setThirdPartyQuote(null);
       }
     }
     loadBusiness();
+    api.getPaymentConfigStatus().then(cfgRes => {
+      if (active && cfgRes.success && cfgRes.data) {
+        setPaymentGatewayConfig(cfgRes.data as PaymentGatewayConfigStatus);
+      }
+    });
     return () => {
       active = false;
     };
@@ -213,10 +247,15 @@ export const CheckoutPage: React.FC = () => {
     }
   }, [savedAddresses, selectedAddressId]);
 
-  const isPickupSupported = business ? business.pickupAvailable !== false : true;
-  const isDeliverySupported = business ? business.deliveryAvailable !== false : true;
+  const isPickupSupported = Boolean(business && business.pickupAvailable !== false);
+  const isDeliverySupported = Boolean(business && business.deliveryAvailable !== false);
   const hasAnyFulfillment = isPickupSupported || isDeliverySupported;
   const isBusinessActive = business ? business.status === 'active' : true;
+  const pickupAddressText = formatPickupLocationAddress(business);
+  const todayPickupHours = getTodayOpeningHoursLabel(business?.openingHours);
+  const weeklyPickupHours = formatWeeklyOpeningHours(business?.openingHours);
+  const pickupInstructionsText = getVerifiedPickupInstructions(business);
+  const deliveryInstructionsText = getVerifiedDeliveryInstructions(business);
 
   const cartItemsSignature = items
     .map(i => `${i.product._id}:${i.variant?._id || ''}:${i.quantity}`)
@@ -224,7 +263,76 @@ export const CheckoutPage: React.FC = () => {
   const selectedAddressSignature = selectedAddress
     ? `${selectedAddress._id || ''}|${selectedAddress.postalCode || ''}|${selectedAddress.area || ''}|${selectedAddress.city || ''}|${selectedAddress.street || ''}|${selectedAddress.latitude ?? ''}|${selectedAddress.longitude ?? ''}`
     : '';
-  const quoteContextKey = `${businessId || ''}|${cartItemsSignature}|${deliveryType}|${selectedAddressSignature}|${couponCode || ''}`;
+  const quoteContextKey = `${businessId || ''}|${cartItemsSignature}|${deliveryType}|${deliveryFulfillmentMode}|${selectedAddressSignature}|${couponCode || ''}`;
+
+  // Fetch third-party delivery serviceability & quote only when enabled by merchant and delivery address chosen
+  useEffect(() => {
+    if (
+      !businessId ||
+      businessLoading ||
+      deliveryType !== 'delivery' ||
+      !business?.deliveryConfig?.thirdPartyDeliveryEnabled ||
+      !selectedAddress?._id
+    ) {
+      setThirdPartyQuote(null);
+      setThirdPartyLoading(false);
+      setThirdPartyError(null);
+      if (deliveryFulfillmentMode !== 'merchant') {
+        setDeliveryFulfillmentMode('merchant');
+      }
+      return;
+    }
+
+    let active = true;
+    setThirdPartyLoading(true);
+    setThirdPartyError(null);
+    const itemsCount = items.reduce((sum, i) => sum + Math.max(1, i.quantity || 1), 0);
+    const timer = setTimeout(async () => {
+      try {
+        const tpRes = await api.getThirdPartyDeliveryQuote({
+          businessId,
+          addressId: selectedAddress._id,
+          subtotal,
+          itemsCount,
+        });
+        if (!active) return;
+        setThirdPartyLoading(false);
+        if (tpRes.success && tpRes.data) {
+          const parsed = tpRes.data as ThirdPartyQuotePreview;
+          setThirdPartyQuote(parsed);
+          setThirdPartyError(null);
+          if (!parsed.available || !parsed.serviceable) {
+            setDeliveryFulfillmentMode('merchant');
+          }
+        } else {
+          setThirdPartyQuote(null);
+          setThirdPartyError(tpRes.message || 'Unable to verify third-party delivery partner.');
+          setDeliveryFulfillmentMode('merchant');
+        }
+      } catch {
+        if (!active) return;
+        setThirdPartyLoading(false);
+        setThirdPartyQuote(null);
+        setThirdPartyError('Network error while checking delivery partner availability.');
+        setDeliveryFulfillmentMode('merchant');
+      }
+    }, 180);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    businessId,
+    businessLoading,
+    business?.deliveryConfig?.thirdPartyDeliveryEnabled,
+    deliveryType,
+    selectedAddress?._id,
+    selectedAddressSignature,
+    subtotal,
+    items.length,
+    thirdPartyRetryTick,
+  ]);
 
   // Live backend delivery coverage & authoritative checkout quote whenever cart, selected address, or fulfillment mode changes
   useEffect(() => {
@@ -278,12 +386,20 @@ export const CheckoutPage: React.FC = () => {
         const evalData = res.data as DeliveryEvaluation;
         setDeliveryEval(evalData);
 
-        if (user && (deliveryType === 'pickup' || evalData.deliverable)) {
+        const isThirdPartyReady = Boolean(
+          deliveryType === 'delivery' &&
+            deliveryFulfillmentMode === 'third_party' &&
+            thirdPartyQuote?.available &&
+            thirdPartyQuote?.serviceable
+        );
+
+        if (user && (deliveryType === 'pickup' || evalData.deliverable || isThirdPartyReady)) {
           setQuoteLoading(true);
           const qRes = await api.getCheckoutQuote({
             businessId,
             items: quoteItems,
             deliveryType,
+            deliveryFulfillmentMode: deliveryType === 'delivery' ? deliveryFulfillmentMode : 'merchant',
             deliveryAddressId: deliveryType === 'delivery' ? selectedAddress?._id || null : null,
             deliveryAddress: null,
             couponCode: couponCode || null,
@@ -351,6 +467,10 @@ export const CheckoutPage: React.FC = () => {
     user?._id,
     cartItemsSignature,
     deliveryType,
+    deliveryFulfillmentMode,
+    thirdPartyQuote?.available,
+    thirdPartyQuote?.serviceable,
+    thirdPartyQuote?.quoteId,
     selectedAddress?._id,
     selectedAddressSignature,
     couponCode,
@@ -380,8 +500,79 @@ export const CheckoutPage: React.FC = () => {
   const minimumOrderShortfall =
     minimumOrderStatus?.shortfallAmount ?? deliveryEval?.shortfallForMinOrder ?? 0;
 
+  const isThirdPartyDeliverable = Boolean(
+    deliveryType === 'delivery' &&
+      deliveryFulfillmentMode === 'third_party' &&
+      thirdPartyQuote?.available &&
+      thirdPartyQuote?.serviceable
+  );
+  const quotedPayOpts = backendQuote?.paymentOptions;
+  const fallbackOnlineEligible = Boolean(paymentGatewayConfig?.configured);
+  const effectiveQuoteTotal = computedPayableTotal ?? subtotal;
+  const rawMaxCod = Number(business?.paymentSettings?.maxCodOrderAmount);
+  const hasMaxCod = Number.isFinite(rawMaxCod) && rawMaxCod > 0;
+  const isOnlineEligible = quotedPayOpts ? quotedPayOpts.online.eligible : fallbackOnlineEligible;
+  const isCodEligible = quotedPayOpts
+    ? quotedPayOpts.cod.eligible
+    : Boolean(
+        deliveryType === 'delivery' &&
+          isDeliverySupported &&
+          business?.paymentSettings?.codEnabled !== false &&
+          (deliveryFulfillmentMode !== 'third_party' ||
+            business?.paymentSettings?.allowCodWithThirdParty !== false) &&
+          (!hasMaxCod || effectiveQuoteTotal <= rawMaxCod)
+      );
+  const isPayAtStoreEligible = quotedPayOpts
+    ? quotedPayOpts.pay_at_store.eligible
+    : Boolean(
+        deliveryType === 'pickup' &&
+          isPickupSupported &&
+          business?.paymentSettings?.payAtStoreEnabled !== false
+      );
+  const hasAnyPaymentOption =
+    isOnlineEligible ||
+    (deliveryType === 'delivery' ? isCodEligible : isPayAtStoreEligible);
+  const isSelectedPaymentEligible =
+    (paymentMethod === 'online' && isOnlineEligible) ||
+    (paymentMethod === 'cod' && isCodEligible) ||
+    (paymentMethod === 'pay_at_store' && isPayAtStoreEligible);
+  const blockedByPaymentAvailability = !hasAnyPaymentOption || !isSelectedPaymentEligible;
+
+  useEffect(() => {
+    if (businessLoading) return;
+    if (paymentMethod === 'cod' && !isCodEligible) {
+      if (deliveryType === 'pickup' && isPayAtStoreEligible) {
+        setPaymentMethod('pay_at_store');
+      } else if (isOnlineEligible) {
+        setPaymentMethod('online');
+      }
+    } else if (paymentMethod === 'pay_at_store' && !isPayAtStoreEligible) {
+      if (deliveryType === 'delivery' && isCodEligible) {
+        setPaymentMethod('cod');
+      } else if (isOnlineEligible) {
+        setPaymentMethod('online');
+      }
+    } else if (paymentMethod === 'online' && !isOnlineEligible) {
+      if (deliveryType === 'delivery' && isCodEligible) {
+        setPaymentMethod('cod');
+      } else if (deliveryType === 'pickup' && isPayAtStoreEligible) {
+        setPaymentMethod('pay_at_store');
+      }
+    }
+  }, [
+    businessLoading,
+    deliveryType,
+    isCodEligible,
+    isPayAtStoreEligible,
+    isOnlineEligible,
+    paymentMethod,
+  ]);
   const blockedByDeliveryAvailability =
-    deliveryType === 'delivery' && Boolean(deliveryEval) && !deliveryEval!.deliverable;
+    deliveryType === 'delivery' &&
+    (deliveryFulfillmentMode === 'third_party'
+      ? Boolean(thirdPartyQuote && (!thirdPartyQuote.available || !thirdPartyQuote.serviceable)) ||
+        (!thirdPartyLoading && !thirdPartyQuote)
+      : Boolean(deliveryEval) && !deliveryEval!.deliverable);
   const blockedByMinimumOrder = requiredMinimumAmount > 0 && !meetsMinimumOrder;
   const blockedByDeliveryRule =
     blockedByDeliveryAvailability || (deliveryType === 'delivery' && blockedByMinimumOrder);
@@ -511,7 +702,7 @@ export const CheckoutPage: React.FC = () => {
     );
   }
 
-  if (items.length === 0) {
+  if (items.length === 0 && !pendingOnlinePayment) {
     return (
       <div className="max-w-xl mx-auto py-20 px-4 text-center space-y-4">
         <div className="w-16 h-16 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center mx-auto text-neutral-400">
@@ -535,6 +726,9 @@ export const CheckoutPage: React.FC = () => {
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingOrderRef.current || loading) {
+      return;
+    }
     if (!user) {
       setError('Please sign in to place an order.');
       navigate('/login?redirect=/checkout');
@@ -583,8 +777,13 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
-    if (deliveryType === 'delivery' && deliveryEval && !deliveryEval.deliverable) {
+    if (deliveryType === 'delivery' && deliveryFulfillmentMode === 'merchant' && deliveryEval && !deliveryEval.deliverable) {
       setError(deliveryEval.message);
+      return;
+    }
+
+    if (deliveryType === 'delivery' && deliveryFulfillmentMode === 'third_party' && (!thirdPartyQuote?.available || !thirdPartyQuote?.serviceable)) {
+      setError(thirdPartyQuote?.message || 'Third-party delivery is currently unavailable for this address.');
       return;
     }
 
@@ -607,6 +806,14 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
+    if (blockedByPaymentAvailability) {
+      const ineligibleMsg =
+        quotedPayOpts?.[paymentMethod]?.reason ||
+        'Selected payment method is not available for this store or fulfilment option.';
+      setError(ineligibleMsg);
+      return;
+    }
+
     if (!backendQuote) {
       setError(quoteError || 'Unable to verify server pricing breakdown. Please wait or resolve cart issues.');
       return;
@@ -623,20 +830,24 @@ export const CheckoutPage: React.FC = () => {
       totalAmount: backendQuote.totalAmount,
     };
 
+    const orderedItemsPayload = items.map(item => ({
+      productId: item.product._id,
+      variantId: item.variant?._id || null,
+      quantity: item.quantity,
+    }));
+
     const orderPayload = {
       businessId,
-      items: items.map(item => ({
-        productId: item.product._id,
-        variantId: item.variant?._id || null,
-        quantity: item.quantity,
-      })),
+      items: orderedItemsPayload,
       deliveryType,
+      deliveryFulfillmentMode: deliveryType === 'delivery' ? deliveryFulfillmentMode : 'merchant',
       deliveryAddressId: deliveryType === 'delivery' ? selectedAddress!._id! : null,
       deliveryAddress: null,
       phone: effectivePhone,
       notes: notes.trim(),
       paymentMethod,
       couponCode: couponCode || null,
+      clearPurchasedFromCart: true,
       expectedPricing: {
         subtotal: confirmed.subtotal,
         discount: confirmed.discount,
@@ -646,12 +857,55 @@ export const CheckoutPage: React.FC = () => {
       },
     };
 
-    const res = await api.createOrder(orderPayload);
-    setLoading(false);
+    const submissionSignature = JSON.stringify({
+      userId: user._id,
+      ...orderPayload,
+    });
+    if (!idempotencyRef.current || idempotencyRef.current.signature !== submissionSignature) {
+      const generatedKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `lh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      idempotencyRef.current = { signature: submissionSignature, key: generatedKey };
+    }
+    const idempotencyKey = idempotencyRef.current.key;
+    const submitEpoch = getCartMutationEpoch();
 
-    if (res.success && res.data) {
-      clearCart();
-      navigate(`/order-success/${res.data._id}`);
+    submittingOrderRef.current = true;
+    setLoading(true);
+    setError(null);
+
+    let res: Awaited<ReturnType<typeof api.checkoutOrder>>;
+    try {
+      res = await api.checkoutOrder(orderPayload, idempotencyKey);
+    } finally {
+      submittingOrderRef.current = false;
+      setLoading(false);
+    }
+
+    if (res.success && res.data?.order) {
+      idempotencyRef.current = null;
+      const createdOrder = res.data.order as Order;
+      const paymentSession = (res.data.paymentSession || null) as OnlinePaymentSession | null;
+      const sessionError = (res.data.paymentSessionError || null) as string | null;
+
+      completeOrderCartClearance({
+        orderedItems: orderedItemsPayload,
+        orderBusinessId: String(createdOrder.business || businessId),
+        submitEpoch,
+        updatedServerCart: res.updatedCart,
+        idempotentReplay: Boolean(res.idempotentReplay),
+      });
+
+      if (createdOrder.paymentMethod === 'online') {
+        setPendingOnlinePayment({
+          order: createdOrder,
+          session: paymentSession,
+          error: sessionError,
+        });
+      } else {
+        navigate(`/order-success/${createdOrder._id}`);
+      }
     } else if (res.code === 'PRICE_CHANGE_CONFIRMATION_REQUIRED' && res.data?.updatedPricing) {
       const updated = res.data.updatedPricing;
       setPriceChangeDiffs(Array.isArray(res.data.changes) ? res.data.changes : []);
@@ -677,7 +931,7 @@ export const CheckoutPage: React.FC = () => {
       );
     } else {
       const msg = res.message || 'Failed to place order.';
-      if (couponCode && /coupon|offer|expired|minimum|limit|paused|eligible/i.test(msg)) {
+      if (couponCode && /coupon|offer|expired|limit|paused|eligible/i.test(msg) && res.code !== 'MINIMUM_ORDER_NOT_MET') {
         removeCoupon();
         await revalidateCartDiscounts();
         setPriceConfirmationRequired(true);
@@ -687,6 +941,15 @@ export const CheckoutPage: React.FC = () => {
       } else if (res.code === 'CROSS_MERCHANT_CHECKOUT_REJECTED' || res.code === 'LEGACY_MULTI_MERCHANT_CART') {
         await refreshCartFromServer();
         setError(msg);
+      } else if (res.code === 'CHECKOUT_IN_PROGRESS') {
+        setError(`${msg} Do not reload — your cart has not been cleared.`);
+      } else if (!res.status && /network/i.test(msg)) {
+        setError(
+          'Network connection was interrupted while placing your order. Click Place Order again to safely retry without duplicate orders.'
+        );
+      } else if (/stock|unavailable|no longer available/i.test(msg)) {
+        await revalidateCartDiscounts();
+        setError(`${msg} Please review your cart quantities before retrying.`);
       } else {
         setError(msg);
       }
@@ -717,7 +980,10 @@ export const CheckoutPage: React.FC = () => {
         </h1>
         <p className="text-xs sm:text-sm text-neutral-500 mt-1 flex flex-wrap items-center gap-2">
           <span>
-            Ordering from: <span className="font-semibold text-neutral-800 dark:text-neutral-200">{businessName}</span>
+            Ordering from:{' '}
+            <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+              {businessName || pendingOnlinePayment?.order.businessName || 'Local Store'}
+            </span>
           </span>
           <span className="text-[11px] px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-medium">
             One merchant per checkout
@@ -732,6 +998,7 @@ export const CheckoutPage: React.FC = () => {
         </div>
       )}
 
+      {items.length > 0 && (
       <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Left Form: Delivery, Contact, Payment */}
         <div className="lg:col-span-7 space-y-6">
@@ -772,7 +1039,8 @@ export const CheckoutPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setDeliveryType('pickup');
-                        setPaymentMethod('pay_at_store');
+                        setDeliveryFulfillmentMode('merchant');
+                        setPaymentMethod(prev => (prev === 'online' ? 'online' : 'pay_at_store'));
                       }}
                       className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all ${
                         deliveryType === 'pickup'
@@ -782,11 +1050,16 @@ export const CheckoutPage: React.FC = () => {
                     >
                       <Store className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                       <div>
-                        <h4 className="font-bold text-xs text-neutral-900 dark:text-white">
-                          Store Pickup
-                        </h4>
+                        <div className="flex items-center gap-2">
+                          <h4 className="font-bold text-xs text-neutral-900 dark:text-white">
+                            Store Pickup
+                          </h4>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">
+                            ₹0 Fee
+                          </span>
+                        </div>
                         <p className="text-[11px] text-neutral-500 mt-0.5">
-                          Ready in ~20-30 mins at counter. No wait.
+                          Collect directly at store counter. No delivery address needed.
                         </p>
                       </div>
                     </button>
@@ -797,7 +1070,7 @@ export const CheckoutPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setDeliveryType('delivery');
-                        setPaymentMethod('cod');
+                        setPaymentMethod(prev => (prev === 'online' ? 'online' : 'cod'));
                       }}
                       className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all ${
                         deliveryType === 'delivery'
@@ -832,9 +1105,91 @@ export const CheckoutPage: React.FC = () => {
             )}
           </div>
 
+          {/* Verified Store Pickup Details (when Pickup is chosen) */}
+          {hasAnyFulfillment && deliveryType === 'pickup' && isPickupSupported && business && (
+            <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
+                    <Store className="w-4 h-4 text-amber-500" /> 2. Verified Pickup Location &amp; Hours
+                  </h3>
+                  <p className="text-[11px] text-neutral-500 mt-0.5">
+                    No delivery address is required and zero delivery charge applies.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 text-[11px] font-bold">
+                  Store Verified
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700/60 space-y-1">
+                  <span className="text-[10px] uppercase font-bold text-neutral-400 flex items-center gap-1">
+                    <MapPin className="w-3 h-3 text-amber-500" /> Pickup Address
+                  </span>
+                  <p className="font-bold text-neutral-900 dark:text-white">{business.name}</p>
+                  <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                    {pickupAddressText || 'Registered store location'}
+                  </p>
+                  {business.phone && (
+                    <p className="text-[11px] text-neutral-500 flex items-center gap-1 pt-0.5">
+                      <Phone className="w-3 h-3" /> {business.phone}
+                    </p>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700/60 space-y-1.5">
+                  <span className="text-[10px] uppercase font-bold text-neutral-400 flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-amber-500" /> Pickup Operating Hours
+                  </span>
+                  <p className="font-semibold text-neutral-900 dark:text-white">
+                    Today ({todayPickupHours.dayLabel}): {todayPickupHours.scheduleLabel}
+                  </p>
+                  {weeklyPickupHours.length > 0 && (
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-neutral-500 pt-1 border-t border-neutral-200/70 dark:border-neutral-700/70">
+                      {weeklyPickupHours.map(h => (
+                        <div key={h.day} className="flex justify-between">
+                          <span className="font-semibold">{h.label}:</span>
+                          <span>{h.schedule}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/40 text-xs space-y-1">
+                <span className="font-bold text-neutral-900 dark:text-white block">
+                  Merchant Pickup Instructions
+                </span>
+                <p className="text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                  {pickupInstructionsText ||
+                    'Collect your order from the main store counter once it is marked Ready for Pickup. Keep your Order ID ready.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Delivery Address Selection (when Delivery is chosen) */}
           {hasAnyFulfillment && deliveryType === 'delivery' && isDeliverySupported && (
             <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-4">
+              {business && (pickupAddressText || deliveryInstructionsText) && (
+                <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200/70 dark:border-sky-900/40 text-xs space-y-1">
+                  <span className="font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 text-amber-500" /> Merchant-Managed Delivery
+                  </span>
+                  {pickupAddressText && (
+                    <p className="text-[11px] text-neutral-600 dark:text-neutral-300">
+                      Dispatched from {business.name} ({pickupAddressText})
+                    </p>
+                  )}
+                  {deliveryInstructionsText && (
+                    <p className="text-[11px] text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                      <strong>Delivery Instructions:</strong> {deliveryInstructionsText}
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
@@ -1084,14 +1439,20 @@ export const CheckoutPage: React.FC = () => {
                             <span className="inline-flex items-center gap-1.5">
                               <CheckCircle2 className="w-4 h-4 shrink-0" />
                               {deliveryEval.matchedZone
-                                ? `Zone Matched: ${deliveryEval.matchedZone.name}`
+                                ? `Zone Matched: ${deliveryEval.matchedZone.name}${deliveryEval.matchedBy ? ` (${deliveryEval.matchedBy})` : ''}`
                                 : 'Local Delivery Covered'}
                             </span>
                             <span className="inline-flex items-center gap-1 text-[11px]">
                               <Clock className="w-3.5 h-3.5" />
-                              {deliveryEval.estimatedDeliveryTime}
+                              {deliveryEval.estimateDisplay ||
+                                (deliveryEval.estimatedDeliveryTime
+                                  ? `Estimated delivery: ${deliveryEval.estimatedDeliveryTime} (approx.)`
+                                  : 'Estimate not configured')}
                             </span>
                           </div>
+                          {deliveryEval.estimateDisclaimer && (
+                            <p className="text-[10px] opacity-85">{deliveryEval.estimateDisclaimer}</p>
+                          )}
                           <p className="text-[11px] opacity-90">{deliveryEval.ruleDescription}</p>
                           {deliveryEval.amountToFreeDelivery !== null &&
                             deliveryEval.amountToFreeDelivery > 0 && (
@@ -1127,6 +1488,92 @@ export const CheckoutPage: React.FC = () => {
                         </div>
                       )
                     ) : null
+                  )}
+
+                  {/* Third-Party Courier Delivery Option (only shown when merchant opted in and provider is available/checking) */}
+                  {selectedAddress &&
+                    business?.deliveryConfig?.thirdPartyDeliveryEnabled &&
+                    (thirdPartyLoading || thirdPartyError || thirdPartyQuote?.available) && (
+                    <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-800/40 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-neutral-900 dark:text-white">
+                          Choose Delivery Option
+                        </span>
+                        {thirdPartyLoading && (
+                          <span className="text-[11px] text-neutral-400">Checking partner quote...</span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setDeliveryFulfillmentMode('merchant')}
+                          className={`p-3 rounded-xl border text-left transition-all text-xs ${
+                            deliveryFulfillmentMode === 'merchant'
+                              ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-950/20'
+                              : 'border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900'
+                          }`}
+                        >
+                          <span className="font-bold text-neutral-900 dark:text-white block">
+                            Store Local Delivery
+                          </span>
+                          <span className="text-[11px] text-neutral-500 block mt-0.5">
+                            {deliveryEval
+                              ? deliveryEval.deliverable
+                                ? `${deliveryEval.finalDeliveryFee === 0 ? 'FREE' : formatCurrency(deliveryEval.finalDeliveryFee)} · ${deliveryEval.estimatedDeliveryTime || 'Store schedule'}`
+                                : 'Outside store local zone'
+                              : 'Managed by merchant staff'}
+                          </span>
+                        </button>
+
+                        {thirdPartyQuote?.available && thirdPartyQuote.serviceable ? (
+                          <button
+                            type="button"
+                            onClick={() => setDeliveryFulfillmentMode('third_party')}
+                            className={`p-3 rounded-xl border text-left transition-all text-xs ${
+                              deliveryFulfillmentMode === 'third_party'
+                                ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/25'
+                                : 'border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-bold text-neutral-900 dark:text-white truncate">
+                                {thirdPartyQuote.providerLabel || 'Third-Party Partner'}
+                              </span>
+                              {thirdPartyQuote.isMockAdapter && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 text-[9px] font-bold">
+                                  Test
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold block mt-0.5">
+                              {formatCurrency(thirdPartyQuote.deliveryCharge || 0)}
+                              {thirdPartyQuote.estimatedDeliveryTime
+                                ? ` · ${thirdPartyQuote.estimatedDeliveryTime}`
+                                : ''}
+                            </span>
+                          </button>
+                        ) : thirdPartyError ? (
+                          <div className="p-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 text-[11px] text-red-700 dark:text-red-300 space-y-1.5">
+                            <p>{thirdPartyError}</p>
+                            <button
+                              type="button"
+                              onClick={() => setThirdPartyRetryTick(c => c + 1)}
+                              className="px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-900 border border-red-200 dark:border-red-800 font-bold text-red-700 dark:text-red-300"
+                            >
+                              Retry Partner Check
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="p-3 rounded-xl border border-dashed border-neutral-200 dark:border-neutral-700 text-[11px] text-neutral-500 flex items-center">
+                            {thirdPartyLoading
+                              ? 'Checking external delivery partner availability...'
+                              : thirdPartyQuote?.message ||
+                                'Third-party partner delivery is currently unavailable for this address.'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </>
               )}
@@ -1187,43 +1634,133 @@ export const CheckoutPage: React.FC = () => {
               <Banknote className="w-4 h-4 text-amber-500" /> Payment Preference
             </h3>
 
-            <div className="space-y-2">
-              {deliveryType === 'delivery' ? (
-                <label className="flex items-center gap-3 p-3 rounded-xl border border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 cursor-pointer">
+            <div className="space-y-2.5">
+              {paymentGatewayConfig?.configured && (
+                <label
+                  className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    paymentMethod === 'online'
+                      ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
+                      : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
+                  }`}
+                >
                   <input
                     type="radio"
                     name="paymentMethod"
-                    checked={paymentMethod === 'cod'}
-                    onChange={() => setPaymentMethod('cod')}
+                    checked={paymentMethod === 'online'}
+                    onChange={() => setPaymentMethod('online')}
                     className="text-amber-500 focus:ring-amber-500"
                   />
-                  <div>
-                    <span className="font-bold text-xs text-neutral-900 dark:text-white block">
-                      Cash on Delivery (COD)
-                    </span>
-                    <span className="text-[11px] text-neutral-500">
-                      Pay cash or contactless card when your order arrives.
+                  <div className="flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-xs text-neutral-900 dark:text-white flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-amber-500" />
+                        Online Payment (UPI · Cards · NetBanking)
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        {paymentGatewayConfig.isMockAdapter ? 'Sandbox Mode' : paymentGatewayConfig.providerLabel}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-neutral-500 block mt-0.5">
+                      Verified server-side checkout{computedPayableTotal !== null ? ` · Amount payable ${formatCurrency(computedPayableTotal)}` : ''}.
                     </span>
                   </div>
                 </label>
-              ) : (
-                <label className="flex items-center gap-3 p-3 rounded-xl border border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 cursor-pointer">
+              )}
+
+              {deliveryType === 'delivery' ? (
+                isCodEligible ? (
+                  <label
+                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                      paymentMethod === 'cod'
+                        ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
+                        : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      checked={paymentMethod === 'cod'}
+                      onChange={() => setPaymentMethod('cod')}
+                      className="text-amber-500 focus:ring-amber-500 mt-0.5"
+                    />
+                    <div className="flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-xs text-neutral-900 dark:text-white">
+                          Cash on Delivery (COD)
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          Due on Delivery
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-neutral-500 block mt-0.5">
+                        {quotedPayOpts?.cod.instructions ||
+                          'Pay exact cash at your doorstep when the order arrives. Payment stays pending until collection is confirmed.'}
+                      </span>
+                    </div>
+                  </label>
+                ) : (
+                  <div className="p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/40 text-xs text-neutral-500">
+                    <span className="font-semibold text-neutral-700 dark:text-neutral-300 block">
+                      Cash on Delivery (COD) Unavailable
+                    </span>
+                    <span className="text-[11px] block mt-0.5">
+                      {quotedPayOpts?.cod.reason ||
+                        'Cash on Delivery is disabled for this store, order total, or courier option.'}
+                    </span>
+                  </div>
+                )
+              ) : isPayAtStoreEligible ? (
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    paymentMethod === 'pay_at_store'
+                      ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
+                      : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300'
+                  }`}
+                >
                   <input
                     type="radio"
                     name="paymentMethod"
                     checked={paymentMethod === 'pay_at_store'}
                     onChange={() => setPaymentMethod('pay_at_store')}
-                    className="text-amber-500 focus:ring-amber-500"
+                    className="text-amber-500 focus:ring-amber-500 mt-0.5"
                   />
-                  <div>
-                    <span className="font-bold text-xs text-neutral-900 dark:text-white block">
-                      Pay at Store Counter
-                    </span>
-                    <span className="text-[11px] text-neutral-500">
-                      Pay with cash, debit card, Apple Pay, or Google Pay upon pickup.
+                  <div className="flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-xs text-neutral-900 dark:text-white">
+                        Pay at Store Counter
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                        Due at Pickup
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-neutral-500 block mt-0.5">
+                      {quotedPayOpts?.pay_at_store.instructions ||
+                        'Pay directly at the merchant counter upon arrival; staff confirm payment and verify your Pickup OTP before handover.'}
                     </span>
                   </div>
                 </label>
+              ) : (
+                <div className="p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/40 text-xs text-neutral-500">
+                  <span className="font-semibold text-neutral-700 dark:text-neutral-300 block">
+                    Pay at Store Unavailable
+                  </span>
+                  <span className="text-[11px] block mt-0.5">
+                    {quotedPayOpts?.pay_at_store.reason ||
+                      'Pay at Store is disabled by this merchant for pickup orders.'}
+                  </span>
+                </div>
+              )}
+
+              {!hasAnyPaymentOption && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-[11px] text-red-700 dark:text-red-300 font-semibold">
+                  No eligible payment methods are currently enabled for this store and fulfilment choice. Try switching delivery/pickup or reducing COD order amount.
+                </div>
+              )}
+
+              {paymentGatewayConfig && !paymentGatewayConfig.configured && (
+                <p className="text-[11px] text-neutral-500 px-1">
+                  Online payment gateway is currently unavailable (offline payment remains enabled).
+                </p>
               )}
             </div>
           </div>
@@ -1472,9 +2009,11 @@ export const CheckoutPage: React.FC = () => {
           <div className="flex justify-between">
             <span>
               Delivery Charge
-              {deliveryType === 'delivery' && deliveryEval?.matchedZone
-                ? ` (${deliveryEval.matchedZone.name})`
-                : ''}
+              {deliveryType === 'delivery' && deliveryFulfillmentMode === 'third_party'
+                ? ` (${thirdPartyQuote?.providerLabel || 'Third-Party Partner'})`
+                : deliveryType === 'delivery' && deliveryEval?.matchedZone
+                  ? ` (${deliveryEval.matchedZone.name})`
+                  : ''}
             </span>
             {deliveryType === 'pickup' ? (
               <span className="text-emerald-600 dark:text-emerald-400 font-semibold">FREE (Pickup)</span>
@@ -1493,11 +2032,13 @@ export const CheckoutPage: React.FC = () => {
               <span className="text-neutral-400">
                 {!selectedAddress
                   ? 'Select address'
-                  : blockedByDeliveryAvailability
-                    ? 'Unavailable'
-                    : checkingDelivery || quoteLoading
-                      ? 'Calculating...'
-                      : '—'}
+                  : isThirdPartyDeliverable && quoteLoading
+                    ? 'Calculating...'
+                    : blockedByDeliveryAvailability
+                      ? 'Unavailable'
+                      : checkingDelivery || quoteLoading
+                        ? 'Calculating...'
+                        : '—'}
               </span>
             )}
           </div>
@@ -1522,6 +2063,26 @@ export const CheckoutPage: React.FC = () => {
                   ? 'Verifying...'
                   : '—'}
             </span>
+          </div>
+
+          <div className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700/60 space-y-1 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-neutral-500">Selected Payment Method</span>
+              <span className="font-bold text-neutral-900 dark:text-white">
+                {paymentMethod === 'online'
+                  ? 'Online Payment'
+                  : paymentMethod === 'cod'
+                    ? 'Cash on Delivery (COD)'
+                    : 'Pay at Store'}
+              </span>
+            </div>
+            <p className="text-neutral-600 dark:text-neutral-300">
+              {paymentMethod === 'online'
+                ? `Due now at checkout: ${computedPayableTotal !== null ? formatCurrency(computedPayableTotal) : 'calculated above'}.`
+                : paymentMethod === 'cod'
+                  ? `₹0 charged now · Pay ${computedPayableTotal !== null ? formatCurrency(computedPayableTotal) : 'total'} upon delivery arrival.`
+                  : `₹0 charged now · Pay ${computedPayableTotal !== null ? formatCurrency(computedPayableTotal) : 'total'} at the store counter during pickup.`}
+            </p>
           </div>
         </div>
 
@@ -1592,6 +2153,7 @@ export const CheckoutPage: React.FC = () => {
             blockedByDeliveryAvailability ||
             blockedByMinimumOrder ||
             blockedByPickupMinOrder ||
+            blockedByPaymentAvailability ||
             hasCartIssues ||
             needsExplicitPriceConfirm ||
             !backendQuote ||
@@ -1600,14 +2162,17 @@ export const CheckoutPage: React.FC = () => {
           className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50"
         >
           {loading ? (
-            'Verifying & Placing Order...'
+            paymentMethod === 'online' ? 'Initiating Secure Payment...' : 'Verifying & Placing Order...'
           ) : blockedByMinimumOrder ? (
             `Add ${formatCurrency(minimumOrderShortfall)} More for Min Order`
           ) : needsExplicitPriceConfirm ? (
             'Accept Updated Total Above to Continue'
           ) : computedPayableTotal !== null ? (
             <>
-              Place Order ({formatCurrency(computedPayableTotal)}) <ArrowRight className="w-4 h-4" />
+              {paymentMethod === 'online'
+                ? `Place Order & Pay Now (${formatCurrency(computedPayableTotal)})`
+                : `Place Order (${formatCurrency(computedPayableTotal)})`}{' '}
+              <ArrowRight className="w-4 h-4" />
             </>
           ) : checkingDelivery || quoteLoading ? (
             'Verifying Server Totals...'
@@ -1623,6 +2188,77 @@ export const CheckoutPage: React.FC = () => {
           </div>
         </div>
       </form>
+      )}
+
+      {items.length === 0 && pendingOnlinePayment && (
+        <div className="max-w-lg mx-auto py-16 px-4 text-center space-y-5">
+          <div className="w-16 h-16 rounded-full bg-amber-100 dark:bg-amber-950/50 flex items-center justify-center mx-auto text-amber-600 dark:text-amber-400">
+            <CreditCard className="w-8 h-8" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-black text-neutral-900 dark:text-white">
+              Order #{pendingOnlinePayment.order.orderNumber} Awaiting Payment
+            </h2>
+            <p className="text-xs text-neutral-500">
+              Complete your verified online payment ({formatCurrency(pendingOnlinePayment.order.totalAmount)}) for{' '}
+              <strong>{pendingOnlinePayment.order.businessName}</strong> or inspect your order status anytime.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={async () => {
+                const retryRes = await api.createPaymentSession(pendingOnlinePayment.order._id, {
+                  retry: true,
+                });
+                setPendingOnlinePayment(prev =>
+                  prev
+                    ? {
+                        ...prev,
+                        session:
+                          retryRes.success && retryRes.data
+                            ? (retryRes.data as OnlinePaymentSession)
+                            : prev.session,
+                        error: retryRes.success ? null : retryRes.message || 'Could not start session.',
+                      }
+                    : null
+                );
+              }}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-bold text-xs"
+            >
+              Complete / Retry Payment
+            </button>
+            <Link
+              to={`/orders/${pendingOnlinePayment.order._id}`}
+              className="px-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300"
+            >
+              View Order Details
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {pendingOnlinePayment && (
+        <OnlinePaymentModal
+          order={pendingOnlinePayment.order}
+          session={pendingOnlinePayment.session}
+          initialError={pendingOnlinePayment.error}
+          onSuccess={verifiedOrder => {
+            setPendingOnlinePayment(null);
+            navigate(`/order-success/${verifiedOrder._id}`);
+          }}
+          onAttemptUpdated={updatedOrder => {
+            setPendingOnlinePayment(prev =>
+              prev ? { ...prev, order: updatedOrder } : null
+            );
+          }}
+          onClose={() => {
+            const targetId = pendingOnlinePayment.order._id;
+            setPendingOnlinePayment(null);
+            navigate(`/orders/${targetId}`);
+          }}
+        />
+      )}
 
       {/* Delete Confirmation Modal for Saved Address */}
       {addressToDelete && (

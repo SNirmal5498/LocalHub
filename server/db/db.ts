@@ -8,8 +8,14 @@ import { Offer, IOffer } from '../models/Offer.js';
 import { OfferRedemption, IOfferRedemption } from '../models/OfferRedemption.js';
 import { DeliveryZone, IDeliveryZone } from '../models/DeliveryZone.js';
 import { Order, IOrder } from '../models/Order.js';
+import { OrderIdempotency, IOrderIdempotency } from '../models/OrderIdempotency.js';
+import {
+  PaymentWebhookEvent,
+  IPaymentWebhookEvent,
+} from '../models/PaymentWebhookEvent.js';
 import { Cart, ICart } from '../models/Cart.js';
 import { Settlement, ISettlement } from '../models/Settlement.js';
+import { CommissionRecord, ICommissionRecord } from '../models/CommissionRecord.js';
 import { Review, IReview } from '../models/Review.js';
 import { Message, IMessage } from '../models/Message.js';
 import { Notification, INotification } from '../models/Notification.js';
@@ -21,6 +27,8 @@ import { AnalyticsEvent, IAnalyticsEvent } from '../models/AnalyticsEvent.js';
 import { RefreshToken, IRefreshToken } from '../models/RefreshToken.js';
 import { AuditLog, IAuditLog } from '../models/AuditLog.js';
 import { PlatformSetting, IPlatformSetting } from '../models/PlatformSetting.js';
+import { DocumentSequence, IDocumentSequence } from '../models/DocumentSequence.js';
+import { FinancialDocument, IFinancialDocument } from '../models/FinancialDocument.js';
 
 export {
   connectMongo,
@@ -35,8 +43,11 @@ export {
   OfferRedemption,
   DeliveryZone,
   Order,
+  OrderIdempotency,
+  PaymentWebhookEvent,
   Cart,
   Settlement,
+  CommissionRecord,
   Review,
   Favorite,
   Wishlist,
@@ -50,6 +61,8 @@ export {
   RefreshToken,
   AuditLog,
   PlatformSetting,
+  DocumentSequence,
+  FinancialDocument,
 };
 
 export type {
@@ -62,8 +75,11 @@ export type {
   IOfferRedemption,
   IDeliveryZone,
   IOrder,
+  IOrderIdempotency,
+  IPaymentWebhookEvent,
   ICart,
   ISettlement,
+  ICommissionRecord,
   IReview,
   IFavorite,
   IWishlistItem,
@@ -75,4 +91,6 @@ export type {
   IRefreshToken,
   IAuditLog,
   IPlatformSetting,
+  IDocumentSequence,
+  IFinancialDocument,
 };

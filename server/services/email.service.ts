@@ -142,6 +142,95 @@ export function buildPasswordResetEmailContent(params: {
   return { subject, html, text };
 }
 
+export function buildPickupOtpEmailContent(params: {
+  recipientName: string;
+  orderNumber: string;
+  businessName: string;
+  pickupLocation: string;
+  pickupInstructions?: string;
+  otp: string;
+  expiresMinutes: number;
+}): { subject: string; html: string; text: string } {
+  const safeName = escapeHtml(params.recipientName || 'Customer');
+  const safeOrderNumber = escapeHtml(params.orderNumber);
+  const safeBusinessName = escapeHtml(params.businessName || 'LocalHub Store');
+  const safeLocation = escapeHtml(params.pickupLocation || 'Store counter');
+  const safeInstructions = escapeHtml(params.pickupInstructions || '');
+  const safeOtp = escapeHtml(params.otp);
+  const mins = params.expiresMinutes;
+
+  const subject = `Pickup OTP for Order #${params.orderNumber} (${params.businessName || 'LocalHub'})`;
+
+  const text = [
+    `Hi ${params.recipientName || 'Customer'},`,
+    '',
+    `Your order #${params.orderNumber} from ${params.businessName || 'the store'} is Ready for Pickup.`,
+    `Your 6-digit Pickup Verification Code (OTP) is: ${params.otp}`,
+    `This code expires in ${mins} minutes and can be used only once at counter handover.`,
+    params.pickupLocation ? `Pickup Location: ${params.pickupLocation}` : '',
+    params.pickupInstructions ? `Pickup Instructions: ${params.pickupInstructions}` : '',
+    '',
+    'Only share this OTP directly with the store representative handing over your order.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f5f5f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#171717;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#ffffff;border-radius:20px;border:1px solid #e5e5e5;overflow:hidden;">
+          <tr>
+            <td style="padding:24px 32px;background-color:#171717;color:#ffffff;font-weight:800;font-size:18px;">
+              LocalHub · Order #${safeOrderNumber} Ready for Pickup
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px;">
+              <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#404040;">
+                Hi ${safeName}, your pickup order from <strong>${safeBusinessName}</strong> is ready for collection.
+              </p>
+              <div style="margin:20px 0;padding:18px;border-radius:14px;background-color:#fffbeb;border:1px solid #fde68a;text-align:center;">
+                <span style="display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#92400e;font-weight:700;">
+                  Pickup Verification OTP
+                </span>
+                <span style="display:inline-block;margin-top:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:900;letter-spacing:0.25em;color:#171717;">
+                  ${safeOtp}
+                </span>
+                <span style="display:block;margin-top:8px;font-size:12px;color:#92400e;">
+                  Valid for ${mins} minutes · One-time use
+                </span>
+              </div>
+              <p style="margin:0 0 8px 0;font-size:12px;color:#525252;">
+                <strong>Pickup Location:</strong> ${safeLocation}
+              </p>
+              ${
+                safeInstructions
+                  ? `<p style="margin:0 0 12px 0;font-size:12px;color:#525252;"><strong>Instructions:</strong> ${safeInstructions}</p>`
+                  : ''
+              }
+              <p style="margin:12px 0 0 0;font-size:11px;color:#737373;">
+                Do not share this code publicly. Present it only to the store staff when collecting your items.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
 async function sendViaResend(payload: EmailSendPayload): Promise<EmailDeliveryResult> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   const from =
@@ -344,7 +433,7 @@ export async function sendEmail(payload: EmailSendPayload): Promise<EmailDeliver
     return sendViaSmtp(payload);
   }
 
-  console.warn('[Email] Password reset email skipped: no email provider credentials configured in environment.');
+  console.warn('[Email] Transactional email skipped: no email provider credentials configured in environment.');
   return {
     sent: false,
     configured: false,

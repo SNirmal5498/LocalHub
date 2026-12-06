@@ -5,6 +5,11 @@ import { Business, DeliveryZone, Product, Service, Offer, Review } from '../type
 import { useAuth } from '../context/AuthContext.js';
 import { RatingStars } from '../components/common/RatingStars.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
+import {
+  getTodayOpeningHoursLabel,
+  getVerifiedDeliveryInstructions,
+  getVerifiedPickupInstructions,
+} from '../utils/pickupDisplay.js';
 import { MapViewer } from '../components/common/MapViewer.js';
 import { ProductCard } from '../components/storefront/ProductCard.js';
 import { ServiceCard } from '../components/storefront/ServiceCard.js';
@@ -13,6 +18,7 @@ import { ReviewItem } from '../components/storefront/ReviewItem.js';
 import { ReviewSection } from '../components/storefront/ReviewSection.js';
 import { WriteReviewModal } from '../components/storefront/WriteReviewModal.js';
 import { ContactBusinessModal } from '../components/storefront/ContactBusinessModal.js';
+import { StorefrontDeliveryChecker } from '../components/storefront/StorefrontDeliveryChecker.js';
 import { formatCurrency } from '../utils/currency.js';
 import { openDrivingDirections } from '../utils/location.js';
 import {
@@ -487,10 +493,15 @@ export const StorefrontPage: React.FC = () => {
   ];
 
   const hasCustomPolicies = Boolean(
-    business.policies?.returnPolicy ||
+    business.pickupInstructions ||
+      business.deliveryInstructions ||
+      business.policies?.returnPolicy ||
       business.policies?.cancellationPolicy ||
       business.policies?.deliveryInfo
   );
+  const pickupInstructionsText = getVerifiedPickupInstructions(business);
+  const deliveryInstructionsText = getVerifiedDeliveryInstructions(business);
+  const todayHoursSummary = getTodayOpeningHoursLabel(business.openingHours);
 
   return (
     <div className="pb-20">
@@ -784,8 +795,10 @@ export const StorefrontPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Sidebar: Opening Hours & Location Map */}
+            {/* Sidebar: Delivery Checker, Opening Hours & Location Map */}
             <div className="space-y-6">
+              <StorefrontDeliveryChecker business={business} />
+
               {hasOpeningHours && (
                 <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-4">
                   <h2 className="text-base font-bold text-neutral-900 dark:text-white flex items-center gap-2">
@@ -1238,17 +1251,32 @@ export const StorefrontPage: React.FC = () => {
                 </h2>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50">
+                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 space-y-1">
                     <span className="text-neutral-500 block">In-Store Pickup</span>
-                    <strong className="text-neutral-900 dark:text-white">
+                    <strong className="text-neutral-900 dark:text-white block">
                       {business.pickupAvailable ? 'Available' : 'Not Supported'}
                     </strong>
+                    {business.pickupAvailable && formattedPublicLocation && (
+                      <span className="block text-[11px] text-neutral-500">
+                        Pickup Location: {formattedPublicLocation}
+                      </span>
+                    )}
+                    {business.pickupAvailable && (
+                      <span className="block text-[11px] text-neutral-500">
+                        Hours ({todayHoursSummary.dayLabel}): {todayHoursSummary.scheduleLabel}
+                      </span>
+                    )}
                   </div>
-                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50">
+                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 space-y-1">
                     <span className="text-neutral-500 block">Local Delivery</span>
-                    <strong className="text-neutral-900 dark:text-white">
+                    <strong className="text-neutral-900 dark:text-white block">
                       {business.deliveryAvailable ? 'Available' : 'Not Offered'}
                     </strong>
+                    {business.deliveryAvailable && formattedPublicLocation && (
+                      <span className="block text-[11px] text-neutral-500">
+                        Dispatch Location: {formattedPublicLocation}
+                      </span>
+                    )}
                   </div>
                   {typeof business.minOrderAmount === 'number' && business.minOrderAmount > 0 && (
                     <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 sm:col-span-2">
@@ -1260,8 +1288,31 @@ export const StorefrontPage: React.FC = () => {
                   )}
                 </div>
 
+                {business.pickupAvailable && pickupInstructionsText && (
+                  <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/40 text-xs space-y-1">
+                    <span className="font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
+                      <ShoppingBag className="w-3.5 h-3.5 text-amber-500" /> Counter Pickup Instructions
+                    </span>
+                    <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                      {pickupInstructionsText}
+                    </p>
+                  </div>
+                )}
+
+                {business.deliveryAvailable && deliveryInstructionsText && (
+                  <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200/70 dark:border-sky-900/40 text-xs space-y-1">
+                    <span className="font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5 text-amber-500" /> Merchant Delivery Instructions
+                    </span>
+                    <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                      {deliveryInstructionsText}
+                    </p>
+                  </div>
+                )}
+
                 {business.deliveryAvailable && (deliveryZones.length > 0 || deliveryCoverageConfig) && (
-                  <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-2.5 text-xs">
+                  <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-3 text-xs">
+                    <StorefrontDeliveryChecker business={business} />
                     <span className="font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
                       <Truck className="w-3.5 h-3.5 text-amber-500" />
                       Active Delivery Coverage &amp; Charges
@@ -1292,6 +1343,15 @@ export const StorefrontPage: React.FC = () => {
                               {z.freeDeliveryThreshold
                                 ? ` · Free >= ${formatCurrency(z.freeDeliveryThreshold)}`
                                 : ''}
+                            </p>
+                            <p className="text-[10px] text-neutral-500 flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-amber-500 shrink-0" />
+                              {typeof z.estimatedTimeMin === 'number' &&
+                              typeof z.estimatedTimeMax === 'number'
+                                ? z.estimatedTimeMin === z.estimatedTimeMax
+                                  ? `Estimated delivery: ~${z.estimatedTimeMin} mins (approximate)`
+                                  : `Estimated delivery: ${z.estimatedTimeMin}–${z.estimatedTimeMax} mins (approximate)`
+                                : 'Delivery time estimate not configured'}
                             </p>
                           </div>
                         ))}

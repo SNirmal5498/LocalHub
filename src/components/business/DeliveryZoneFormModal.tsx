@@ -51,6 +51,7 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
   const [additionalFee, setAdditionalFee] = useState('0');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
   const [freeDeliveryThreshold, setFreeDeliveryThreshold] = useState('');
+  const [hasEstimate, setHasEstimate] = useState(true);
   const [estimatedTimeMin, setEstimatedTimeMin] = useState('30');
   const [estimatedTimeMax, setEstimatedTimeMax] = useState('45');
   const [color, setColor] = useState('#f59e0b');
@@ -92,8 +93,12 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
           ? String(editingZone.freeDeliveryThreshold)
           : ''
       );
-      setEstimatedTimeMin(String(editingZone.estimatedTimeMin ?? 30));
-      setEstimatedTimeMax(String(editingZone.estimatedTimeMax ?? 45));
+      const zoneHasEst =
+        typeof editingZone.estimatedTimeMin === 'number' &&
+        typeof editingZone.estimatedTimeMax === 'number';
+      setHasEstimate(zoneHasEst);
+      setEstimatedTimeMin(zoneHasEst ? String(editingZone.estimatedTimeMin) : '30');
+      setEstimatedTimeMax(zoneHasEst ? String(editingZone.estimatedTimeMax) : '45');
       setColor(editingZone.color || '#f59e0b');
       setIsActive(editingZone.isActive !== false);
     } else {
@@ -116,6 +121,7 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
       setAdditionalFee('0');
       setMinOrderAmount('0');
       setFreeDeliveryThreshold('');
+      setHasEstimate(true);
       setEstimatedTimeMin('30');
       setEstimatedTimeMax('45');
       setColor('#f59e0b');
@@ -144,6 +150,61 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (name.trim().length < 2 || name.trim().length > 80) {
+      setError('Zone name must be between 2 and 80 characters.');
+      return;
+    }
+
+    if (zoneType === 'pincode') {
+      const pins = postalCodesText
+        .split(/[\n,;]+/)
+        .map(p => p.trim().replace(/\s+/g, '').toUpperCase())
+        .filter(Boolean);
+      if (pins.length === 0) {
+        setError('Please enter at least one PIN or postal code.');
+        return;
+      }
+      const badPin = pins.find(p => !/^[A-Z0-9][A-Z0-9-]{1,10}[A-Z0-9]$|^[0-9]{3,10}$/.test(p));
+      if (badPin) {
+        setError(`Invalid PIN/postal code format: "${badPin}".`);
+        return;
+      }
+    } else if (zoneType === 'locality') {
+      const locs = localitiesText
+        .split(/[\n,;]+/)
+        .map(l => l.trim())
+        .filter(Boolean);
+      if (locs.length === 0) {
+        setError('Please enter at least one locality or neighbourhood name.');
+        return;
+      }
+    } else {
+      const minR = Number(minRadiusKm || 0);
+      const maxR = Number(radiusKm);
+      if (!Number.isFinite(maxR) || maxR <= 0 || maxR > 200 || minR < 0 || minR >= maxR) {
+        setError('Please enter a valid radius range (outer radius 0.1–200 km, min < max).');
+        return;
+      }
+    }
+
+    let parsedEstMin: number | null = null;
+    let parsedEstMax: number | null = null;
+    if (hasEstimate) {
+      parsedEstMin = Number(estimatedTimeMin);
+      parsedEstMax = Number(estimatedTimeMax);
+      if (
+        !Number.isInteger(parsedEstMin) ||
+        !Number.isInteger(parsedEstMax) ||
+        parsedEstMin < 5 ||
+        parsedEstMax > 1440 ||
+        parsedEstMin > parsedEstMax
+      ) {
+        setError('Estimated delivery time must use whole minutes between 5 and 1440, with min <= max.');
+        return;
+      }
+    }
+
     setSaving(true);
 
     const payload: Record<string, any> = {
@@ -156,8 +217,8 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
       additionalFee: Number(additionalFee || 0),
       minOrderAmount: Number(minOrderAmount || 0),
       freeDeliveryThreshold: freeDeliveryThreshold.trim() ? Number(freeDeliveryThreshold) : null,
-      estimatedTimeMin: Number(estimatedTimeMin),
-      estimatedTimeMax: Number(estimatedTimeMax),
+      estimatedTimeMin: parsedEstMin,
+      estimatedTimeMax: parsedEstMax,
       color,
       isActive,
     };
@@ -574,35 +635,57 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
           </div>
 
           {/* Timing, Priority & Status */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                Est. Min (mins)
-              </label>
+          <div className="space-y-3">
+            <label className="flex items-center justify-between p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-800/40 cursor-pointer">
+              <div>
+                <span className="text-xs font-bold text-neutral-900 dark:text-white block">
+                  Include Approximate Delivery Time Estimate
+                </span>
+                <span className="text-[11px] text-neutral-500">
+                  Shown to customers as an approximate range (e.g. Estimated delivery: 30–45 minutes), never as a guaranteed arrival time.
+                </span>
+              </div>
               <input
-                type="number"
-                min="5"
-                max="1440"
-                required
-                value={estimatedTimeMin}
-                onChange={e => setEstimatedTimeMin(e.target.value)}
-                className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
+                type="checkbox"
+                checked={hasEstimate}
+                onChange={e => setHasEstimate(e.target.checked)}
+                className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
               />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                Est. Max (mins)
-              </label>
-              <input
-                type="number"
-                min="5"
-                max="1440"
-                required
-                value={estimatedTimeMax}
-                onChange={e => setEstimatedTimeMax(e.target.value)}
-                className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white"
-              />
-            </div>
+            </label>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
+                  Est. Min (mins)
+                </label>
+                <input
+                  type="number"
+                  min="5"
+                  max="1440"
+                  disabled={!hasEstimate}
+                  required={hasEstimate}
+                  value={hasEstimate ? estimatedTimeMin : ''}
+                  placeholder={hasEstimate ? '30' : 'Unconfigured'}
+                  onChange={e => setEstimatedTimeMin(e.target.value)}
+                  className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
+                  Est. Max (mins)
+                </label>
+                <input
+                  type="number"
+                  min="5"
+                  max="1440"
+                  disabled={!hasEstimate}
+                  required={hasEstimate}
+                  value={hasEstimate ? estimatedTimeMax : ''}
+                  placeholder={hasEstimate ? '45' : 'Unconfigured'}
+                  onChange={e => setEstimatedTimeMax(e.target.value)}
+                  className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-50"
+                />
+              </div>
             <div>
               <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
                 Match Priority
@@ -634,6 +717,7 @@ export const DeliveryZoneFormModal: React.FC<DeliveryZoneFormModalProps> = ({
                 ))}
               </div>
             </div>
+          </div>
           </div>
 
           <label className="flex items-center gap-2.5 text-xs font-semibold text-neutral-700 dark:text-neutral-300 cursor-pointer">

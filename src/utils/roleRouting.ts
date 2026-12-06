@@ -4,11 +4,14 @@ export const isKnownRole = (role?: string): role is UserRole =>
   role === 'customer' ||
   role === 'owner' ||
   role === 'business_owner' ||
+  role === 'delivery_person' ||
   role === 'admin' ||
   role === 'superadmin';
 
 export const isMerchantRole = (role?: string): boolean =>
   role === 'owner' || role === 'business_owner';
+
+export const isDeliveryPersonRole = (role?: string): boolean => role === 'delivery_person';
 
 export const isAdminRole = (role?: string): boolean =>
   role === 'admin' || role === 'superadmin';
@@ -26,6 +29,10 @@ export function resolveDefaultHomeForUser(user: User | null | undefined): string
 
   if (isAdminRole(user.role)) {
     return '/admin/dashboard';
+  }
+
+  if (isDeliveryPersonRole(user.role)) {
+    return '/delivery/orders';
   }
 
   if (isMerchantRole(user.role)) {
@@ -68,6 +75,10 @@ export function canUserAccessPath(path: string, user: User | null | undefined): 
 
   if (cleanPath.startsWith('/admin')) {
     return isAdminRole(user.role);
+  }
+
+  if (cleanPath.startsWith('/delivery')) {
+    return isDeliveryPersonRole(user.role);
   }
 
   if (cleanPath === '/business/new' || cleanPath === '/business/register') {

@@ -100,6 +100,60 @@ const AUTH_FREE_ENDPOINTS = new Set([
   '/auth/reset-password',
 ]);
 
+async function downloadAuthenticatedPdf(
+  endpoint: string,
+  fallbackFilename: string
+): Promise<{ success: boolean; status?: number; code?: string; message?: string; filename?: string }> {
+  let token = getToken();
+  if (token && isTokenExpired(token)) {
+    const refreshed = await refreshAccessTokenOnce();
+    if (!refreshed) {
+      return { success: false, status: 401, message: 'Session expired. Please sign in again.' };
+    }
+    token = refreshed;
+  }
+
+  const doFetch = (authToken: string | null) =>
+    fetch(`${API_BASE}${endpoint}`, {
+      method: 'GET',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+    });
+
+  let res = await doFetch(token);
+  if (res.status === 401 && getRefreshToken()) {
+    const refreshed = await refreshAccessTokenOnce();
+    if (refreshed) {
+      res = await doFetch(refreshed);
+    }
+  }
+
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => null);
+    return {
+      success: false,
+      status: res.status,
+      code: errJson?.code,
+      message: errJson?.message || 'Unable to generate or download PDF document.',
+    };
+  }
+
+  const disposition = res.headers.get('content-disposition') || '';
+  const nameMatch = disposition.match(/filename="?([^"]+)"?/i);
+  const resolvedName = (nameMatch?.[1] || fallbackFilename).trim();
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = resolvedName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+
+  return { success: true, filename: resolvedName };
+}
+
 export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
@@ -116,15 +170,27 @@ export async function apiRequest<T = any>(
   limit?: number;
   sort?: string;
   facets?: any;
+  providerCancellationStatus?: string;
+  cancelled?: boolean;
+  verified?: boolean;
+  processing?: boolean;
+  authorized?: boolean;
+  reconciled?: boolean;
+  alreadySettled?: boolean;
+  outcome?: string;
   summary?: any;
   summaryCounts?: any;
   myReview?: any;
   aborted?: boolean;
+  notModified?: boolean;
+  etag?: string;
   unreadCount?: number;
   counts?: any;
   softDeleted?: boolean;
   archived?: boolean;
   preservedOrdersCount?: number;
+  idempotentReplay?: boolean;
+  updatedCart?: any;
   pagination?: {
     total: number;
     page: number;
@@ -186,6 +252,16 @@ export async function apiRequest<T = any>(
       notifyAuthExpired();
     }
 
+    const etagHeader = res.headers.get('etag') || undefined;
+    if (res.status === 304) {
+      return {
+        success: true,
+        status: 304,
+        notModified: true,
+        ...(etagHeader ? { etag: etagHeader } : {}),
+      };
+    }
+
     const data = await res.json();
     if (!res.ok) {
       const apiErr: any = new Error(data.message || `Request failed with status ${res.status}`);
@@ -194,7 +270,7 @@ export async function apiRequest<T = any>(
       if (data.data !== undefined) apiErr.data = data.data;
       throw apiErr;
     }
-    return data;
+    return etagHeader ? { ...data, etag: etagHeader } : data;
   } catch (error: any) {
     if (error?.name === 'AbortError') {
       return {
@@ -303,6 +379,28 @@ export const api = {
   createBusiness: (body: any) => apiRequest('/businesses', { method: 'POST', body: JSON.stringify(body) }),
   updateBusiness: (id: string, body: any) => apiRequest(`/businesses/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteBusiness: (id: string) => apiRequest(`/businesses/${id}`, { method: 'DELETE' }),
+  getDeliveryPersonnel: (businessId: string) =>
+    apiRequest(`/businesses/${encodeURIComponent(businessId)}/delivery-personnel`),
+  createDeliveryPerson: (
+    businessId: string,
+    body: { name: string; email: string; phone: string; password: string }
+  ) =>
+    apiRequest(`/businesses/${encodeURIComponent(businessId)}/delivery-personnel`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateDeliveryPerson: (
+    businessId: string,
+    staffId: string,
+    body: { name?: string; phone?: string; status?: 'active' | 'disabled' }
+  ) =>
+    apiRequest(
+      `/businesses/${encodeURIComponent(businessId)}/delivery-personnel/${encodeURIComponent(staffId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
   geocodeLocation: (params: { address?: string; city?: string; state?: string; postalCode?: string; country?: string }) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -529,6 +627,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  getDeliveryEstimate: (body: {
+    businessId: string;
+    deliveryType?: 'delivery' | 'pickup';
+    addressId?: string;
+    address?: {
+      houseNumber?: string;
+      street?: string;
+      area?: string;
+      landmark?: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      country?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+    };
+    subtotal?: number;
+    items?: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+    couponCode?: string | null;
+  }) =>
+    apiRequest('/delivery-zones/estimate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getMerchantDeliveryZones: (businessId: string) =>
     apiRequest(`/delivery-zones/merchant/${encodeURIComponent(businessId)}`),
   createDeliveryZone: (body: any) =>
@@ -668,6 +790,7 @@ export const api = {
       expectedUnitPrice?: number;
     }>;
     deliveryType: 'delivery' | 'pickup';
+    deliveryFulfillmentMode?: 'merchant' | 'third_party' | null;
     deliveryAddressId?: string | null;
     deliveryAddress?: Record<string, any> | null;
     couponCode?: string | null;
@@ -678,8 +801,62 @@ export const api = {
     }),
 
   // Orders
-  createOrder: (body: any) => apiRequest('/orders', { method: 'POST', body: JSON.stringify(body) }),
-  getMyOrders: () => apiRequest('/orders/my-orders'),
+  createOrder: (body: any, idempotencyKey?: string | null) =>
+    apiRequest('/orders', {
+      method: 'POST',
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      body: JSON.stringify({
+        ...body,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      }),
+    }),
+  checkoutOrder: (body: any, idempotencyKey?: string | null) =>
+    apiRequest('/orders/checkout', {
+      method: 'POST',
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+      body: JSON.stringify({
+        ...body,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      }),
+    }),
+  getMyOrders: (params?: {
+    status?: string;
+    deliveryType?: string;
+    cancellationStatus?: string;
+    refundStatus?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.deliveryType && params.deliveryType !== 'all') {
+      query.set('deliveryType', params.deliveryType);
+    }
+    if (params?.cancellationStatus && params.cancellationStatus !== 'all') {
+      query.set('cancellationStatus', params.cancellationStatus);
+    }
+    if (params?.refundStatus && params.refundStatus !== 'all') {
+      query.set('refundStatus', params.refundStatus);
+    }
+    if (params?.q) query.set('q', params.q);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/orders/my-orders${qs ? `?${qs}` : ''}`);
+  },
+  reorderOrder: (
+    orderId: string,
+    options?: { replaceCart?: boolean; idempotencyKey?: string | null }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/reorder`, {
+      method: 'POST',
+      ...(options?.idempotencyKey ? { headers: { 'Idempotency-Key': options.idempotencyKey } } : {}),
+      body: JSON.stringify({
+        ...(options?.replaceCart ? { replaceCart: true } : {}),
+        ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+      }),
+    }),
   getMerchantOrders: (params?: {
     status?: string;
     paymentStatus?: string;
@@ -713,17 +890,19 @@ export const api = {
     statusOrParams?:
       | string
       | {
-          status?: string;
-          paymentStatus?: string;
-          deliveryType?: string;
-          q?: string;
-          dateFrom?: string;
-          dateTo?: string;
-          sort?: string;
-          page?: number;
-          limit?: number;
-          summary?: boolean;
-        }
+        status?: string;
+        paymentStatus?: string;
+        paymentMethod?: string;
+        deliveryType?: string;
+        deliveryFailureStatus?: string;
+        q?: string;
+        dateFrom?: string;
+        dateTo?: string;
+        sort?: string;
+        page?: number;
+        limit?: number;
+        summary?: boolean;
+      }
   ) => {
     const query = new URLSearchParams();
     if (typeof statusOrParams === 'string') {
@@ -733,8 +912,14 @@ export const api = {
       if (statusOrParams.paymentStatus && statusOrParams.paymentStatus !== 'all') {
         query.set('paymentStatus', statusOrParams.paymentStatus);
       }
+      if (statusOrParams.paymentMethod && statusOrParams.paymentMethod !== 'all') {
+        query.set('paymentMethod', statusOrParams.paymentMethod);
+      }
       if (statusOrParams.deliveryType && statusOrParams.deliveryType !== 'all') {
         query.set('deliveryType', statusOrParams.deliveryType);
+      }
+      if (statusOrParams.deliveryFailureStatus && statusOrParams.deliveryFailureStatus !== 'all') {
+        query.set('deliveryFailureStatus', statusOrParams.deliveryFailureStatus);
       }
       if (statusOrParams.q) query.set('q', statusOrParams.q);
       if (statusOrParams.dateFrom) query.set('dateFrom', statusOrParams.dateFrom);
@@ -747,7 +932,12 @@ export const api = {
     const qs = query.toString();
     return apiRequest(`/orders/business/${businessId}${qs ? `?${qs}` : ''}`);
   },
-  getOrderById: (id: string) => apiRequest(`/orders/${id}`),
+  getOrderById: (id: string) => apiRequest(`/orders/${encodeURIComponent(id)}`),
+  getOrderTracking: (id: string, etag?: string | null) =>
+    apiRequest(
+      `/orders/${encodeURIComponent(id)}/tracking`,
+      etag ? { headers: { 'If-None-Match': etag } } : {}
+    ),
   acceptOrder: (id: string, reason?: string) =>
     apiRequest(`/orders/${id}/accept`, {
       method: 'POST',
@@ -768,15 +958,181 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(reason ? { status, reason } : { status }),
     }),
-  confirmOrderPayment: (id: string, reference?: string, reason?: string) =>
+  completePickupHandover: (id: string, note?: string, otp?: string) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/pickup-handover`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(otp ? { otp } : {}),
+        ...(note ? { note } : {}),
+      }),
+    }),
+  verifyPickupOtp: (id: string, body: { otp: string; note?: string }) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/pickup-otp/verify`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  resendPickupOtp: (id: string) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/pickup-otp/resend`, {
+      method: 'POST',
+    }),
+  getAssignedDeliveryOrders: (status?: string) =>
+    apiRequest(
+      `/orders/delivery/assigned${status ? `?status=${encodeURIComponent(status)}` : ''}`
+    ),
+  assignOrderDeliveryPerson: (orderId: string, deliveryPersonId: string, note?: string) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/delivery-assign`, {
+      method: 'POST',
+      body: JSON.stringify({
+        deliveryPersonId,
+        ...(note ? { note } : {}),
+      }),
+    }),
+  completeDeliveryHandover: (orderId: string, note?: string) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/delivery-complete`, {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    }),
+  reportDeliveryFailure: (
+    orderId: string,
+    body: { code: string; reason?: string; note?: string; scheduledRetryFor?: string }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/delivery-failure`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  retryFailedDelivery: (
+    orderId: string,
+    body?: {
+      note?: string;
+      scheduledRetryFor?: string;
+      rebookThirdParty?: boolean;
+      overrideLimit?: boolean;
+    }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/delivery-retry`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  cancelDeliveryOrder: (
+    orderId: string,
+    body?: { code?: string; reason?: string; note?: string; forceLocalCancel?: boolean }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/delivery-cancel`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  getDeliveryProviderConfigStatus: () =>
+    apiRequest('/delivery-providers/config-status'),
+  getThirdPartyDeliveryQuote: (body: {
+    businessId: string;
+    addressId?: string;
+    address?: Record<string, any> | null;
+    subtotal?: number;
+    itemsCount?: number;
+  }) =>
+    apiRequest('/delivery-providers/quote', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fetchOrderThirdPartyQuote: (orderId: string) =>
+    apiRequest(`/delivery-providers/orders/${encodeURIComponent(orderId)}/quote`, {
+      method: 'POST',
+    }),
+  bookOrderThirdPartyDelivery: (orderId: string, note?: string) =>
+    apiRequest(`/delivery-providers/orders/${encodeURIComponent(orderId)}/book`, {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    }),
+  cancelOrderThirdPartyBooking: (orderId: string, reason?: string) =>
+    apiRequest(`/delivery-providers/orders/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  refreshOrderThirdPartyStatus: (orderId: string) =>
+    apiRequest(`/delivery-providers/orders/${encodeURIComponent(orderId)}/refresh-status`, {
+      method: 'POST',
+    }),
+  getPaymentConfigStatus: () => apiRequest('/payments/config-status'),
+  createPaymentSession: (
+    orderId: string,
+    opts?: { idempotencyKey?: string; retry?: boolean }
+  ) =>
+    apiRequest(`/payments/orders/${encodeURIComponent(orderId)}/session`, {
+      method: 'POST',
+      headers: opts?.idempotencyKey
+        ? { 'Idempotency-Key': opts.idempotencyKey }
+        : undefined,
+      body: JSON.stringify({
+        ...(opts?.retry !== undefined ? { retry: opts.retry } : {}),
+        ...(opts?.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
+      }),
+    }),
+  verifyOnlinePayment: (
+    orderId: string,
+    body: { providerOrderId: string; providerPaymentId: string; signature: string }
+  ) =>
+    apiRequest(`/payments/orders/${encodeURIComponent(orderId)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reportPaymentAttemptOutcome: (
+    orderId: string,
+    body: {
+      providerOrderId?: string;
+      providerPaymentId?: string;
+      status: 'failed' | 'cancelled' | 'expired' | 'abandoned' | 'interrupted';
+      reason?: string;
+    }
+  ) =>
+    apiRequest(`/payments/orders/${encodeURIComponent(orderId)}/attempt-outcome`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reconcileOrderPayment: (orderId: string, providerPaymentId?: string) =>
+    apiRequest(`/payments/orders/${encodeURIComponent(orderId)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify(providerPaymentId ? { providerPaymentId } : {}),
+    }),
+  completeMockOnlinePayment: (
+    orderId: string,
+    body: {
+      providerOrderId?: string;
+      outcome: 'successful' | 'failed' | 'cancelled' | 'expired';
+      method?: string;
+      reason?: string;
+    }
+  ) =>
+    apiRequest(`/payments/orders/${encodeURIComponent(orderId)}/mock-complete`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getOrderPaymentStatus: (orderId: string) =>
+    apiRequest(`/payments/orders/${encodeURIComponent(orderId)}/status`),
+  confirmOrderPayment: (
+    id: string,
+    reference?: string,
+    reason?: string,
+    options?: { collectedAmount?: number; idempotencyKey?: string }
+  ) =>
     apiRequest(`/orders/${id}/payment`, {
       method: 'PUT',
+      headers: options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
       body: JSON.stringify({
         paymentStatus: 'paid',
         confirmed: true,
         ...(reference ? { reference } : {}),
         ...(reason ? { reason } : {}),
+        ...(options?.collectedAmount !== undefined ? { collectedAmount: options.collectedAmount } : {}),
+        ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       }),
+    }),
+  reportOfflinePaymentIssue: (
+    id: string,
+    body: { issueCode?: string; reason: string; markFailed?: boolean }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/payment/issue`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   updateOrderPaymentOutcome: (
     id: string,
@@ -794,6 +1150,94 @@ export const api = {
     }),
   cancelOrder: (id: string) =>
     apiRequest(`/orders/${id}/cancel`, { method: 'POST' }),
+  requestOrderCancellation: (id: string, body: { reason: string; explanation?: string }) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/cancellation-request`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewOrderCancellation: (
+    id: string,
+    body: { action: 'approve' | 'reject'; reason?: string }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/cancellation-request/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getOrderRefunds: (id: string) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/refunds`),
+  requestOrderRefund: (
+    id: string,
+    body: { reason: string; explanation?: string; requestedAmount?: number; idempotencyKey?: string }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/refund-request`, {
+      method: 'POST',
+      headers: body.idempotencyKey ? { 'Idempotency-Key': body.idempotencyKey } : undefined,
+      body: JSON.stringify(body),
+    }),
+  submitMerchantRefundNote: (
+    id: string,
+    body: { refundId?: string; note: string }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/refund-request/merchant-note`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewOrderRefund: (
+    id: string,
+    body: {
+      refundId?: string;
+      action: 'under_review' | 'approve' | 'reject' | 'cancel';
+      reason?: string;
+      approvedAmount?: number;
+    }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/refund-request/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  processVerifiedOrderRefund: (
+    id: string,
+    body: {
+      refundId?: string;
+      retry?: boolean;
+      providerConfirmed?: boolean;
+      providerRefundReference?: string;
+      reason?: string;
+    }
+  ) =>
+    apiRequest(`/orders/${encodeURIComponent(id)}/refund-request/process`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Order Financial Documents (Invoices, Payment Receipts, Refund Confirmations & Credit Notes)
+  getOrderDocuments: (orderId: string) =>
+    apiRequest(`/orders/${encodeURIComponent(orderId)}/documents`),
+  downloadOrderDocumentPdf: (orderId: string, docId: string, fallbackName = 'localhub-document.pdf') =>
+    downloadAuthenticatedPdf(
+      `/orders/${encodeURIComponent(orderId)}/documents/${encodeURIComponent(docId)}/pdf`,
+      fallbackName
+    ),
+  downloadOrderInvoicePdf: (orderId: string, orderNumber?: string) =>
+    downloadAuthenticatedPdf(
+      `/orders/${encodeURIComponent(orderId)}/invoice/pdf`,
+      `invoice-${orderNumber || orderId}.pdf`
+    ),
+  downloadOrderReceiptPdf: (orderId: string, orderNumber?: string) =>
+    downloadAuthenticatedPdf(
+      `/orders/${encodeURIComponent(orderId)}/receipt/pdf`,
+      `receipt-${orderNumber || orderId}.pdf`
+    ),
+  downloadRefundReceiptPdf: (orderId: string, refundRef: string) =>
+    downloadAuthenticatedPdf(
+      `/orders/${encodeURIComponent(orderId)}/refunds/${encodeURIComponent(refundRef)}/receipt/pdf`,
+      `refund-receipt-${refundRef}.pdf`
+    ),
+  downloadRefundCreditNotePdf: (orderId: string, refundRef: string) =>
+    downloadAuthenticatedPdf(
+      `/orders/${encodeURIComponent(orderId)}/refunds/${encodeURIComponent(refundRef)}/credit-note/pdf`,
+      `credit-note-${refundRef}.pdf`
+    ),
 
   // Reviews
   getReviewEligibility: (params: { productId?: string; businessId?: string }) => {
@@ -1265,14 +1709,110 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ status, reason }),
     }),
-  getAdminOrders: (params?: { q?: string; status?: string; range?: string }) => {
+  getAdminOrders: (params?: {
+    q?: string;
+    status?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    businessId?: string;
+    cancellationStatus?: string;
+    refundStatus?: string;
+    deliveryIssue?: boolean | string;
+    deliveryFailureStatus?: string;
+    paymentIssue?: boolean | string;
+    paymentStatus?: string;
+    paymentMethod?: string;
+    collectionStatus?: string;
+  }) => {
     const query = new URLSearchParams();
     if (params?.q) query.set('q', params.q);
     if (params?.status) query.set('status', params.status);
     if (params?.range) query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.cancellationStatus) query.set('cancellationStatus', params.cancellationStatus);
+    if (params?.refundStatus) query.set('refundStatus', params.refundStatus);
+    if (params?.deliveryIssue) query.set('deliveryIssue', String(params.deliveryIssue));
+    if (params?.deliveryFailureStatus) {
+      query.set('deliveryFailureStatus', params.deliveryFailureStatus);
+    }
+    if (params?.paymentIssue) query.set('paymentIssue', String(params.paymentIssue));
+    if (params?.paymentStatus) query.set('paymentStatus', params.paymentStatus);
+    if (params?.paymentMethod) query.set('paymentMethod', params.paymentMethod);
+    if (params?.collectionStatus) query.set('collectionStatus', params.collectionStatus);
     const qs = query.toString();
     return apiRequest(`/admin/orders${qs ? `?${qs}` : ''}`);
   },
+  adminReconcileOrderPayment: (orderId: string, providerPaymentId?: string) =>
+    apiRequest(`/admin/orders/${encodeURIComponent(orderId)}/payment-reconcile`, {
+      method: 'POST',
+      body: JSON.stringify(providerPaymentId ? { providerPaymentId } : {}),
+    }),
+  adminResolveOrderPayment: (
+    orderId: string,
+    body: {
+      action:
+        | 'mark_verification_required'
+        | 'mark_failed_release_stock'
+        | 'acknowledge_refund_reconciliation';
+      reason: string;
+    }
+  ) =>
+    apiRequest(`/admin/orders/${encodeURIComponent(orderId)}/payment-resolve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getAdminRefunds: (params?: { status?: string; paymentMethod?: string; q?: string; range?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.status) query.set('status', params.status);
+    if (params?.paymentMethod) query.set('paymentMethod', params.paymentMethod);
+    if (params?.q) query.set('q', params.q);
+    if (params?.range) query.set('range', params.range);
+    const qs = query.toString();
+    return apiRequest(`/admin/refunds${qs ? `?${qs}` : ''}`);
+  },
+  adminReviewRefund: (
+    refundId: string,
+    body: {
+      orderId?: string;
+      action: 'under_review' | 'approve' | 'reject' | 'cancel';
+      reason?: string;
+      approvedAmount?: number;
+    }
+  ) =>
+    apiRequest(`/admin/refunds/${encodeURIComponent(refundId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  adminInitiateRefund: (
+    refundId: string,
+    body?: {
+      orderId?: string;
+      reason?: string;
+      retry?: boolean;
+      providerConfirmed?: boolean;
+      providerRefundReference?: string;
+    }
+  ) =>
+    apiRequest(`/admin/refunds/${encodeURIComponent(refundId)}/initiate`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  adminSyncRefundStatus: (refundId: string, orderId?: string) =>
+    apiRequest(`/admin/refunds/${encodeURIComponent(refundId)}/sync`, {
+      method: 'POST',
+      body: JSON.stringify(orderId ? { orderId } : {}),
+    }),
+  adminMockSettleRefund: (
+    refundId: string,
+    body: { outcome: 'processed' | 'failed'; reason?: string }
+  ) =>
+    apiRequest(`/admin/refunds/${encodeURIComponent(refundId)}/mock-settle`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getAdminReviews: (params?: { q?: string; status?: string; rating?: number | string; reviewType?: string }) => {
     const query = new URLSearchParams();
     if (params?.q) query.set('q', params.q);
@@ -1293,4 +1833,243 @@ export const api = {
   updateAdminSettings: (body: any) =>
     apiRequest('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),
   getAdminAuditLogs: () => apiRequest('/admin/audit-logs'),
+  getAdminCommissionConfig: () => apiRequest('/admin/commissions/config'),
+  updateAdminCommissionConfig: (body: {
+    defaultCommissionRate?: number | null;
+    commissionEnabled?: boolean;
+    commissionBasis?: string;
+    commissionRoundingMode?: string;
+    commissionRefundPolicy?: string;
+    razorpayRouteEnabled?: boolean;
+    effectiveFrom?: string | null;
+    clearScheduled?: boolean;
+    reason?: string;
+  }) =>
+    apiRequest('/admin/commissions/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateAdminCategoryCommission: (
+    categoryId: string,
+    body: { commissionRate: number | null; reason?: string }
+  ) =>
+    apiRequest(`/admin/categories/${encodeURIComponent(categoryId)}/commission`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateAdminBusinessFinancialConfig: (
+    businessId: string,
+    body: { commissionRate?: number | null; settlementConfig?: Record<string, any>; reason?: string }
+  ) =>
+    apiRequest(`/admin/businesses/${encodeURIComponent(businessId)}/financial-config`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getAdminCommissionDashboard: (params?: {
+    startDate?: string;
+    endDate?: string;
+    businessId?: string;
+    status?: string;
+    search?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.status) query.set('status', params.status);
+    if (params?.search) query.set('search', params.search);
+    const qs = query.toString();
+    return apiRequest(`/admin/commissions/dashboard${qs ? `?${qs}` : ''}`);
+  },
+  getAdminSettlementConfig: () => apiRequest('/admin/settlements/config'),
+  updateAdminSettlementConfig: (body: {
+    configured?: boolean;
+    minSettlementAmount?: number | null;
+    settlementFrequency?: string | null;
+    requireOrderCompleted?: boolean;
+    refundHoldDays?: number | null;
+    requireMerchantVerified?: boolean;
+    requireSettlementAccountVerified?: boolean;
+    settlementProviderMode?: string;
+    razorpayRouteApproved?: boolean;
+    reason?: string;
+  }) =>
+    apiRequest('/admin/settlements/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getAdminSettlements: (params?: {
+    businessId?: string;
+    status?: string;
+    reconciliationStatus?: string;
+    startDate?: string;
+    endDate?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.status) query.set('status', params.status);
+    if (params?.reconciliationStatus) query.set('reconciliationStatus', params.reconciliationStatus);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.q) query.set('q', params.q);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/settlements${qs ? `?${qs}` : ''}`);
+  },
+  getAdminSettlementDetail: (settlementId: string) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}`),
+  createAdminSettlement: (body: {
+    businessId: string;
+    orderIds?: string[];
+    startDate?: string;
+    endDate?: string;
+    deductions?: Array<{ label: string; amount: number; reason?: string }>;
+    notes?: string;
+    initialStatus?: string;
+    idempotencyKey?: string;
+  }) =>
+    apiRequest('/admin/settlements', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewAdminSettlement: (
+    settlementId: string,
+    body: { action: 'under_review' | 'approve' | 'reject' | 'on_hold' | 'eligible'; reason?: string }
+  ) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  initiateAdminSettlementPayout: (
+    settlementId: string,
+    body?: { idempotencyKey?: string; reason?: string; simulatedOutcome?: string }
+  ) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/initiate-payout`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  syncAdminSettlement: (settlementId: string) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/sync`, {
+      method: 'POST',
+    }),
+  reconcileAdminSettlement: (
+    settlementId: string,
+    body: {
+      providerReference?: string;
+      providerAmount?: number;
+      providerOutcome?: string;
+      note?: string;
+    }
+  ) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  retryAdminSettlement: (
+    settlementId: string,
+    body?: { notes?: string; initialStatus?: string }
+  ) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  mockSettleAdminSettlement: (
+    settlementId: string,
+    body: {
+      outcome: 'processed' | 'failed' | 'reversed' | 'amount_mismatch';
+      amount?: number;
+      reason?: string;
+    }
+  ) =>
+    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/mock-settle`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  downloadAdminSettlementsCsv: async (params?: {
+    businessId?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    q?: string;
+  }): Promise<{ success: boolean; message?: string }> => {
+    const query = new URLSearchParams();
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.status) query.set('status', params.status);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.q) query.set('q', params.q);
+    const token = getToken();
+    const qs = query.toString();
+    const res = await fetch(`${API_BASE}/admin/settlements/export${qs ? `?${qs}` : ''}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Export failed.' };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `localhub-admin-settlements-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  },
+
+  // Admin Financial Documents Management (Invoices, Receipts, Refund & Credit Notes)
+  getAdminDocuments: (params?: {
+    q?: string;
+    documentType?: string;
+    generationStatus?: string;
+    paymentStatus?: string;
+    businessId?: string;
+    startDate?: string;
+    endDate?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.documentType && params.documentType !== 'all') query.set('documentType', params.documentType);
+    if (params?.generationStatus && params.generationStatus !== 'all') {
+      query.set('generationStatus', params.generationStatus);
+    }
+    if (params?.paymentStatus && params.paymentStatus !== 'all') query.set('paymentStatus', params.paymentStatus);
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/documents${qs ? `?${qs}` : ''}`);
+  },
+  getAdminDocumentConfig: () => apiRequest('/admin/documents/config'),
+  updateAdminDocumentConfig: (body: {
+    invoicePrefix?: string;
+    receiptPrefix?: string;
+    refundPrefix?: string;
+    creditNotePrefix?: string;
+    platformBrandName?: string;
+    platformSupportEmail?: string;
+  }) =>
+    apiRequest('/admin/documents/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  downloadAdminDocumentPdf: (docId: string, fallbackName = 'localhub-document.pdf') =>
+    downloadAuthenticatedPdf(
+      `/admin/documents/${encodeURIComponent(docId)}/pdf`,
+      fallbackName
+    ),
+  retryAdminDocument: (docId: string) =>
+    apiRequest(`/admin/documents/${encodeURIComponent(docId)}/retry`, {
+      method: 'POST',
+    }),
 };

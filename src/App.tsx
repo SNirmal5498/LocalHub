@@ -61,9 +61,14 @@ import { AdminBusinessesPage } from './pages/admin/AdminBusinessesPage.js';
 import { AdminBusinessDetailPage } from './pages/admin/AdminBusinessDetailPage.js';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage.js';
 import { AdminOrdersPage } from './pages/admin/AdminOrdersPage.js';
+import { AdminRefundsPage } from './pages/admin/AdminRefundsPage.js';
+import { AdminCommissionsPage } from './pages/admin/AdminCommissionsPage.js';
+import { AdminSettlementsPage } from './pages/admin/AdminSettlementsPage.js';
+import { AdminDocumentsPage } from './pages/admin/AdminDocumentsPage.js';
 import { AdminReviewsPage } from './pages/admin/AdminReviewsPage.js';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage.js';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage.js';
+import { DeliveryDashboardPage } from './pages/delivery/DeliveryDashboardPage.js';
 
 // Route guard for business owners
 const RequireOwner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -97,6 +102,25 @@ const RequireAdmin: React.FC<{ children: React.ReactNode }> = ({ children }) => 
     return (
       <PublicLayout>
         <UnauthorizedPage requiredLabel="platform administrators" />
+      </PublicLayout>
+    );
+  }
+  return <>{children}</>;
+};
+
+// Route guard for store-affiliated delivery personnel
+const RequireDeliveryPerson: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, isLoading } = useAuth();
+  const location = useLocation();
+  if (isLoading) return null;
+  if (!user) {
+    const target = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${target}`} replace />;
+  }
+  if (user.role !== 'delivery_person') {
+    return (
+      <PublicLayout>
+        <UnauthorizedPage requiredLabel="assigned delivery personnel" />
       </PublicLayout>
     );
   }
@@ -256,6 +280,16 @@ export default function App() {
                       }
                     />
                     <Route
+                      path="/customer/orders/:id/track"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <CustomerOrderDetailPage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
                       path="/customer/favorites"
                       element={
                         <PublicLayout>
@@ -394,6 +428,18 @@ export default function App() {
                       }
                     />
 
+                    {/* Delivery Staff Portal */}
+                    <Route
+                      path="/delivery/orders"
+                      element={
+                        <RequireDeliveryPerson>
+                          <PublicLayout>
+                            <DeliveryDashboardPage />
+                          </PublicLayout>
+                        </RequireDeliveryPerson>
+                      }
+                    />
+
                     {/* Business Owner Portal */}
                     <Route
                       path="/business"
@@ -435,6 +481,10 @@ export default function App() {
                       <Route path="businesses/:id" element={<AdminBusinessDetailPage />} />
                       <Route path="users" element={<AdminUsersPage />} />
                       <Route path="orders" element={<AdminOrdersPage />} />
+                      <Route path="refunds" element={<AdminRefundsPage />} />
+                      <Route path="commissions" element={<AdminCommissionsPage />} />
+                      <Route path="settlements" element={<AdminSettlementsPage />} />
+                      <Route path="documents" element={<AdminDocumentsPage />} />
                       <Route path="reviews" element={<AdminReviewsPage />} />
                       <Route path="categories" element={<AdminCategoriesPage />} />
                       <Route path="settings" element={<AdminSettingsPage />} />

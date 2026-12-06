@@ -1,4 +1,4 @@
-import { calculateIsOpenNow } from '../db/mongo.js';
+import { calculateIsOpenNow, getNextOpeningWindowLabel } from '../db/mongo.js';
 import {
   DeliveryPricingType,
   DeliveryZoneType,
@@ -117,13 +117,101 @@ export function computeHaversineKm(
   return Number((R * c).toFixed(2));
 }
 
+export type DeliveryEstimateStatus = 'configured' | 'outside_operating_hours' | 'unconfigured';
+
+export interface DeliveryEstimateSummary {
+  estimateAvailable: boolean;
+  estimateStatus: DeliveryEstimateStatus;
+  estimatedTimeMin: number | null;
+  estimatedTimeMax: number | null;
+  estimatedDeliveryTime: string;
+  estimateDisplay: string;
+  estimateDisclaimer: string;
+}
+
+export function isValidEstimatePair(minRaw: unknown, maxRaw: unknown): boolean {
+  if (
+    minRaw === null ||
+    minRaw === undefined ||
+    minRaw === '' ||
+    maxRaw === null ||
+    maxRaw === undefined ||
+    maxRaw === ''
+  ) {
+    return false;
+  }
+  const minVal = typeof minRaw === 'number' ? minRaw : Number(minRaw);
+  const maxVal = typeof maxRaw === 'number' ? maxRaw : Number(maxRaw);
+  return (
+    Number.isInteger(minVal) &&
+    Number.isInteger(maxVal) &&
+    minVal >= 5 &&
+    maxVal <= 1440 &&
+    minVal <= maxVal
+  );
+}
+
 export function formatEstimatedTimeWindow(minMins?: number | null, maxMins?: number | null): string {
-  const minVal = typeof minMins === 'number' && Number.isFinite(minMins) ? Math.max(5, Math.round(minMins)) : 30;
-  const maxVal = typeof maxMins === 'number' && Number.isFinite(maxMins) ? Math.max(minVal, Math.round(maxMins)) : minVal;
+  if (!isValidEstimatePair(minMins, maxMins)) {
+    return '';
+  }
+  const minVal = Number(minMins);
+  const maxVal = Number(maxMins);
   if (minVal === maxVal) {
     return `${minVal} mins`;
   }
   return `${minVal}-${maxVal} mins`;
+}
+
+export function buildDeliveryEstimateSummary(
+  minRaw: unknown,
+  maxRaw: unknown,
+  isStoreOpenNow: boolean,
+  nextOperatingWindow: string | null = null
+): DeliveryEstimateSummary {
+  if (!isValidEstimatePair(minRaw, maxRaw)) {
+    return {
+      estimateAvailable: false,
+      estimateStatus: 'unconfigured',
+      estimatedTimeMin: null,
+      estimatedTimeMax: null,
+      estimatedDeliveryTime: '',
+      estimateDisplay: 'Delivery time estimate not configured',
+      estimateDisclaimer:
+        'The merchant has not configured an estimated delivery time for this delivery option.',
+    };
+  }
+
+  const minVal = Number(minRaw);
+  const maxVal = Number(maxRaw);
+  const estimatedDeliveryTime = minVal === maxVal ? `${minVal} mins` : `${minVal}-${maxVal} mins`;
+  const rangeLabel = minVal === maxVal ? `${minVal} minutes` : `${minVal}–${maxVal} minutes`;
+  const estimateDisplay = `Estimated delivery: ${rangeLabel} (approximate)`;
+
+  if (!isStoreOpenNow) {
+    return {
+      estimateAvailable: true,
+      estimateStatus: 'outside_operating_hours',
+      estimatedTimeMin: minVal,
+      estimatedTimeMax: maxVal,
+      estimatedDeliveryTime,
+      estimateDisplay,
+      estimateDisclaimer: nextOperatingWindow
+        ? `Store is currently outside operating hours (opens ${nextOperatingWindow}). Approximate ${rangeLabel} window applies once operating hours resume.`
+        : `Store is currently outside operating hours. Approximate ${rangeLabel} window applies once operating hours resume.`,
+    };
+  }
+
+  return {
+    estimateAvailable: true,
+    estimateStatus: 'configured',
+    estimatedTimeMin: minVal,
+    estimatedTimeMax: maxVal,
+    estimatedDeliveryTime,
+    estimateDisplay,
+    estimateDisclaimer:
+      'Approximate window configured by the merchant; exact arrival times are not guaranteed.',
+  };
 }
 
 export function resolveValidBusinessCoordinates(business: any): { latitude: number; longitude: number } | null {
@@ -178,8 +266,8 @@ export interface NormalizedDeliveryZonePayload {
   additionalFee: number;
   minOrderAmount: number;
   freeDeliveryThreshold: number | null;
-  estimatedTimeMin: number;
-  estimatedTimeMax: number;
+  estimatedTimeMin: number | null;
+  estimatedTimeMax: number | null;
   color: string;
   isActive: boolean;
 }
@@ -389,25 +477,39 @@ export function validateAndNormalizeDeliveryZonePayload(
     freeDeliveryThreshold = roundMoney(numThreshold);
   }
 
-  // Delivery time range (minutes)
+  // Delivery time range (minutes) — nullable when intentionally unconfigured (never invented)
   const rawTimeMin =
-    body.estimatedTimeMin !== undefined ? body.estimatedTimeMin : base.estimatedTimeMin ?? 30;
+    body.estimatedTimeMin !== undefined ? body.estimatedTimeMin : base.estimatedTimeMin ?? null;
   const rawTimeMax =
-    body.estimatedTimeMax !== undefined ? body.estimatedTimeMax : base.estimatedTimeMax ?? 45;
-  const estimatedTimeMin = Number(rawTimeMin);
-  const estimatedTimeMax = Number(rawTimeMax);
+    body.estimatedTimeMax !== undefined ? body.estimatedTimeMax : base.estimatedTimeMax ?? null;
+  const hasMinInput = rawTimeMin !== undefined && rawTimeMin !== null && rawTimeMin !== '';
+  const hasMaxInput = rawTimeMax !== undefined && rawTimeMax !== null && rawTimeMax !== '';
 
-  if (
-    !Number.isInteger(estimatedTimeMin) ||
-    !Number.isInteger(estimatedTimeMax) ||
-    estimatedTimeMin < 5 ||
-    estimatedTimeMax > 1440 ||
-    estimatedTimeMin > estimatedTimeMax
-  ) {
+  let estimatedTimeMin: number | null = null;
+  let estimatedTimeMax: number | null = null;
+
+  if (hasMinInput !== hasMaxInput) {
     throw new DeliveryZoneError(
       400,
-      'Estimated delivery time range must use whole minutes between 5 and 1440, with min <= max.'
+      'Both minimum and maximum delivery time estimates must be specified together, or leave both blank.'
     );
+  }
+
+  if (hasMinInput && hasMaxInput) {
+    estimatedTimeMin = Number(rawTimeMin);
+    estimatedTimeMax = Number(rawTimeMax);
+    if (
+      !Number.isInteger(estimatedTimeMin) ||
+      !Number.isInteger(estimatedTimeMax) ||
+      estimatedTimeMin < 5 ||
+      estimatedTimeMax > 1440 ||
+      estimatedTimeMin > estimatedTimeMax
+    ) {
+      throw new DeliveryZoneError(
+        400,
+        'Estimated delivery time range must use whole minutes between 5 and 1440, with min <= max.'
+      );
+    }
   }
 
   // Priority (explicit or smart default per zone type)
@@ -578,6 +680,9 @@ export interface DeliveryEvaluationResult {
     pricingType: DeliveryPricingType;
     priority: number;
     estimatedDeliveryTime: string;
+    estimateAvailable: boolean;
+    estimateStatus: DeliveryEstimateStatus;
+    estimateDisplay: string;
     minOrderAmount: number;
     freeDeliveryThreshold: number | null;
   } | null;
@@ -596,6 +701,11 @@ export interface DeliveryEvaluationResult {
   estimatedTimeMin: number | null;
   estimatedTimeMax: number | null;
   estimatedDeliveryTime: string;
+  estimateAvailable: boolean;
+  estimateStatus: DeliveryEstimateStatus;
+  estimateDisplay: string;
+  estimateDisclaimer: string;
+  nextOperatingWindow: string | null;
   ruleDescription: string;
   snapshot: IOrderDeliverySnapshot;
 }
@@ -702,7 +812,12 @@ export function evaluateBusinessDelivery(params: {
 
   const pickupAvailable = business.pickupAvailable === true;
   const deliveryAvailable = business.deliveryAvailable === true;
-  const isStoreOpenNow = business.openingHours ? calculateIsOpenNow(business.openingHours) : true;
+  const isStoreOpenNow = business.openingHours
+    ? calculateIsOpenNow(business.openingHours, business.timezone)
+    : true;
+  const nextOperatingWindow = business.openingHours
+    ? getNextOpeningWindowLabel(business.openingHours, business.timezone)
+    : null;
   const businessMinOrder = roundMoney(Number(business.minOrderAmount || 0));
   const enforceZones =
     Boolean(business.deliveryConfig?.enforceZones) || (Array.isArray(zones) && zones.length > 0);
@@ -741,6 +856,11 @@ export function evaluateBusinessDelivery(params: {
     estimatedTimeMin: null,
     estimatedTimeMax: null,
     estimatedDeliveryTime: '',
+    estimateAvailable: false,
+    estimateStatus: 'unconfigured',
+    estimateDisplay: 'Delivery time estimate unavailable',
+    estimateDisclaimer: message,
+    nextOperatingWindow,
     ruleDescription: message,
     snapshot: {
       fulfillmentMethod: deliveryType,
@@ -759,6 +879,12 @@ export function evaluateBusinessDelivery(params: {
       estimatedTimeMin: null,
       estimatedTimeMax: null,
       estimatedDeliveryTime: '',
+      estimateAvailable: false,
+      estimateStatus: 'unconfigured',
+      estimateDisplay: 'Delivery time estimate unavailable',
+      estimateDisclaimer: message,
+      isStoreOpenNow,
+      nextOperatingWindow,
       ruleDescription: message,
       capturedAt: now,
     },
@@ -799,6 +925,14 @@ export function evaluateBusinessDelivery(params: {
       estimatedTimeMin: 15,
       estimatedTimeMax: 30,
       estimatedDeliveryTime: '15-30 mins (Counter Pickup)',
+      estimateAvailable: true,
+      estimateStatus: isStoreOpenNow ? 'configured' : 'outside_operating_hours',
+      estimateDisplay: 'Ready for pickup in ~15–30 minutes (approximate)',
+      estimateDisclaimer: !isStoreOpenNow && nextOperatingWindow
+        ? `Store is currently outside operating hours (opens ${nextOperatingWindow}).`
+        : 'Counter pickup preparation time is approximate.',
+      isStoreOpenNow,
+      nextOperatingWindow,
       ruleDescription: 'In-store counter pickup (No delivery charge)',
       capturedAt: now,
     };
@@ -831,6 +965,11 @@ export function evaluateBusinessDelivery(params: {
       estimatedTimeMin: 15,
       estimatedTimeMax: 30,
       estimatedDeliveryTime: '15-30 mins (Counter Pickup)',
+      estimateAvailable: true,
+      estimateStatus: isStoreOpenNow ? 'configured' : 'outside_operating_hours',
+      estimateDisplay: 'Ready for pickup in ~15–30 minutes (approximate)',
+      estimateDisclaimer: snapshot.estimateDisclaimer || '',
+      nextOperatingWindow,
       ruleDescription: snapshot.ruleDescription,
       snapshot,
     };
@@ -899,15 +1038,12 @@ export function evaluateBusinessDelivery(params: {
         : null;
     const freeApplied = freeThreshold !== null && subtotal >= freeThreshold;
     const finalFee = freeApplied ? 0 : defaultFee;
-    const timeMin =
-      typeof config.estimatedTimeMin === 'number' && config.estimatedTimeMin >= 5
-        ? config.estimatedTimeMin
-        : 30;
-    const timeMax =
-      typeof config.estimatedTimeMax === 'number' && config.estimatedTimeMax >= timeMin
-        ? config.estimatedTimeMax
-        : 45;
-    const etaStr = formatEstimatedTimeWindow(timeMin, timeMax);
+    const storeEstimate = buildDeliveryEstimateSummary(
+      config.estimatedTimeMin,
+      config.estimatedTimeMax,
+      isStoreOpenNow,
+      nextOperatingWindow
+    );
     const pricingMode: IOrderDeliverySnapshot['pricingMode'] =
       finalFee === 0 ? 'store_default_free' : 'store_default_fixed';
     const meetsMinOrder = subtotal >= businessMinOrder;
@@ -939,9 +1075,15 @@ export function evaluateBusinessDelivery(params: {
       freeDeliveryThreshold: freeThreshold,
       minOrderAmount: businessMinOrder,
       distanceKm: directDistanceKm,
-      estimatedTimeMin: timeMin,
-      estimatedTimeMax: timeMax,
-      estimatedDeliveryTime: etaStr,
+      estimatedTimeMin: storeEstimate.estimatedTimeMin,
+      estimatedTimeMax: storeEstimate.estimatedTimeMax,
+      estimatedDeliveryTime: storeEstimate.estimatedDeliveryTime,
+      estimateAvailable: storeEstimate.estimateAvailable,
+      estimateStatus: storeEstimate.estimateStatus,
+      estimateDisplay: storeEstimate.estimateDisplay,
+      estimateDisclaimer: storeEstimate.estimateDisclaimer,
+      isStoreOpenNow,
+      nextOperatingWindow,
       ruleDescription: ruleDesc,
       capturedAt: now,
     };
@@ -971,9 +1113,14 @@ export function evaluateBusinessDelivery(params: {
       effectiveMinOrder: businessMinOrder,
       meetsMinOrder,
       shortfallForMinOrder: shortfall,
-      estimatedTimeMin: timeMin,
-      estimatedTimeMax: timeMax,
-      estimatedDeliveryTime: etaStr,
+      estimatedTimeMin: storeEstimate.estimatedTimeMin,
+      estimatedTimeMax: storeEstimate.estimatedTimeMax,
+      estimatedDeliveryTime: storeEstimate.estimatedDeliveryTime,
+      estimateAvailable: storeEstimate.estimateAvailable,
+      estimateStatus: storeEstimate.estimateStatus,
+      estimateDisplay: storeEstimate.estimateDisplay,
+      estimateDisclaimer: storeEstimate.estimateDisclaimer,
+      nextOperatingWindow,
       ruleDescription: ruleDesc,
       snapshot,
     };
@@ -1151,7 +1298,12 @@ export function evaluateBusinessDelivery(params: {
   const best = matches[0];
   const z = best.zone;
   const p = best.pricing;
-  const etaStr = formatEstimatedTimeWindow(z.estimatedTimeMin, z.estimatedTimeMax);
+  const zoneEstimate = buildDeliveryEstimateSummary(
+    z.estimatedTimeMin,
+    z.estimatedTimeMax,
+    isStoreOpenNow,
+    nextOperatingWindow
+  );
   const meetsMinOrder = subtotal >= p.effectiveMinOrder;
   const shortfall = meetsMinOrder ? 0 : roundMoney(p.effectiveMinOrder - subtotal);
   const threshold =
@@ -1177,9 +1329,15 @@ export function evaluateBusinessDelivery(params: {
     freeDeliveryThreshold: threshold,
     minOrderAmount: p.effectiveMinOrder,
     distanceKm: best.distanceKm,
-    estimatedTimeMin: z.estimatedTimeMin,
-    estimatedTimeMax: z.estimatedTimeMax,
-    estimatedDeliveryTime: etaStr,
+    estimatedTimeMin: zoneEstimate.estimatedTimeMin,
+    estimatedTimeMax: zoneEstimate.estimatedTimeMax,
+    estimatedDeliveryTime: zoneEstimate.estimatedDeliveryTime,
+    estimateAvailable: zoneEstimate.estimateAvailable,
+    estimateStatus: zoneEstimate.estimateStatus,
+    estimateDisplay: zoneEstimate.estimateDisplay,
+    estimateDisclaimer: zoneEstimate.estimateDisclaimer,
+    isStoreOpenNow,
+    nextOperatingWindow,
     ruleDescription: p.ruleDescription,
     capturedAt: now,
   };
@@ -1202,7 +1360,10 @@ export function evaluateBusinessDelivery(params: {
       zoneType: z.zoneType,
       pricingType: z.pricingType,
       priority: z.priority,
-      estimatedDeliveryTime: etaStr,
+      estimatedDeliveryTime: zoneEstimate.estimatedDeliveryTime,
+      estimateAvailable: zoneEstimate.estimateAvailable,
+      estimateStatus: zoneEstimate.estimateStatus,
+      estimateDisplay: zoneEstimate.estimateDisplay,
       minOrderAmount: p.effectiveMinOrder,
       freeDeliveryThreshold: threshold,
     },
@@ -1218,9 +1379,14 @@ export function evaluateBusinessDelivery(params: {
     effectiveMinOrder: p.effectiveMinOrder,
     meetsMinOrder,
     shortfallForMinOrder: shortfall,
-    estimatedTimeMin: z.estimatedTimeMin,
-    estimatedTimeMax: z.estimatedTimeMax,
-    estimatedDeliveryTime: etaStr,
+    estimatedTimeMin: zoneEstimate.estimatedTimeMin,
+    estimatedTimeMax: zoneEstimate.estimatedTimeMax,
+    estimatedDeliveryTime: zoneEstimate.estimatedDeliveryTime,
+    estimateAvailable: zoneEstimate.estimateAvailable,
+    estimateStatus: zoneEstimate.estimateStatus,
+    estimateDisplay: zoneEstimate.estimateDisplay,
+    estimateDisclaimer: zoneEstimate.estimateDisclaimer,
+    nextOperatingWindow,
     ruleDescription: p.ruleDescription,
     snapshot,
   };

@@ -59,14 +59,23 @@ const RANGE_PRESETS: Array<{ value: EarningsDateRange; label: string }> = [
 
 const SETTLEMENT_BADGE: Record<string, string> = {
   pending: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300',
+  under_review: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/30 dark:text-cyan-300',
   eligible: 'bg-sky-100 text-sky-800 dark:bg-sky-900/30 dark:text-sky-300',
+  approved: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300',
+  on_hold: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300',
   processing: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300',
   completed: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300',
   failed: 'bg-rose-100 text-rose-800 dark:bg-rose-900/30 dark:text-rose-300',
+  rejected: 'bg-rose-100 text-rose-800 dark:bg-rose-900/30 dark:text-rose-300',
   reversed: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300',
   unsettled: 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300',
   ineligible: 'bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400',
 };
+
+function formatSettlementStatusLabel(status: string): string {
+  if (status === 'completed') return 'Successful';
+  return status.replace(/_/g, ' ');
+}
 
 const PAYMENT_BADGE: Record<string, string> = {
   paid: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300',
@@ -323,6 +332,10 @@ export const BusinessEarningsPage: React.FC = () => {
             {summaryData?.dateRange?.startDate && (
               <> · <strong>{summaryData.dateRange.startDate}</strong> to <strong>{summaryData.dateRange.endDate}</strong> ({summaryData.timezone})</>
             )}
+            {' · '}
+            <Link to="/business/orders" className="text-sky-600 dark:text-sky-400 font-semibold hover:underline">
+              Customer order invoices &amp; payment receipts are available in Store Orders
+            </Link>
           </p>
         </div>
 
@@ -422,24 +435,33 @@ export const BusinessEarningsPage: React.FC = () => {
           {/* Commission Rule Status */}
           <div
             className={`p-4 rounded-2xl border text-xs flex items-start gap-3 ${
-              commissionConfig?.configured
-                ? 'bg-emerald-50/60 dark:bg-emerald-900/15 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
-                : 'bg-amber-50/70 dark:bg-amber-900/15 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
+              commissionConfig?.enabled === false
+                ? 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300'
+                : commissionConfig?.configured
+                  ? 'bg-emerald-50/60 dark:bg-emerald-900/15 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
+                  : 'bg-amber-50/70 dark:bg-amber-900/15 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
             }`}
           >
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
               <p className="font-bold">
                 Commission Policy:{' '}
-                {commissionConfig?.configured
-                  ? `${commissionConfig.ratePercent}% (${commissionConfig.source.replace(/_/g, ' ')})`
-                  : 'Pending Configuration'}
+                {commissionConfig?.enabled === false
+                  ? 'Platform Commission Disabled (0%)'
+                  : commissionConfig?.configured
+                    ? `${commissionConfig.ratePercent}% (${commissionConfig.source.replace(/_/g, ' ')})`
+                    : 'Pending Configuration'}
               </p>
               <p className="text-[11px] opacity-85 mt-0.5">
                 {commissionConfig?.statusMessage} · Basis:{' '}
                 {commissionConfig?.basis === 'product_subtotal_after_discount'
                   ? 'Product subtotal after discounts'
-                  : 'Full eligible order total'}
+                  : commissionConfig?.basis === 'subtotal_minus_discount_plus_tax'
+                    ? 'Subtotal − discounts + taxes'
+                    : 'Full eligible order total'}
+                {commissionConfig?.refundPolicy
+                  ? ` · Refund Policy: ${commissionConfig.refundPolicy.replace(/_/g, ' ')}`
+                  : ''}
                 . Past orders retain their historical commission snapshot.
               </p>
             </div>
@@ -462,8 +484,28 @@ export const BusinessEarningsPage: React.FC = () => {
                   : 'Automated Payouts Not Configured'}
               </p>
               <p className="text-[11px] opacity-85 mt-0.5">
-                {payoutConfig?.statusMessage} · Cycle: <strong>{payoutConfig?.scheduleLabel}</strong>
+                {payoutConfig?.statusMessage} · Cycle:{' '}
+                <strong>
+                  {summaryData.settlementEligibility?.settlementFrequency
+                    ? summaryData.settlementEligibility.settlementFrequency
+                    : payoutConfig?.scheduleLabel}
+                </strong>
+                {summaryData.settlementEligibility?.expectedSettlementDate
+                  ? ` · Next Expected Date: ${formatShortDate(summaryData.settlementEligibility.expectedSettlementDate)}`
+                  : ' · Expected payout date shown only when automated schedule is configured'}
               </p>
+              {summaryData.settlementEligibility && (
+                <p className="text-[11px] opacity-80 mt-1">
+                  Eligibility:{' '}
+                  {summaryData.settlementEligibility.configurationRequired
+                    ? 'Platform policy configuration pending'
+                    : summaryData.settlementEligibility.isEligibleNow
+                      ? `${summaryData.settlementEligibility.eligibleOrdersCount} eligible order(s) totaling ${formatCurrency(summaryData.settlementEligibility.eligibleAmount)} ready`
+                      : summaryData.settlementEligibility.blockingReasons[0] || 'Awaiting threshold/verification'}
+                  {summaryData.settlementEligibility.accountSummary?.maskedAccountNumber &&
+                    ` · Account ${summaryData.settlementEligibility.accountSummary.maskedAccountNumber}`}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -667,6 +709,11 @@ export const BusinessEarningsPage: React.FC = () => {
                   </p>
                   <p className="text-[11px] text-neutral-500 mt-1">
                     Lifetime Net Earned: {formatCurrency(balances.lifetimeNetMerchantEarnings)}
+                    {balances.failedSettlementAmount > 0 && (
+                      <span className="text-rose-600 dark:text-rose-400 block font-semibold">
+                        Failed attempts: {formatCurrency(balances.failedSettlementAmount)} (orders released)
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -902,23 +949,45 @@ export const BusinessEarningsPage: React.FC = () => {
                       )}
                     </td>
                     <td className="py-2.5 px-2 text-right">
-                      {row.isCollected ? (
-                        row.commissionConfigured ? (
-                          <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                            −{formatCurrency(row.platformCommission)}
-                            <span className="block text-[10px] text-neutral-400">
-                              {row.commissionRatePercent}%
-                            </span>
+                      {row.isCollected || row.refundAmount > 0 ? (
+                        row.commissionStatus === 'disabled' ? (
+                          <span className="text-[11px] font-semibold text-neutral-400">
+                            Disabled (0%)
                           </span>
+                        ) : row.commissionStatus === 'external_route' ? (
+                          <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                            Route Split ({row.commissionRatePercent ?? 0}%)
+                          </span>
+                        ) : row.commissionConfigured ? (
+                          <div className="text-right">
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold block">
+                              −{formatCurrency(row.platformCommission)}
+                            </span>
+                            <span className="block text-[10px] text-neutral-400">
+                              {row.commissionRatePercent}% · {row.commissionSource?.replace(/_/g, ' ')}
+                            </span>
+                            {Number(row.commissionAdjustment || 0) > 0 && (
+                              <span className="block text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                                Reversed +{formatCurrency(row.commissionAdjustment || 0)}
+                              </span>
+                            )}
+                            {row.commissionStatus && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                                {row.commissionStatus.replace(/_/g, ' ')}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-neutral-400">Unconfigured</span>
                         )
                       ) : (
-                        '—'
+                        <span className="text-[11px] text-neutral-400">
+                          {row.isUnpaidPending ? 'Pending Payment' : '—'}
+                        </span>
                       )}
                     </td>
                     <td className="py-2.5 px-2 text-right font-black text-emerald-600 dark:text-emerald-400">
-                      {row.isCollected ? formatCurrency(row.netMerchantEarnings) : formatCurrency(0)}
+                      {row.isCollected || row.refundAmount > 0 ? formatCurrency(row.netMerchantEarnings) : formatCurrency(0)}
                     </td>
                     <td className="py-2.5 px-2 text-right">
                       <span
@@ -999,10 +1068,14 @@ export const BusinessEarningsPage: React.FC = () => {
             >
               <option value="all">All Statuses</option>
               <option value="pending">Pending</option>
+              <option value="under_review">Under Review</option>
               <option value="eligible">Eligible</option>
+              <option value="approved">Approved</option>
+              <option value="on_hold">On Hold</option>
               <option value="processing">Processing</option>
-              <option value="completed">Completed</option>
+              <option value="completed">Successful</option>
               <option value="failed">Failed</option>
+              <option value="rejected">Rejected</option>
               <option value="reversed">Reversed</option>
             </select>
           </div>
@@ -1072,7 +1145,7 @@ export const BusinessEarningsPage: React.FC = () => {
                           SETTLEMENT_BADGE[st.status] || SETTLEMENT_BADGE.pending
                         }`}
                       >
-                        {st.status}
+                        {formatSettlementStatusLabel(st.status)}
                       </span>
                     </td>
                     <td className="py-2.5 px-2 text-right">
@@ -1134,8 +1207,14 @@ export const BusinessEarningsPage: React.FC = () => {
                       SETTLEMENT_BADGE[selectedSettlement.status] || SETTLEMENT_BADGE.pending
                     }`}
                   >
-                    {selectedSettlement.status}
+                    {formatSettlementStatusLabel(selectedSettlement.status)}
                   </span>
+                  {selectedSettlement.reconciliation?.status &&
+                    selectedSettlement.reconciliation.status !== 'not_applicable' && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 uppercase">
+                        Recon: {selectedSettlement.reconciliation.status.replace(/_/g, ' ')}
+                      </span>
+                    )}
                 </div>
                 <p className="text-xs text-neutral-500 mt-1">
                   Initiated {formatDateTime(selectedSettlement.initiatedAt)}

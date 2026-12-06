@@ -1,7 +1,8 @@
 import { Router, Response } from 'express';
-import { Business, Product, Service, Offer, Order, Notification, PlatformSetting, calculateIsOpenNow } from '../db/db.js';
+import bcrypt from 'bcryptjs';
+import { AuditLog, Business, Product, Service, Offer, Order, Notification, PlatformSetting, User, calculateIsOpenNow } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole, optionalAuth } from '../middleware/auth.js';
-import { isAdminRole } from '../middleware/rbac.js';
+import { isAdminRole, verifyBusinessOwnership } from '../middleware/rbac.js';
 import { geocodeAddress, isSanFranciscoPlaceholder, isValidCoordinate } from '../utils/geocoder.js';
 import { isIndiaCountry } from '../utils/addressValidation.js';
 import { validateVerificationDocumentPayload } from './upload.routes.js';
@@ -54,7 +55,9 @@ function validateBusinessIdentifier(raw: string): string | null {
 
 function sanitizePublicBusiness(business: any, includeOwner = false) {
   const doc = typeof business?.toObject === 'function' ? business.toObject() : { ...business };
-  doc.isOpen = business?.openingHours ? calculateIsOpenNow(business.openingHours) : undefined;
+  doc.isOpen = business?.openingHours
+    ? calculateIsOpenNow(business.openingHours, business.timezone)
+    : undefined;
   delete doc.documents;
   delete doc.applicantDetails;
   delete doc.registrationDetails;
@@ -292,7 +295,7 @@ router.get('/owner/my-businesses', authenticateToken, requireRole('owner', 'admi
     }).sort({ createdAt: 1 });
     const enriched = businesses.map((b: any) => {
       const doc = typeof b.toObject === 'function' ? b.toObject() : { ...b };
-      doc.isOpen = calculateIsOpenNow(b.openingHours);
+      doc.isOpen = calculateIsOpenNow(b.openingHours, b.timezone);
       return doc;
     });
     return res.json({
@@ -318,7 +321,7 @@ router.get('/owner/my-business', authenticateToken, requireRole('owner', 'admin'
         return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
       }
       const doc = typeof (selected as any).toObject === 'function' ? (selected as any).toObject() : { ...selected };
-      doc.isOpen = calculateIsOpenNow(selected.openingHours);
+      doc.isOpen = calculateIsOpenNow(selected.openingHours, selected.timezone);
       return res.json({
         success: true,
         data: doc,
@@ -335,7 +338,7 @@ router.get('/owner/my-business', authenticateToken, requireRole('owner', 'admin'
 
     const primary = owned.find((b: any) => b.status === 'active') || owned[0];
     const doc = typeof (primary as any).toObject === 'function' ? (primary as any).toObject() : { ...primary };
-    doc.isOpen = calculateIsOpenNow(primary.openingHours);
+    doc.isOpen = calculateIsOpenNow(primary.openingHours, primary.timezone);
 
     return res.json({
       success: true,
@@ -859,7 +862,9 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       logo: logo || '',
       coverImage: coverImage || '',
       deliveryAvailable: true,
+      deliveryInstructions: '',
       pickupAvailable: true,
+      pickupInstructions: '',
       minOrderAmount: parsedCreateMinOrder.amount,
       minOrderAmountPaise: parsedCreateMinOrder.paise,
     });
@@ -927,7 +932,9 @@ const ALLOWED_BUSINESS_UPDATE_FIELDS = new Set([
   'logo',
   'coverImage',
   'deliveryAvailable',
+  'deliveryInstructions',
   'pickupAvailable',
+  'pickupInstructions',
   'minOrderAmount',
   'minOrderAmountPaise',
   'deliveryConfig',
@@ -1024,11 +1031,25 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       updates.deliveryAvailable = body.deliveryAvailable;
     }
 
+    if (body.deliveryInstructions !== undefined) {
+      if (typeof body.deliveryInstructions !== 'string') {
+        return res.status(400).json({ success: false, message: 'deliveryInstructions must be a string.' });
+      }
+      updates.deliveryInstructions = body.deliveryInstructions.trim().slice(0, 1000);
+    }
+
     if (body.pickupAvailable !== undefined) {
       if (typeof body.pickupAvailable !== 'boolean') {
         return res.status(400).json({ success: false, message: 'pickupAvailable must be a boolean.' });
       }
       updates.pickupAvailable = body.pickupAvailable;
+    }
+
+    if (body.pickupInstructions !== undefined) {
+      if (typeof body.pickupInstructions !== 'string') {
+        return res.status(400).json({ success: false, message: 'pickupInstructions must be a string.' });
+      }
+      updates.pickupInstructions = body.pickupInstructions.trim().slice(0, 1000);
     }
 
     let parsedMinPaiseFromRupees: number | null = null;
@@ -1077,15 +1098,28 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
         return res.status(400).json({ success: false, message: 'deliveryConfig must be an object.' });
       }
       const prevCfg = (business as any).deliveryConfig || {};
+      if (
+        body.deliveryConfig.thirdPartyDeliveryEnabled !== undefined &&
+        typeof body.deliveryConfig.thirdPartyDeliveryEnabled !== 'boolean'
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'thirdPartyDeliveryEnabled must be a boolean.',
+        });
+      }
       const nextCfg: Record<string, any> = {
         enforceZones:
           body.deliveryConfig.enforceZones !== undefined
             ? Boolean(body.deliveryConfig.enforceZones)
             : Boolean(prevCfg.enforceZones),
+        thirdPartyDeliveryEnabled:
+          body.deliveryConfig.thirdPartyDeliveryEnabled !== undefined
+            ? body.deliveryConfig.thirdPartyDeliveryEnabled
+            : Boolean(prevCfg.thirdPartyDeliveryEnabled),
         defaultDeliveryFee: prevCfg.defaultDeliveryFee ?? 0,
         freeDeliveryThreshold: prevCfg.freeDeliveryThreshold ?? null,
-        estimatedTimeMin: prevCfg.estimatedTimeMin ?? 30,
-        estimatedTimeMax: prevCfg.estimatedTimeMax ?? 45,
+        estimatedTimeMin: prevCfg.estimatedTimeMin ?? null,
+        estimatedTimeMax: prevCfg.estimatedTimeMax ?? null,
       };
       if (body.deliveryConfig.defaultDeliveryFee !== undefined) {
         const parsedFee = Number(body.deliveryConfig.defaultDeliveryFee);
@@ -1106,15 +1140,94 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
         }
       }
       if (body.deliveryConfig.estimatedTimeMin !== undefined || body.deliveryConfig.estimatedTimeMax !== undefined) {
-        const tMin = Number(body.deliveryConfig.estimatedTimeMin ?? nextCfg.estimatedTimeMin);
-        const tMax = Number(body.deliveryConfig.estimatedTimeMax ?? nextCfg.estimatedTimeMax);
-        if (!Number.isInteger(tMin) || !Number.isInteger(tMax) || tMin < 5 || tMax > 1440 || tMin > tMax) {
-          return res.status(400).json({ success: false, message: 'Delivery estimated time range must be whole minutes (min <= max, 5..1440).' });
+        const rawMin = body.deliveryConfig.estimatedTimeMin !== undefined
+          ? body.deliveryConfig.estimatedTimeMin
+          : nextCfg.estimatedTimeMin;
+        const rawMax = body.deliveryConfig.estimatedTimeMax !== undefined
+          ? body.deliveryConfig.estimatedTimeMax
+          : nextCfg.estimatedTimeMax;
+        const hasMin = rawMin !== null && rawMin !== undefined && rawMin !== '';
+        const hasMax = rawMax !== null && rawMax !== undefined && rawMax !== '';
+        if (!hasMin && !hasMax) {
+          nextCfg.estimatedTimeMin = null;
+          nextCfg.estimatedTimeMax = null;
+        } else if (hasMin !== hasMax) {
+          return res.status(400).json({
+            success: false,
+            message: 'Both minimum and maximum delivery time estimates must be set together, or leave both empty.',
+          });
+        } else {
+          const tMin = Number(rawMin);
+          const tMax = Number(rawMax);
+          if (!Number.isInteger(tMin) || !Number.isInteger(tMax) || tMin < 5 || tMax > 1440 || tMin > tMax) {
+            return res.status(400).json({ success: false, message: 'Delivery estimated time range must be whole minutes (min <= max, 5..1440).' });
+          }
+          nextCfg.estimatedTimeMin = tMin;
+          nextCfg.estimatedTimeMax = tMax;
         }
-        nextCfg.estimatedTimeMin = tMin;
-        nextCfg.estimatedTimeMax = tMax;
       }
       updates.deliveryConfig = nextCfg;
+    }
+
+    if (body.paymentSettings !== undefined) {
+      if (!body.paymentSettings || typeof body.paymentSettings !== 'object' || Array.isArray(body.paymentSettings)) {
+        return res.status(400).json({ success: false, message: 'paymentSettings must be an object.' });
+      }
+      const prevPayCfg = (business as any).paymentSettings || {};
+      for (const boolKey of ['codEnabled', 'payAtStoreEnabled', 'allowCodWithThirdParty'] as const) {
+        if (
+          body.paymentSettings[boolKey] !== undefined &&
+          typeof body.paymentSettings[boolKey] !== 'boolean'
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: `${boolKey} must be a boolean.`,
+          });
+        }
+      }
+
+      let maxCodOrderAmount = prevPayCfg.maxCodOrderAmount ?? null;
+      if (body.paymentSettings.maxCodOrderAmount !== undefined) {
+        if (
+          body.paymentSettings.maxCodOrderAmount === null ||
+          body.paymentSettings.maxCodOrderAmount === ''
+        ) {
+          maxCodOrderAmount = null;
+        } else {
+          const parsedMax = Number(body.paymentSettings.maxCodOrderAmount);
+          if (!Number.isFinite(parsedMax) || parsedMax <= 0 || parsedMax > 500000) {
+            return res.status(400).json({
+              success: false,
+              message: 'maxCodOrderAmount must be a positive amount up to ₹5,00,000, or empty for no limit.',
+            });
+          }
+          maxCodOrderAmount = Number(parsedMax.toFixed(2));
+        }
+      }
+
+      updates.paymentSettings = {
+        codEnabled:
+          body.paymentSettings.codEnabled !== undefined
+            ? body.paymentSettings.codEnabled
+            : prevPayCfg.codEnabled !== false,
+        payAtStoreEnabled:
+          body.paymentSettings.payAtStoreEnabled !== undefined
+            ? body.paymentSettings.payAtStoreEnabled
+            : prevPayCfg.payAtStoreEnabled !== false,
+        allowCodWithThirdParty:
+          body.paymentSettings.allowCodWithThirdParty !== undefined
+            ? body.paymentSettings.allowCodWithThirdParty
+            : prevPayCfg.allowCodWithThirdParty !== false,
+        maxCodOrderAmount,
+        codInstructions:
+          typeof body.paymentSettings.codInstructions === 'string'
+            ? body.paymentSettings.codInstructions.trim().slice(0, 500)
+            : String(prevPayCfg.codInstructions || ''),
+        payAtStoreInstructions:
+          typeof body.paymentSettings.payAtStoreInstructions === 'string'
+            ? body.paymentSettings.payAtStoreInstructions.trim().slice(0, 500)
+            : String(prevPayCfg.payAtStoreInstructions || ''),
+      };
     }
 
     if (body.openingHours !== undefined) {
@@ -1151,6 +1264,76 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
     const effectiveState = (updates.state !== undefined ? updates.state : business.state) || '';
     const effectivePostal = (updates.postalCode !== undefined ? updates.postalCode : business.postalCode) || '';
     const effectiveCountry = (updates.country !== undefined ? updates.country : business.country) || 'India';
+
+    const effectivePickupEnabled =
+      updates.pickupAvailable !== undefined
+        ? Boolean(updates.pickupAvailable)
+        : business.pickupAvailable !== false;
+    if (
+      updates.pickupAvailable === true &&
+      (!String(effectiveAddress).trim() || !String(effectiveCity).trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'A registered store street address and city are required before enabling customer pickup.',
+      });
+    }
+    if (
+      effectivePickupEnabled &&
+      (updates.address !== undefined || updates.city !== undefined) &&
+      (!String(effectiveAddress).trim() || !String(effectiveCity).trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store street address and city cannot be blank while customer pickup is enabled.',
+      });
+    }
+
+    const effectiveDeliveryEnabled =
+      updates.deliveryAvailable !== undefined
+        ? Boolean(updates.deliveryAvailable)
+        : business.deliveryAvailable !== false;
+    if (
+      updates.deliveryAvailable === true &&
+      (!String(effectiveAddress).trim() || !String(effectiveCity).trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'A registered store street address and city are required before enabling merchant delivery.',
+      });
+    }
+    if (
+      effectiveDeliveryEnabled &&
+      (updates.address !== undefined || updates.city !== undefined) &&
+      (!String(effectiveAddress).trim() || !String(effectiveCity).trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store street address and city cannot be blank while merchant delivery is enabled.',
+      });
+    }
+
+    const effectiveDeliveryConfig = updates.deliveryConfig ?? (business as any).deliveryConfig ?? {};
+    const requestedThirdPartyOn = body.deliveryConfig?.thirdPartyDeliveryEnabled === true;
+    if (updates.deliveryAvailable === false && !requestedThirdPartyOn && effectiveDeliveryConfig.thirdPartyDeliveryEnabled) {
+      updates.deliveryConfig = {
+        ...effectiveDeliveryConfig,
+        thirdPartyDeliveryEnabled: false,
+      };
+    } else if (Boolean(effectiveDeliveryConfig.thirdPartyDeliveryEnabled)) {
+      if (!effectiveDeliveryEnabled) {
+        return res.status(400).json({
+          success: false,
+          message: 'Enable delivery for your store before enabling third-party courier delivery.',
+        });
+      }
+      if (!String(effectiveAddress).trim() || !String(effectiveCity).trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'A registered store street address and city are required before enabling third-party courier delivery.',
+        });
+      }
+    }
 
     const parsedLat = body.latitude !== undefined && body.latitude !== null && body.latitude !== '' ? Number(body.latitude) : null;
     const parsedLng = body.longitude !== undefined && body.longitude !== null && body.longitude !== '' ? Number(body.longitude) : null;
@@ -1255,5 +1438,283 @@ router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (r
     return res.status(500).json({ success: false, message: error.message });
   }
 });
+
+// List merchant-managed delivery personnel for this business (Owning Merchant or Admin)
+router.get(
+  '/:id/delivery-personnel',
+  authenticateToken,
+  requireRole('owner', 'admin'),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const ownership = await verifyBusinessOwnership(String(req.params.id || ''), req.user!);
+      if (!ownership.ok || !ownership.business) {
+        return res.status(ownership.status || 403).json({
+          success: false,
+          message: ownership.message || 'Forbidden.',
+        });
+      }
+
+      const businessId = String(ownership.business._id);
+      const staffDocs = await User.find({
+        role: 'delivery_person',
+        assignedBusiness: businessId,
+      })
+        .select('_id name email phone role status assignedBusiness createdAt updatedAt')
+        .sort({ createdAt: -1 })
+        .lean();
+
+      const activeCountsRaw = await Order.aggregate([
+        {
+          $match: {
+            business: businessId,
+            deliveryType: 'delivery',
+            orderStatus: { $in: ['Pending', 'Accepted', 'Preparing', 'Ready', 'Out for Delivery'] },
+            'deliveryAssignment.deliveryPersonId': { $exists: true, $ne: null },
+          },
+        },
+        {
+          $group: {
+            _id: '$deliveryAssignment.deliveryPersonId',
+            count: { $sum: 1 },
+          },
+        },
+      ]);
+      const countMap = new Map<string, number>(
+        activeCountsRaw.map((entry: any) => [String(entry._id), Number(entry.count || 0)])
+      );
+
+      return res.json({
+        success: true,
+        data: staffDocs.map((staff: any) => ({
+          _id: String(staff._id),
+          name: staff.name || '',
+          email: staff.email || '',
+          phone: staff.phone || '',
+          role: 'delivery_person' as const,
+          status: (staff.status || 'active') as 'active' | 'suspended' | 'disabled',
+          assignedBusiness: String(staff.assignedBusiness || businessId),
+          activeAssignedOrdersCount: countMap.get(String(staff._id)) || 0,
+          createdAt: staff.createdAt,
+          updatedAt: staff.updatedAt,
+        })),
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
+
+// Create a store-scoped delivery_person account (Owning Merchant or Admin; never hijacks existing users)
+router.post(
+  '/:id/delivery-personnel',
+  authenticateToken,
+  requireRole('owner', 'admin'),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const ownership = await verifyBusinessOwnership(String(req.params.id || ''), req.user!);
+      if (!ownership.ok || !ownership.business) {
+        return res.status(ownership.status || 403).json({
+          success: false,
+          message: ownership.message || 'Forbidden.',
+        });
+      }
+
+      const business = ownership.business;
+      const isAdmin = isAdminRole(req.user!.role);
+      if (!isAdmin && business.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Storefront must be approved and active before adding delivery personnel.',
+        });
+      }
+
+      const body = req.body || {};
+      if (body.role !== undefined && body.role !== 'delivery_person') {
+        return res.status(400).json({
+          success: false,
+          message: 'Merchant staff accounts can only be created with the "delivery_person" role.',
+        });
+      }
+      if (
+        body.assignedBusiness !== undefined &&
+        String(body.assignedBusiness).trim() !== String(business._id)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: 'Cannot assign delivery personnel to a different business.',
+        });
+      }
+
+      const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+      const cleanEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const cleanPhone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 20) : '';
+      const rawPassword = typeof body.password === 'string' ? body.password : '';
+
+      if (cleanName.length < 2) {
+        return res.status(400).json({
+          success: false,
+          message: 'Delivery person name must be at least 2 characters.',
+        });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid email address for delivery staff.',
+        });
+      }
+      if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid contact phone number (at least 7 digits).',
+        });
+      }
+      if (rawPassword.length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: 'Temporary password must be at least 6 characters.',
+        });
+      }
+
+      const existingUser = await User.findOne({ email: cleanEmail }).select('_id').lean();
+      if (existingUser) {
+        return res.status(409).json({
+          success: false,
+          message: 'An account with this email already exists. Use a dedicated staff email address.',
+        });
+      }
+
+      const hashedPassword = await bcrypt.hash(rawPassword, 10);
+      const created = await User.create({
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        password: hashedPassword,
+        role: 'delivery_person',
+        assignedBusiness: String(business._id),
+        status: 'active',
+      });
+
+      try {
+        await AuditLog.create({
+          actor: String(req.user!._id),
+          actorRole: req.user!.role,
+          action: 'business.delivery_person_created',
+          targetType: 'business',
+          targetId: String(business._id),
+          details: {
+            deliveryPersonId: String(created._id),
+            deliveryPersonEmail: cleanEmail,
+          },
+        });
+      } catch {
+        // Non-blocking audit log fallback
+      }
+
+      return res.status(201).json({
+        success: true,
+        message: `Delivery person "${created.name}" added to ${business.name}.`,
+        data: {
+          _id: String(created._id),
+          name: created.name,
+          email: created.email,
+          phone: created.phone || '',
+          role: 'delivery_person' as const,
+          status: (created.status || 'active') as 'active' | 'suspended' | 'disabled',
+          assignedBusiness: String(created.assignedBusiness || business._id),
+          activeAssignedOrdersCount: 0,
+          createdAt: created.createdAt,
+          updatedAt: created.updatedAt,
+        },
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
+
+// Update a store's delivery person status or contact details (Owning Merchant or Admin)
+router.patch(
+  '/:id/delivery-personnel/:staffId',
+  authenticateToken,
+  requireRole('owner', 'admin'),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const ownership = await verifyBusinessOwnership(String(req.params.id || ''), req.user!);
+      if (!ownership.ok || !ownership.business) {
+        return res.status(ownership.status || 403).json({
+          success: false,
+          message: ownership.message || 'Forbidden.',
+        });
+      }
+
+      const staffId = String(req.params.staffId || '').trim();
+      if (!VALID_BUSINESS_IDENTIFIER.test(staffId)) {
+        return res.status(400).json({ success: false, message: 'Invalid delivery staff ID.' });
+      }
+
+      const staffUser = await User.findById(staffId);
+      if (!staffUser || staffUser.role !== 'delivery_person') {
+        return res.status(404).json({ success: false, message: 'Delivery person not found.' });
+      }
+
+      if (String(staffUser.assignedBusiness || '') !== String(ownership.business._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden. This delivery person does not belong to your business.',
+        });
+      }
+
+      const { name, phone, status } = req.body || {};
+      if (name !== undefined) {
+        const cleanName = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+        if (cleanName.length < 2) {
+          return res.status(400).json({ success: false, message: 'Name must be at least 2 characters.' });
+        }
+        staffUser.name = cleanName;
+      }
+      if (phone !== undefined) {
+        const cleanPhone = typeof phone === 'string' ? phone.trim().slice(0, 20) : '';
+        if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
+          return res.status(400).json({ success: false, message: 'Valid phone number required.' });
+        }
+        staffUser.phone = cleanPhone;
+      }
+      if (status !== undefined) {
+        if (status !== 'active' && status !== 'disabled') {
+          return res.status(400).json({
+            success: false,
+            message: 'Delivery personnel status must be "active" or "disabled".',
+          });
+        }
+        if (staffUser.status !== status) {
+          staffUser.status = status;
+          if (status === 'disabled') {
+            staffUser.tokenVersion = Number(staffUser.tokenVersion || 0) + 1;
+          }
+        }
+      }
+
+      await staffUser.save();
+
+      return res.json({
+        success: true,
+        message: 'Delivery person updated successfully.',
+        data: {
+          _id: String(staffUser._id),
+          name: staffUser.name,
+          email: staffUser.email,
+          phone: staffUser.phone || '',
+          role: 'delivery_person' as const,
+          status: (staffUser.status || 'active') as 'active' | 'suspended' | 'disabled',
+          assignedBusiness: String(staffUser.assignedBusiness || ownership.business._id),
+          createdAt: staffUser.createdAt,
+          updatedAt: staffUser.updatedAt,
+        },
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
 
 export default router;

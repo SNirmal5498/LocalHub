@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
-import { Business, DeliveryEvaluation, DeliveryZone } from '../../types/index.js';
+import { Business, DeliveryEvaluation, DeliveryProviderConfigStatus, DeliveryZone } from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
 import { DeliveryZoneMap } from '../../components/business/DeliveryZoneMap.js';
 import { DeliveryZoneFormModal } from '../../components/business/DeliveryZoneFormModal.js';
@@ -32,10 +32,11 @@ interface MerchantZoneOverview {
   storeCoordinates: { latitude: number; longitude: number } | null;
   deliveryConfig: {
     enforceZones: boolean;
+    thirdPartyDeliveryEnabled?: boolean;
     defaultDeliveryFee: number;
     freeDeliveryThreshold: number | null;
-    estimatedTimeMin: number;
-    estimatedTimeMax: number;
+    estimatedTimeMin: number | null;
+    estimatedTimeMax: number | null;
   };
   summary: {
     totalZones: number;
@@ -62,6 +63,11 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
   const [deliveryAvailable, setDeliveryAvailable] = useState(business.deliveryAvailable !== false);
   const [pickupAvailable, setPickupAvailable] = useState(business.pickupAvailable !== false);
   const [enforceZones, setEnforceZones] = useState(Boolean(business.deliveryConfig?.enforceZones));
+  const [thirdPartyDeliveryEnabled, setThirdPartyDeliveryEnabled] = useState(
+    Boolean(business.deliveryConfig?.thirdPartyDeliveryEnabled)
+  );
+  const [providerConfigStatus, setProviderConfigStatus] = useState<DeliveryProviderConfigStatus | null>(null);
+  const [providerStatusLoading, setProviderStatusLoading] = useState(true);
   const [defaultDeliveryFee, setDefaultDeliveryFee] = useState(
     String(business.deliveryConfig?.defaultDeliveryFee ?? 0)
   );
@@ -69,6 +75,16 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
     business.deliveryConfig?.freeDeliveryThreshold !== null &&
       business.deliveryConfig?.freeDeliveryThreshold !== undefined
       ? String(business.deliveryConfig.freeDeliveryThreshold)
+      : ''
+  );
+  const [fallbackEstMin, setFallbackEstMin] = useState(
+    typeof business.deliveryConfig?.estimatedTimeMin === 'number'
+      ? String(business.deliveryConfig.estimatedTimeMin)
+      : ''
+  );
+  const [fallbackEstMax, setFallbackEstMax] = useState(
+    typeof business.deliveryConfig?.estimatedTimeMax === 'number'
+      ? String(business.deliveryConfig.estimatedTimeMax)
       : ''
   );
   const [minOrderAmount, setMinOrderAmount] = useState(String(business.minOrderAmount ?? 0));
@@ -108,11 +124,22 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
       setDeliveryAvailable(data.deliveryAvailable);
       setPickupAvailable(data.pickupAvailable);
       setEnforceZones(data.deliveryConfig.enforceZones);
+      setThirdPartyDeliveryEnabled(Boolean(data.deliveryConfig.thirdPartyDeliveryEnabled));
       setDefaultDeliveryFee(String(data.deliveryConfig.defaultDeliveryFee ?? 0));
       setDefaultFreeThreshold(
         data.deliveryConfig.freeDeliveryThreshold !== null &&
           data.deliveryConfig.freeDeliveryThreshold !== undefined
           ? String(data.deliveryConfig.freeDeliveryThreshold)
+          : ''
+      );
+      setFallbackEstMin(
+        typeof data.deliveryConfig.estimatedTimeMin === 'number'
+          ? String(data.deliveryConfig.estimatedTimeMin)
+          : ''
+      );
+      setFallbackEstMax(
+        typeof data.deliveryConfig.estimatedTimeMax === 'number'
+          ? String(data.deliveryConfig.estimatedTimeMax)
           : ''
       );
       setMinOrderAmount(String(data.minOrderAmount ?? 0));
@@ -126,11 +153,57 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
     loadZones();
   }, [loadZones]);
 
+  useEffect(() => {
+    let active = true;
+    async function loadProviderConfig() {
+      setProviderStatusLoading(true);
+      const res = await api.getDeliveryProviderConfigStatus();
+      if (!active) return;
+      if (res.success && res.data) {
+        setProviderConfigStatus(res.data as DeliveryProviderConfigStatus);
+      }
+      setProviderStatusLoading(false);
+    }
+    loadProviderConfig();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleSaveStoreDeliverySettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingConfig(true);
     setError(null);
     setSuccessMsg(null);
+
+    const hasMinEst = fallbackEstMin.trim() !== '';
+    const hasMaxEst = fallbackEstMax.trim() !== '';
+    let parsedEstMin: number | null = null;
+    let parsedEstMax: number | null = null;
+    if (hasMinEst !== hasMaxEst) {
+      setError('Enter both fallback min and max delivery times, or leave both blank.');
+      return;
+    }
+    if (hasMinEst && hasMaxEst) {
+      parsedEstMin = Number(fallbackEstMin);
+      parsedEstMax = Number(fallbackEstMax);
+      if (
+        !Number.isInteger(parsedEstMin) ||
+        !Number.isInteger(parsedEstMax) ||
+        parsedEstMin < 5 ||
+        parsedEstMax > 1440 ||
+        parsedEstMin > parsedEstMax
+      ) {
+        setError('Fallback delivery estimate must use whole minutes between 5 and 1440 with min <= max.');
+        return;
+      }
+    }
+
+    if (thirdPartyDeliveryEnabled && !deliveryAvailable) {
+      setError('Enable delivery for your store before enabling third-party courier delivery.');
+      return;
+    }
+
+    setSavingConfig(true);
 
     const res = await api.updateBusiness(business._id, {
       deliveryAvailable,
@@ -138,10 +211,13 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
       minOrderAmount: parseFloat(minOrderAmount) || 0,
       deliveryConfig: {
         enforceZones,
+        thirdPartyDeliveryEnabled,
         defaultDeliveryFee: parseFloat(defaultDeliveryFee) || 0,
         freeDeliveryThreshold: defaultFreeThreshold.trim()
           ? parseFloat(defaultFreeThreshold)
           : null,
+        estimatedTimeMin: parsedEstMin,
+        estimatedTimeMax: parsedEstMax,
       },
     });
     setSavingConfig(false);
@@ -379,6 +455,45 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
                 className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
               />
             </label>
+
+            <div className="p-3 rounded-2xl border border-neutral-200 dark:border-neutral-800 space-y-2">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div>
+                  <span className="font-bold text-neutral-900 dark:text-white block">
+                    Third-Party Courier Option
+                  </span>
+                  <span className="text-[11px] text-neutral-500">
+                    Allow customers and confirmed orders to book a configured external courier partner
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={thirdPartyDeliveryEnabled}
+                  disabled={!deliveryAvailable}
+                  onChange={e => setThirdPartyDeliveryEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 disabled:opacity-50"
+                />
+              </label>
+
+              {!providerStatusLoading && providerConfigStatus && (
+                <div
+                  className={`rounded-xl px-2.5 py-2 text-[11px] leading-relaxed border ${
+                    providerConfigStatus.configured
+                      ? providerConfigStatus.isMockAdapter
+                        ? 'bg-sky-50/80 dark:bg-sky-950/20 border-sky-200 dark:border-sky-900/40 text-sky-800 dark:text-sky-300'
+                        : 'bg-emerald-50/80 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/40 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-neutral-50 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                  }`}
+                >
+                  <span className="font-bold block">
+                    {providerConfigStatus.configured
+                      ? `${providerConfigStatus.providerLabel}${providerConfigStatus.isMockAdapter ? ' (Mock / Sandbox Mode)' : ' (Active)'}`
+                      : 'Partner Provider Not Configured on Server'}
+                  </span>
+                  <span>{providerConfigStatus.message}</span>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
@@ -421,6 +536,39 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
                 value={defaultFreeThreshold}
                 onChange={e => setDefaultFreeThreshold(e.target.value)}
                 placeholder="Optional"
+                className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
+                Fallback Est. Min (mins)
+              </label>
+              <input
+                type="number"
+                min="5"
+                max="1440"
+                disabled={enforceZones}
+                value={fallbackEstMin}
+                onChange={e => setFallbackEstMin(e.target.value)}
+                placeholder="Optional (e.g. 30)"
+                className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-50"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
+                Fallback Est. Max (mins)
+              </label>
+              <input
+                type="number"
+                min="5"
+                max="1440"
+                disabled={enforceZones}
+                value={fallbackEstMax}
+                onChange={e => setFallbackEstMax(e.target.value)}
+                placeholder="Optional (e.g. 45)"
                 className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white disabled:opacity-50"
               />
             </div>
@@ -544,6 +692,14 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
                 )}
               </div>
               <p className="text-[11px] opacity-90 mt-0.5">{simResult.message}</p>
+              {simResult.deliverable && (
+                <p className="text-[11px] opacity-85 mt-1">
+                  {simResult.estimateDisplay}
+                  {!simResult.isStoreOpenNow && simResult.nextOperatingWindow
+                    ? ` · Store currently closed (opens ${simResult.nextOperatingWindow})`
+                    : ''}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -686,12 +842,15 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
                     </span>
                   </div>
                   <div>
-                    <span className="block text-neutral-400">Est. Time</span>
+                    <span className="block text-neutral-400">Est. Time (Approx.)</span>
                     <span className="font-bold text-neutral-900 dark:text-white inline-flex items-center gap-1">
                       <Clock className="w-3 h-3 text-amber-500" />
-                      {zone.estimatedTimeMin === zone.estimatedTimeMax
-                        ? `${zone.estimatedTimeMin} mins`
-                        : `${zone.estimatedTimeMin}–${zone.estimatedTimeMax} mins`}
+                      {typeof zone.estimatedTimeMin === 'number' &&
+                      typeof zone.estimatedTimeMax === 'number'
+                        ? zone.estimatedTimeMin === zone.estimatedTimeMax
+                          ? `~${zone.estimatedTimeMin} mins`
+                          : `~${zone.estimatedTimeMin}–${zone.estimatedTimeMax} mins`
+                        : 'Not configured'}
                     </span>
                   </div>
                   <div>

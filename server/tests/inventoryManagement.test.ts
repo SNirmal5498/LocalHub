@@ -21,6 +21,7 @@ import { restockOrderInventoryOnce } from '../services/inventory.service.js';
 import inventoryRoutes from '../routes/inventory.routes.js';
 import orderRoutes from '../routes/order.routes.js';
 import productRoutes from '../routes/product.routes.js';
+import { setEmailTransportForTesting } from '../services/email.service.js';
 
 async function runInventoryManagementTests() {
   const runId = `test-inventory-${Date.now()}`;
@@ -429,9 +430,22 @@ async function runInventoryManagementTests() {
           phone: '9888877701',
         })
       ).body.data; // simpleProd: 8 -> 6
+      let completedPickupOtp = '';
+      setEmailTransportForTesting(async payload => {
+        const m = payload.text.match(/\b(\d{6})\b/);
+        if (m) completedPickupOtp = m[1];
+        return { sent: true, configured: true, provider: 'custom' };
+      });
       for (const st of ['Accepted', 'Preparing', 'Ready', 'Completed']) {
         assert.equal(
-          (await requestJson(`/orders/${completedOrder._id}/status`, 'PUT', merchantA.token, { status: st })).status,
+          (
+            await requestJson(
+              `/orders/${completedOrder._id}/status`,
+              'PUT',
+              merchantA.token,
+              st === 'Completed' ? { status: st, otp: completedPickupOtp } : { status: st }
+            )
+          ).status,
           200
         );
       }
@@ -479,6 +493,7 @@ async function runInventoryManagementTests() {
 
     console.log('\nALL 15 INVENTORY MANAGEMENT & CONCURRENCY TESTS PASSED SUCCESSFULLY.');
   } finally {
+    setEmailTransportForTesting(null);
     if (server) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }

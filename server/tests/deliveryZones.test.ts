@@ -624,6 +624,8 @@ async function runDeliveryZonesTests() {
         name: 'Renamed Central Zone',
         deliveryFee: 199,
         additionalFee: 50,
+        estimatedTimeMin: 90,
+        estimatedTimeMax: 120,
       });
       await requestJson(`/delivery-zones/${pinZoneId}/toggle`, 'PATCH', merchantA.token, {
         isActive: false,
@@ -634,6 +636,8 @@ async function runDeliveryZonesTests() {
       assert.equal(fetchedHistorical!.deliveryZoneName, 'Central Town Hall PINs');
       assert.equal(fetchedHistorical!.totalAmount, 490);
       assert.equal(fetchedHistorical!.deliverySnapshot.finalDeliveryFee, 40);
+      assert.equal(fetchedHistorical!.deliverySnapshot.estimatedDeliveryTime, '25-40 mins');
+      assert.equal(fetchedHistorical!.deliverySnapshot.estimateAvailable, true);
 
       // E) Safe Delete Protection: deleting zone referenced by orders -> 409; deleting unused zone -> 200
       const deleteInUse = await requestJson(`/delivery-zones/${pinZoneId}`, 'DELETE', merchantA.token);
@@ -651,6 +655,146 @@ async function runDeliveryZonesTests() {
       assert.equal(deleteUnused.status, 200);
 
       console.log('PASS [10, 12-16]: Pricing + offer math, pickup 0 fee, immutable snapshots, safe delete & spoof rejection verified');
+    }
+
+    // 17. Estimate calculation: approximate phrasing, unconfigured zone safety (never invents 30-45), invalid bounds, and operating hours awareness
+    {
+      // Reject unrealistic / invalid estimates (< 5, > 1440, min > max, negative, or half-specified)
+      for (const badEst of [
+        { estimatedTimeMin: -10, estimatedTimeMax: 20 },
+        { estimatedTimeMin: 2, estimatedTimeMax: 15 },
+        { estimatedTimeMin: 60, estimatedTimeMax: 30 },
+        { estimatedTimeMin: 30, estimatedTimeMax: 2000 },
+        { estimatedTimeMin: 25 },
+      ]) {
+        const badZoneRes = await requestJson('/delivery-zones', 'POST', merchantB.token, {
+          businessId: String(bizB._id),
+          name: `Bad Est ${Math.random().toString(36).slice(2, 6)}`,
+          zoneType: 'pincode',
+          postalCodes: ['641099'],
+          pricingType: 'fixed',
+          deliveryFee: 20,
+          ...badEst,
+        });
+        assert.equal(badZoneRes.status, 400);
+      }
+
+      // Reject invalid PIN formats and invalid radius bounds
+      const badPinRes = await requestJson('/delivery-zones', 'POST', merchantB.token, {
+        businessId: String(bizB._id),
+        name: 'Bad PIN Zone',
+        zoneType: 'pincode',
+        postalCodes: ['@@'],
+        pricingType: 'fixed',
+        deliveryFee: 20,
+      });
+      assert.equal(badPinRes.status, 400);
+
+      const badRadiusRes = await requestJson('/delivery-zones', 'POST', merchantB.token, {
+        businessId: String(bizB._id),
+        name: 'Bad Radius Zone',
+        zoneType: 'radius',
+        minRadiusKm: 6,
+        radiusKm: 4,
+        pricingType: 'fixed',
+        deliveryFee: 20,
+      });
+      assert.equal(badRadiusRes.status, 400);
+
+      // Zone without configured estimates stores null cleanly & NEVER invents 30-45 mins
+      const unconfiguredZoneRes = await requestJson('/delivery-zones', 'POST', merchantB.token, {
+        businessId: String(bizB._id),
+        name: 'No Estimate PIN Zone',
+        zoneType: 'pincode',
+        postalCodes: ['641012'],
+        pricingType: 'fixed',
+        deliveryFee: 30,
+      });
+      assert.equal(unconfiguredZoneRes.status, 201);
+      const uncfgZoneId = String(unconfiguredZoneRes.body.data._id);
+      createdIds.zones.push(uncfgZoneId);
+      assert.equal(unconfiguredZoneRes.body.data.estimatedTimeMin, null);
+      assert.equal(unconfiguredZoneRes.body.data.estimatedTimeMax, null);
+
+      const uncfgEstCheck = await requestJson('/delivery-zones/estimate', 'POST', cust1.token, {
+        businessId: String(bizB._id),
+        deliveryType: 'delivery',
+        address: { street: '20 Cross Cut Road', city: 'Coimbatore', postalCode: '641012' },
+        subtotal: 200,
+      });
+      assert.equal(uncfgEstCheck.status, 200);
+      assert.equal(uncfgEstCheck.body.data.deliverable, true);
+      assert.equal(uncfgEstCheck.body.data.estimateAvailable, false);
+      assert.equal(uncfgEstCheck.body.data.estimateStatus, 'unconfigured');
+      assert.equal(uncfgEstCheck.body.data.estimatedTimeMin, null);
+      assert.equal(uncfgEstCheck.body.data.estimatedTimeMax, null);
+      assert.equal(uncfgEstCheck.body.data.estimatedDeliveryTime, '');
+      assert.match(uncfgEstCheck.body.data.estimateDisplay, /not configured/i);
+
+      // Configured estimate identifies approximate range & reflects store closed operating hours
+      const closedHours = {
+        monday: { open: '09:00', close: '21:00', isClosed: true },
+        tuesday: { open: '09:00', close: '21:00', isClosed: true },
+        wednesday: { open: '09:00', close: '21:00', isClosed: true },
+        thursday: { open: '09:00', close: '21:00', isClosed: true },
+        friday: { open: '09:00', close: '21:00', isClosed: true },
+        saturday: { open: '09:00', close: '21:00', isClosed: true },
+        sunday: { open: '09:00', close: '21:00', isClosed: true },
+      };
+      await requestJson(`/delivery-zones/${uncfgZoneId}`, 'PUT', merchantB.token, {
+        estimatedTimeMin: 35,
+        estimatedTimeMax: 50,
+      });
+      await Business.findByIdAndUpdate(bizB._id, { openingHours: closedHours });
+
+      const closedEstRes = await requestJson(
+        `/delivery-zones/business/${bizB._id}/estimate?postalCode=641012`,
+        'GET',
+        cust1.token
+      );
+      assert.equal(closedEstRes.status, 200);
+      assert.equal(closedEstRes.body.data.isStoreOpenNow, false);
+      assert.equal(closedEstRes.body.data.estimateAvailable, true);
+      assert.equal(closedEstRes.body.data.estimateStatus, 'outside_operating_hours');
+      assert.equal(closedEstRes.body.data.estimatedDeliveryTime, '35-50 mins');
+      assert.match(closedEstRes.body.data.estimateDisplay, /approximate/i);
+      assert.match(closedEstRes.body.data.estimateDisclaimer, /outside operating hours/i);
+
+      // Re-open one full 24h day (every day 00:00-23:59) and confirm status becomes 'configured'
+      const alwaysOpenDay = { open: '00:00', close: '23:59', isClosed: false };
+      await Business.findByIdAndUpdate(bizB._id, {
+        openingHours: {
+          monday: alwaysOpenDay,
+          tuesday: alwaysOpenDay,
+          wednesday: alwaysOpenDay,
+          thursday: alwaysOpenDay,
+          friday: alwaysOpenDay,
+          saturday: alwaysOpenDay,
+          sunday: alwaysOpenDay,
+        },
+      });
+      const openEstRes = await requestJson('/delivery-zones/estimate', 'POST', cust1.token, {
+        businessId: String(bizB._id),
+        deliveryType: 'delivery',
+        address: { street: '20 Cross Cut Road', city: 'Coimbatore', postalCode: '641012' },
+        subtotal: 200,
+      });
+      assert.equal(openEstRes.status, 200);
+      assert.equal(openEstRes.body.data.isStoreOpenNow, true);
+      assert.equal(openEstRes.body.data.estimateStatus, 'configured');
+      assert.match(openEstRes.body.data.estimateDisplay, /35–50 minutes \(approximate\)/i);
+
+      // Address outside coverage still allows Pickup (when supported)
+      const pickupWithUncoveredAddr = await requestJson('/delivery-zones/estimate', 'POST', cust1.token, {
+        businessId: String(bizB._id),
+        deliveryType: 'pickup',
+        address: { street: 'Far away', city: 'Unknown', postalCode: '999999' },
+      });
+      assert.equal(pickupWithUncoveredAddr.status, 200);
+      assert.equal(pickupWithUncoveredAddr.body.data.deliverable, true);
+      assert.equal(pickupWithUncoveredAddr.body.data.finalDeliveryFee, 0);
+
+      console.log('PASS [17]: Unconfigured/approximate estimates, invalid bounds rejection & operating hours verified');
     }
 
     console.log('\nALL DELIVERY ZONES & CHARGES SCENARIOS PASSED SUCCESSFULLY.');

@@ -35,6 +35,7 @@ import messageRoutes from '../routes/message.routes.js';
 import reviewRoutes from '../routes/review.routes.js';
 import analyticsRoutes from '../routes/analytics.routes.js';
 import categoryRoutes from '../routes/category.routes.js';
+import { setEmailTransportForTesting } from '../services/email.service.js';
 
 async function runRbacTests() {
   const runId = `test-rbac-${Date.now()}`;
@@ -549,10 +550,19 @@ async function runRbacTests() {
 
     // 14. Existing core order & payment workflow unbroken for authorized roles
     {
+      let capturedOtp = '';
+      setEmailTransportForTesting(async payload => {
+        const m = payload.text.match(/\b(\d{6})\b/);
+        if (m) capturedOtp = m[1];
+        return { sent: true, configured: true, provider: 'custom' };
+      });
       for (const nextStatus of ['Accepted', 'Preparing', 'Ready', 'Completed']) {
-        const res = await requestJson(`/orders/${orderAId}/status`, 'PUT', merchantA.token, {
-          status: nextStatus,
-        });
+        const res = await requestJson(
+          `/orders/${orderAId}/status`,
+          'PUT',
+          merchantA.token,
+          nextStatus === 'Completed' ? { status: nextStatus, otp: capturedOtp } : { status: nextStatus }
+        );
         assert.equal(res.status, 200, `Status transition to ${nextStatus} failed: ${JSON.stringify(res.body)}`);
       }
       const payRes = await requestJson(`/orders/${orderAId}/payment`, 'PUT', merchantA.token, {
@@ -567,6 +577,7 @@ async function runRbacTests() {
 
     console.log('\nALL 14 RBAC SECURITY TESTS PASSED');
   } finally {
+    setEmailTransportForTesting(null);
     if (server) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }

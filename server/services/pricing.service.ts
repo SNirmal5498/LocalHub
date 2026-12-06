@@ -7,9 +7,16 @@ import {
   User,
 } from '../db/db.js';
 import {
+  buildDeliveryEstimateSummary,
   evaluateBusinessDelivery,
   DeliveryEvaluationResult,
 } from './deliveryZone.service.js';
+import { calculateIsOpenNow, getNextOpeningWindowLabel } from '../db/mongo.js';
+import { getActiveDeliveryProviderAdapter } from './deliveryProvider/registry.js';
+import {
+  buildProviderDropoffAddress,
+  buildProviderPickupAddress,
+} from './deliveryProvider/helpers.js';
 import {
   AppliedOfferSummary,
   EvaluatedCartLine,
@@ -18,6 +25,128 @@ import {
 } from './offer.service.js';
 import { formatCurrency, fromPaise, toPaise } from '../utils/currency.js';
 import { formatVariantLabel } from '../utils/variantValidation.js';
+import { getPaymentProviderConfigStatus } from './paymentProvider/registry.js';
+
+export interface CheckoutPaymentOptionInfo {
+  method: 'online' | 'cod' | 'pay_at_store';
+  label: string;
+  eligible: boolean;
+  reasonCode: string | null;
+  reason: string;
+  dueTiming: string;
+  instructions: string;
+  maxAmount?: number | null;
+}
+
+export interface CheckoutPaymentOptionsMap {
+  online: CheckoutPaymentOptionInfo;
+  cod: CheckoutPaymentOptionInfo;
+  pay_at_store: CheckoutPaymentOptionInfo;
+}
+
+export function evaluatePaymentOptionsForCheckout(params: {
+  business: any;
+  deliveryType: 'delivery' | 'pickup';
+  deliveryFulfillmentMode: 'merchant' | 'third_party';
+  totalAmount: number;
+}): CheckoutPaymentOptionsMap {
+  const { business, deliveryType, deliveryFulfillmentMode, totalAmount } = params;
+  const gwStatus = getPaymentProviderConfigStatus();
+  const payCfg = business?.paymentSettings || {};
+
+  const codEnabled = payCfg.codEnabled !== false;
+  const payAtStoreEnabled = payCfg.payAtStoreEnabled !== false;
+  const allowCodWithThirdParty = payCfg.allowCodWithThirdParty !== false;
+  const rawMaxCod = Number(payCfg.maxCodOrderAmount);
+  const hasMaxCod = Number.isFinite(rawMaxCod) && rawMaxCod > 0;
+  const maxCodOrderAmount = hasMaxCod ? rawMaxCod : null;
+
+  let codEligible = true;
+  let codReasonCode: string | null = null;
+  let codReason = 'Pay cash when your order arrives at your delivery address.';
+
+  if (deliveryType !== 'delivery') {
+    codEligible = false;
+    codReasonCode = 'INVALID_PAYMENT_FULFILMENT_COMBINATION';
+    codReason = 'Pickup orders must use Pay at Store or Online Payment instead of Cash on Delivery.';
+  } else if (business?.deliveryAvailable === false) {
+    codEligible = false;
+    codReasonCode = 'DELIVERY_NOT_AVAILABLE';
+    codReason = 'Cash on Delivery is unavailable because delivery is disabled for this store.';
+  } else if (!codEnabled) {
+    codEligible = false;
+    codReasonCode = 'COD_DISABLED_FOR_STORE';
+    codReason = 'Cash on Delivery is not offered by this merchant.';
+  } else if (deliveryFulfillmentMode === 'third_party' && !allowCodWithThirdParty) {
+    codEligible = false;
+    codReasonCode = 'COD_UNAVAILABLE_THIRD_PARTY';
+    codReason =
+      'Cash on Delivery is not available for third-party courier deliveries on this store.';
+  } else if (hasMaxCod && totalAmount > rawMaxCod) {
+    codEligible = false;
+    codReasonCode = 'COD_AMOUNT_LIMIT_EXCEEDED';
+    codReason = `Cash on Delivery is available only up to ${formatCurrency(rawMaxCod)} for this store (order total: ${formatCurrency(totalAmount)}).`;
+  }
+
+  let pasEligible = true;
+  let pasReasonCode: string | null = null;
+  let pasReason = 'Pay at the merchant store counter when collecting your order.';
+
+  if (deliveryType !== 'pickup') {
+    pasEligible = false;
+    pasReasonCode = 'INVALID_PAYMENT_FULFILMENT_COMBINATION';
+    pasReason = 'Delivery orders cannot use Pay at Store; choose Cash on Delivery or Online Payment.';
+  } else if (business?.pickupAvailable === false) {
+    pasEligible = false;
+    pasReasonCode = 'PICKUP_NOT_AVAILABLE';
+    pasReason = 'Pay at Store is unavailable because store pickup is disabled for this store.';
+  } else if (!payAtStoreEnabled) {
+    pasEligible = false;
+    pasReasonCode = 'PAY_AT_STORE_DISABLED';
+    pasReason = 'Pay at Store is not offered by this merchant.';
+  }
+
+  return {
+    online: {
+      method: 'online',
+      label: 'Online Payment',
+      eligible: Boolean(gwStatus.configured),
+      reasonCode: gwStatus.configured ? null : 'ONLINE_GATEWAY_NOT_CONFIGURED',
+      reason: gwStatus.configured
+        ? `Verified checkout via ${gwStatus.providerLabel}.`
+        : 'Unsupported payment method "online". No online payment gateway is configured on this server.',
+      dueTiming: 'Pay immediately at checkout',
+      instructions: gwStatus.configured
+        ? 'Your payment is verified immediately online before order dispatch.'
+        : 'Online payments are currently offline.',
+    },
+    cod: {
+      method: 'cod',
+      label: 'Cash on Delivery (COD)',
+      eligible: codEligible,
+      reasonCode: codReasonCode,
+      reason: codReason,
+      dueTiming: 'Pay upon delivery',
+      instructions:
+        typeof payCfg.codInstructions === 'string' && payCfg.codInstructions.trim()
+          ? payCfg.codInstructions.trim()
+          : 'Pay the exact order total at your doorstep upon arrival. Payment status stays pending until confirmed by the store or assigned courier.',
+      maxAmount: maxCodOrderAmount,
+    },
+    pay_at_store: {
+      method: 'pay_at_store',
+      label: 'Pay at Store',
+      eligible: pasEligible,
+      reasonCode: pasReasonCode,
+      reason: pasReason,
+      dueTiming: 'Pay at store counter before handover',
+      instructions:
+        typeof payCfg.payAtStoreInstructions === 'string' && payCfg.payAtStoreInstructions.trim()
+          ? payCfg.payAtStoreInstructions.trim()
+          : 'Pay directly at the store counter when arriving for pickup. Store staff will confirm payment and verify Pickup OTP before handover.',
+    },
+  };
+}
 
 export const MAX_ITEM_QUANTITY = 100;
 
@@ -573,6 +702,7 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   businessId: unknown;
   items: unknown;
   deliveryType?: unknown;
+  deliveryFulfillmentMode?: unknown;
   deliveryAddressId?: unknown;
   deliveryAddress?: Record<string, any> | null;
   couponCode?: unknown;
@@ -815,13 +945,167 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
 
   const zonesQuery = DeliveryZone.find({ business: String(business._id) }).lean();
   const businessZones = params.session ? await zonesQuery.session(params.session) : await zonesQuery;
-  const deliveryEvaluation: DeliveryEvaluationResult = evaluateBusinessDelivery({
-    business,
-    zones: businessZones as any,
-    deliveryType,
-    address: resolvedAddress,
-    subtotal: normalizedSubtotal,
-  });
+
+  let resolvedDeliveryMode: 'merchant' | 'third_party' | null = null;
+  let thirdPartyQuote: {
+    providerKey: string;
+    providerLabel: string;
+    isMockAdapter: boolean;
+    quoteId: string;
+    deliveryCharge: number;
+    estimatedTimeMin: number | null;
+    estimatedTimeMax: number | null;
+    estimatedDeliveryTime: string;
+    expiresAt: Date;
+  } | null = null;
+
+  let deliveryEvaluation: DeliveryEvaluationResult;
+
+  if (deliveryType === 'delivery' && params.deliveryFulfillmentMode !== undefined && params.deliveryFulfillmentMode !== null && params.deliveryFulfillmentMode !== '') {
+    if (params.deliveryFulfillmentMode !== 'merchant' && params.deliveryFulfillmentMode !== 'third_party') {
+      throw new PricingError(400, 'Invalid deliveryFulfillmentMode. Must be "merchant" or "third_party".');
+    }
+    resolvedDeliveryMode = params.deliveryFulfillmentMode;
+  } else if (deliveryType === 'delivery') {
+    resolvedDeliveryMode = 'merchant';
+  }
+
+  if (deliveryType === 'delivery' && resolvedDeliveryMode === 'third_party') {
+    if (!business.deliveryConfig?.thirdPartyDeliveryEnabled) {
+      throw new PricingError(
+        400,
+        `Third-party delivery partner fulfillment is not enabled by ${business.name}.`,
+        'THIRD_PARTY_DELIVERY_DISABLED'
+      );
+    }
+
+    const provider = getActiveDeliveryProviderAdapter();
+    if (!provider) {
+      throw new PricingError(
+        503,
+        'Third-party delivery partner is not configured on this server.',
+        'PROVIDER_NOT_CONFIGURED'
+      );
+    }
+
+    const pickupAddr = buildProviderPickupAddress(business);
+    const dropoffAddr = buildProviderDropoffAddress(resolvedAddress, '', '');
+    const serviceability = await provider.checkServiceability({
+      pickup: pickupAddr,
+      dropoff: dropoffAddr,
+      orderSubtotal: normalizedSubtotal,
+    });
+    if (!serviceability.serviceable) {
+      throw new PricingError(400, serviceability.message, serviceability.reasonCode);
+    }
+
+    const itemsCount = verifiedItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0);
+    const quote = await provider.getQuote({
+      pickup: pickupAddr,
+      dropoff: dropoffAddr,
+      orderSubtotal: normalizedSubtotal,
+      itemsCount,
+    });
+
+    const isOpenNow = business.openingHours
+      ? calculateIsOpenNow(business.openingHours, business.timezone)
+      : true;
+    const nextWindow = business.openingHours
+      ? getNextOpeningWindowLabel(business.openingHours, business.timezone)
+      : null;
+    const estSummary = buildDeliveryEstimateSummary(
+      quote.estimatedTimeMin,
+      quote.estimatedTimeMax,
+      isOpenNow,
+      nextWindow
+    );
+    const minOrderAmt = fromPaise(resolveBusinessMinOrderPaise(business));
+    const now = new Date();
+    const ruleDesc = `${quote.providerLabel}${quote.isMockAdapter ? ' (Test Adapter)' : ''} Quote: ${formatCurrency(quote.deliveryCharge)}`;
+
+    thirdPartyQuote = {
+      providerKey: quote.providerKey,
+      providerLabel: quote.providerLabel,
+      isMockAdapter: quote.isMockAdapter,
+      quoteId: quote.quoteId,
+      deliveryCharge: quote.deliveryCharge,
+      estimatedTimeMin: quote.estimatedTimeMin,
+      estimatedTimeMax: quote.estimatedTimeMax,
+      estimatedDeliveryTime: quote.estimatedDeliveryTime,
+      expiresAt: quote.expiresAt,
+    };
+
+    deliveryEvaluation = {
+      deliverable: true,
+      deliveryType: 'delivery',
+      businessId: String(business._id),
+      businessName: business.name,
+      pickupAvailable: business.pickupAvailable === true,
+      deliveryAvailable: business.deliveryAvailable === true,
+      isStoreOpenNow: isOpenNow,
+      enforceZones: false,
+      reasonCode: 'THIRD_PARTY_SERVICEABLE',
+      message: serviceability.message,
+      requiresCoordinatesHint: false,
+      matchedZone: null,
+      matchedBy: quote.providerLabel,
+      distanceKm: null,
+      pricingMode: 'third_party_quote',
+      baseDeliveryFee: quote.deliveryCharge,
+      additionalFee: 0,
+      finalDeliveryFee: quote.deliveryCharge,
+      freeDeliveryApplied: false,
+      freeDeliveryThreshold: null,
+      amountToFreeDelivery: null,
+      effectiveMinOrder: minOrderAmt,
+      meetsMinOrder: normalizedSubtotal >= minOrderAmt,
+      shortfallForMinOrder:
+        normalizedSubtotal >= minOrderAmt ? 0 : Math.max(0, Number((minOrderAmt - normalizedSubtotal).toFixed(2))),
+      estimatedTimeMin: estSummary.estimatedTimeMin,
+      estimatedTimeMax: estSummary.estimatedTimeMax,
+      estimatedDeliveryTime: estSummary.estimatedDeliveryTime,
+      estimateAvailable: estSummary.estimateAvailable,
+      estimateStatus: estSummary.estimateStatus,
+      estimateDisplay: estSummary.estimateDisplay,
+      estimateDisclaimer: estSummary.estimateDisclaimer,
+      nextOperatingWindow: nextWindow,
+      ruleDescription: ruleDesc,
+      snapshot: {
+        fulfillmentMethod: 'delivery',
+        pricingMode: 'third_party_quote',
+        zoneId: null,
+        zoneName: quote.providerLabel,
+        zoneType: null,
+        matchedBy: quote.providerLabel,
+        baseDeliveryFee: quote.deliveryCharge,
+        additionalFee: 0,
+        finalDeliveryFee: quote.deliveryCharge,
+        freeDeliveryApplied: false,
+        freeDeliveryThreshold: null,
+        minOrderAmount: minOrderAmt,
+        distanceKm: null,
+        estimatedTimeMin: estSummary.estimatedTimeMin,
+        estimatedTimeMax: estSummary.estimatedTimeMax,
+        estimatedDeliveryTime: estSummary.estimatedDeliveryTime,
+        estimateAvailable: estSummary.estimateAvailable,
+        estimateStatus: estSummary.estimateStatus,
+        estimateDisplay: estSummary.estimateDisplay,
+        estimateDisclaimer: estSummary.estimateDisclaimer,
+        isStoreOpenNow: isOpenNow,
+        nextOperatingWindow: nextWindow,
+        ruleDescription: ruleDesc,
+        capturedAt: now,
+      },
+    };
+  } else {
+    deliveryEvaluation = evaluateBusinessDelivery({
+      business,
+      zones: businessZones as any,
+      deliveryType,
+      address: resolvedAddress,
+      subtotal: normalizedSubtotal,
+    });
+  }
 
   if (!deliveryEvaluation.deliverable) {
     throw new PricingError(400, deliveryEvaluation.message, deliveryEvaluation.reasonCode);
@@ -870,9 +1154,18 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     appliedOfferSnapshot: offerEvaluation?.snapshot || null,
   };
 
+  const paymentOptions = evaluatePaymentOptionsForCheckout({
+    business,
+    deliveryType,
+    deliveryFulfillmentMode: resolvedDeliveryMode === 'third_party' ? 'third_party' : 'merchant',
+    totalAmount: pricing.totalAmount,
+  });
+
   return {
     business,
     deliveryType,
+    deliveryFulfillmentMode: resolvedDeliveryMode,
+    thirdPartyQuote,
     resolvedDeliveryAddress: resolvedAddress,
     normalizedItems,
     verifiedItems,
@@ -882,6 +1175,7 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     minimumOrder,
     offerEvaluation,
     pricing,
+    paymentOptions,
     priceChanges,
   };
 }

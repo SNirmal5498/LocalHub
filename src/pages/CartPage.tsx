@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -23,6 +23,8 @@ import {
 import { getCartItemStockPresentation } from '../utils/cartAvailability.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { formatCurrency } from '../utils/currency.js';
+import { ReorderResponseData } from '../types/index.js';
+import { ReorderSummaryBanner } from '../components/orders/ReorderControls.js';
 
 export const CartPage: React.FC = () => {
   const {
@@ -62,6 +64,11 @@ export const CartPage: React.FC = () => {
   } = useCart();
 
   const navigate = useNavigate();
+  const location = useLocation();
+  const [reorderBanner, setReorderBanner] = useState<ReorderResponseData | null>(() => {
+    const st = location.state as { reorderSummary?: ReorderResponseData } | null;
+    return st?.reorderSummary || null;
+  });
   const [couponInput, setCouponInput] = useState('');
   const [couponBusy, setCouponBusy] = useState(false);
   const [couponMsg, setCouponMsg] = useState<{ text: string; error: boolean } | null>(null);
@@ -205,6 +212,13 @@ export const CartPage: React.FC = () => {
           Clear Cart
         </button>
       </div>
+
+      {reorderBanner && (
+        <ReorderSummaryBanner
+          summary={reorderBanner}
+          onDismiss={() => setReorderBanner(null)}
+        />
+      )}
 
       {switchFeedback && (
         <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">

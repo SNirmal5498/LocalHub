@@ -3,12 +3,14 @@ import { Business, DeliveryZone, Order, Product, User } from '../db/db.js';
 import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
 import { isAdminRole } from '../middleware/rbac.js';
 import {
+  buildDeliveryEstimateSummary,
   DeliveryZoneError,
   ensureNoZoneConflicts,
   evaluateBusinessDelivery,
   resolveValidBusinessCoordinates,
   validateAndNormalizeDeliveryZonePayload,
 } from '../services/deliveryZone.service.js';
+import { calculateIsOpenNow, getNextOpeningWindowLabel } from '../db/mongo.js';
 import {
   evaluateMinimumOrderRequirement,
   normalizeAndAggregatePricingItems,
@@ -100,6 +102,34 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
 
     const coords = resolveValidBusinessCoordinates(business);
     const totalZonesCount = await DeliveryZone.countDocuments({ business: String(business._id) });
+    const isStoreOpenNow = business.openingHours
+      ? calculateIsOpenNow(business.openingHours, business.timezone)
+      : true;
+    const nextOperatingWindow = business.openingHours
+      ? getNextOpeningWindowLabel(business.openingHours, business.timezone)
+      : null;
+
+    const enrichedPublicZones = zones.map((z: any) => {
+      const est = buildDeliveryEstimateSummary(
+        z.estimatedTimeMin,
+        z.estimatedTimeMax,
+        isStoreOpenNow,
+        nextOperatingWindow
+      );
+      return {
+        ...z,
+        estimateAvailable: est.estimateAvailable,
+        estimateStatus: est.estimateStatus,
+        estimateDisplay: est.estimateDisplay,
+      };
+    });
+
+    const storeEstimate = buildDeliveryEstimateSummary(
+      business.deliveryConfig?.estimatedTimeMin,
+      business.deliveryConfig?.estimatedTimeMax,
+      isStoreOpenNow,
+      nextOperatingWindow
+    );
 
     return res.json({
       success: true,
@@ -108,6 +138,8 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
         businessName: business.name,
         deliveryAvailable: business.deliveryAvailable === true,
         pickupAvailable: business.pickupAvailable === true,
+        isStoreOpenNow,
+        nextOperatingWindow,
         minOrderAmount: fromPaise(resolveBusinessMinOrderPaise(business)),
         minOrderAmountPaise: resolveBusinessMinOrderPaise(business),
         enforceZones: Boolean(business.deliveryConfig?.enforceZones) || totalZonesCount > 0,
@@ -116,11 +148,13 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
           defaultDeliveryFee: Number(business.deliveryConfig?.defaultDeliveryFee || 0),
           freeDeliveryThreshold:
             business.deliveryConfig?.freeDeliveryThreshold ?? null,
-          estimatedTimeMin: Number(business.deliveryConfig?.estimatedTimeMin || 30),
-          estimatedTimeMax: Number(business.deliveryConfig?.estimatedTimeMax || 45),
+          estimatedTimeMin: storeEstimate.estimatedTimeMin,
+          estimatedTimeMax: storeEstimate.estimatedTimeMax,
+          estimateAvailable: storeEstimate.estimateAvailable,
+          estimateDisplay: storeEstimate.estimateDisplay,
         },
         storeCoordinates: coords,
-        zones,
+        zones: enrichedPublicZones,
       },
     });
   } catch (error: any) {
@@ -128,182 +162,225 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
   }
 });
 
-// Public / Customer: Evaluate real-time delivery availability, matching zone, and charges
-router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
-  try {
-    const { businessId, deliveryType, address, addressId, subtotal, items, couponCode } = req.body || {};
+async function evaluateDeliveryAvailabilityFromPayload(
+  req: AuthRequest,
+  res: Response,
+  rawPayload: Record<string, any>
+) {
+  const { businessId, deliveryType, address, addressId, subtotal, items, couponCode } =
+    rawPayload || {};
 
-    if (typeof businessId !== 'string' || !businessId.trim()) {
-      return res.status(400).json({ success: false, message: 'businessId is required.' });
-    }
+  if (typeof businessId !== 'string' || !businessId.trim()) {
+    return res.status(400).json({ success: false, message: 'businessId is required.' });
+  }
 
-    const mode: 'delivery' | 'pickup' = deliveryType === 'pickup' ? 'pickup' : 'delivery';
-    if (deliveryType !== undefined && deliveryType !== 'delivery' && deliveryType !== 'pickup') {
+  const mode: 'delivery' | 'pickup' = deliveryType === 'pickup' ? 'pickup' : 'delivery';
+  if (deliveryType !== undefined && deliveryType !== 'delivery' && deliveryType !== 'pickup') {
+    return res.status(400).json({
+      success: false,
+      message: 'deliveryType must be either "delivery" or "pickup".',
+    });
+  }
+
+  const business: any = await Business.findById(businessId.trim()).lean();
+  if (!business || business.isDeleted) {
+    return res.status(404).json({ success: false, message: 'Business not found.' });
+  }
+
+  let resolvedAddress: Record<string, any> =
+    address && typeof address === 'object' && !Array.isArray(address) ? { ...address } : {};
+
+  // Allow authenticated user to evaluate against one of their OWN saved addresses by ID
+  if (addressId !== undefined && addressId !== null) {
+    if (typeof addressId !== 'string') {
       return res.status(400).json({
         success: false,
-        message: 'deliveryType must be either "delivery" or "pickup".',
+        message: 'Invalid addressId format.',
       });
     }
-
-    const business: any = await Business.findById(businessId.trim()).lean();
-    if (!business || business.isDeleted) {
-      return res.status(404).json({ success: false, message: 'Business not found.' });
+    const trimmedAddressId = addressId.trim();
+    if (trimmedAddressId) {
+      if (!req.user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Authentication required to evaluate saved profile addresses.',
+        });
+      }
+      const userDoc = await User.findById(req.user._id).select('addresses').lean();
+      const saved = Array.isArray((userDoc as any)?.addresses)
+        ? (userDoc as any).addresses.find((a: any) => String(a._id) === trimmedAddressId)
+        : null;
+      if (!saved) {
+        return res.status(404).json({
+          success: false,
+          message: 'Saved delivery address not found in your account.',
+        });
+      }
+      resolvedAddress = {
+        addressId: String(saved._id),
+        fullName: saved.fullName || '',
+        phone: saved.phone || '',
+        addressType: saved.addressType || 'Home',
+        label: saved.label || saved.addressType || 'Home',
+        houseNumber: saved.houseNumber || '',
+        street: [saved.houseNumber, saved.street].filter(Boolean).join(', '),
+        area: saved.area || '',
+        landmark: saved.landmark || '',
+        city: saved.city || '',
+        state: saved.state || '',
+        postalCode: saved.postalCode || '',
+        country: saved.country || 'India',
+        latitude: saved.latitude ?? null,
+        longitude: saved.longitude ?? null,
+      };
     }
+  }
 
-    let resolvedAddress: Record<string, any> =
-      address && typeof address === 'object' && !Array.isArray(address) ? { ...address } : {};
-
-    // Allow authenticated user to evaluate against one of their OWN saved addresses by ID
-    if (addressId !== undefined && addressId !== null) {
-      if (typeof addressId !== 'string') {
+  let evaluatedSubtotal: number;
+  let evaluatedSubtotalPaise = 0;
+  let discountPaise = 0;
+  if (items !== undefined) {
+    const normalized = normalizeAndAggregatePricingItems(items);
+    const prodIds = Array.from(new Set(normalized.map(i => i.productId)));
+    const prods = await Product.find({
+      _id: { $in: prodIds },
+      isDeleted: { $ne: true },
+    }).lean();
+    const prodMap = new Map(prods.map(p => [String(p._id), p]));
+    const evaluatedCartLines: EvaluatedCartLine[] = [];
+    let sumPaise = 0;
+    for (const item of normalized) {
+      const prod = prodMap.get(item.productId);
+      if (!prod || String(prod.business || '').trim() !== String(business._id) || !prod.isAvailable) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid addressId format.',
+          message: 'Cart contains unavailable or cross-merchant items for delivery evaluation.',
         });
       }
-      const trimmedAddressId = addressId.trim();
-      if (trimmedAddressId) {
-        if (!req.user) {
-          return res.status(401).json({
-            success: false,
-            message: 'Authentication required to evaluate saved profile addresses.',
+      const resolved = resolveProductOrVariantPricePaise(prod, item.variantId);
+      const lineSubtotalPaise = resolved.unitPricePaise * item.quantity;
+      sumPaise += lineSubtotalPaise;
+      evaluatedCartLines.push({
+        productId: String(prod._id),
+        category: prod.category || '',
+        categoryId: prod.categoryId ? String(prod.categoryId) : null,
+        lineSubtotal: fromPaise(lineSubtotalPaise),
+      });
+    }
+    evaluatedSubtotalPaise = sumPaise;
+    evaluatedSubtotal = fromPaise(sumPaise);
+
+    try {
+      const offerEvaluation = await evaluateOfferForCart({
+        businessId: String(business._id),
+        cartItems: evaluatedCartLines,
+        fallbackSubtotal: evaluatedSubtotal,
+        couponCode,
+        customerId: req.user?._id ? String(req.user._id) : null,
+      });
+      discountPaise = offerEvaluation
+        ? Math.max(0, Math.min(toPaise(offerEvaluation.discount), evaluatedSubtotalPaise))
+        : 0;
+    } catch {
+      if (couponCode) {
+        try {
+          const autoOffer = await evaluateOfferForCart({
+            businessId: String(business._id),
+            cartItems: evaluatedCartLines,
+            fallbackSubtotal: evaluatedSubtotal,
+            customerId: req.user?._id ? String(req.user._id) : null,
           });
+          discountPaise = autoOffer
+            ? Math.max(0, Math.min(toPaise(autoOffer.discount), evaluatedSubtotalPaise))
+            : 0;
+        } catch {
+          discountPaise = 0;
         }
-        const userDoc = await User.findById(req.user._id).select('addresses').lean();
-        const saved = Array.isArray((userDoc as any)?.addresses)
-          ? (userDoc as any).addresses.find((a: any) => String(a._id) === trimmedAddressId)
-          : null;
-        if (!saved) {
-          return res.status(404).json({
-            success: false,
-            message: 'Saved delivery address not found in your account.',
-          });
-        }
-        resolvedAddress = {
-          addressId: String(saved._id),
-          fullName: saved.fullName || '',
-          phone: saved.phone || '',
-          addressType: saved.addressType || 'Home',
-          label: saved.label || saved.addressType || 'Home',
-          houseNumber: saved.houseNumber || '',
-          street: [saved.houseNumber, saved.street].filter(Boolean).join(', '),
-          area: saved.area || '',
-          landmark: saved.landmark || '',
-          city: saved.city || '',
-          state: saved.state || '',
-          postalCode: saved.postalCode || '',
-          country: saved.country || 'India',
-          latitude: saved.latitude ?? null,
-          longitude: saved.longitude ?? null,
-        };
       }
     }
-
-    let evaluatedSubtotal: number;
-    let evaluatedSubtotalPaise = 0;
-    let discountPaise = 0;
-    if (items !== undefined) {
-      const normalized = normalizeAndAggregatePricingItems(items);
-      const prodIds = Array.from(new Set(normalized.map(i => i.productId)));
-      const prods = await Product.find({
-        _id: { $in: prodIds },
-        isDeleted: { $ne: true },
-      }).lean();
-      const prodMap = new Map(prods.map(p => [String(p._id), p]));
-      const evaluatedCartLines: EvaluatedCartLine[] = [];
-      let sumPaise = 0;
-      for (const item of normalized) {
-        const prod = prodMap.get(item.productId);
-        if (!prod || String(prod.business || '').trim() !== String(business._id) || !prod.isAvailable) {
-          return res.status(400).json({
-            success: false,
-            message: 'Cart contains unavailable or cross-merchant items for delivery evaluation.',
-          });
-        }
-        const resolved = resolveProductOrVariantPricePaise(prod, item.variantId);
-        const lineSubtotalPaise = resolved.unitPricePaise * item.quantity;
-        sumPaise += lineSubtotalPaise;
-        evaluatedCartLines.push({
-          productId: String(prod._id),
-          category: prod.category || '',
-          categoryId: prod.categoryId ? String(prod.categoryId) : null,
-          lineSubtotal: fromPaise(lineSubtotalPaise),
-        });
-      }
-      evaluatedSubtotalPaise = sumPaise;
-      evaluatedSubtotal = fromPaise(sumPaise);
-
-      try {
-        const offerEvaluation = await evaluateOfferForCart({
-          businessId: String(business._id),
-          cartItems: evaluatedCartLines,
-          fallbackSubtotal: evaluatedSubtotal,
-          couponCode,
-          customerId: req.user?._id ? String(req.user._id) : null,
-        });
-        discountPaise = offerEvaluation
-          ? Math.max(0, Math.min(toPaise(offerEvaluation.discount), evaluatedSubtotalPaise))
-          : 0;
-      } catch {
-        // Invalid/ineligible coupon codes are validated explicitly via /pricing/checkout-quote;
-        // fall back cleanly to automatic offers so delivery availability still evaluates.
-        if (couponCode) {
-          try {
-            const autoOffer = await evaluateOfferForCart({
-              businessId: String(business._id),
-              cartItems: evaluatedCartLines,
-              fallbackSubtotal: evaluatedSubtotal,
-              customerId: req.user?._id ? String(req.user._id) : null,
-            });
-            discountPaise = autoOffer
-              ? Math.max(0, Math.min(toPaise(autoOffer.discount), evaluatedSubtotalPaise))
-              : 0;
-          } catch {
-            discountPaise = 0;
-          }
-        }
-      }
-    } else {
-      const parsedSubtotal =
-        subtotal !== undefined && subtotal !== null && subtotal !== ''
-          ? Number(subtotal)
-          : 0;
-      if (!Number.isFinite(parsedSubtotal) || parsedSubtotal < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'subtotal must be a non-negative number.',
-        });
-      }
-      evaluatedSubtotalPaise = toPaise(parsedSubtotal);
-      evaluatedSubtotal = fromPaise(evaluatedSubtotalPaise);
+  } else {
+    const parsedSubtotal =
+      subtotal !== undefined && subtotal !== null && subtotal !== ''
+        ? Number(subtotal)
+        : 0;
+    if (!Number.isFinite(parsedSubtotal) || parsedSubtotal < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'subtotal must be a non-negative number.',
+      });
     }
+    evaluatedSubtotalPaise = toPaise(parsedSubtotal);
+    evaluatedSubtotal = fromPaise(evaluatedSubtotalPaise);
+  }
 
-    const zones = await DeliveryZone.find({ business: String(business._id) });
-    const evaluation = evaluateBusinessDelivery({
-      business,
-      zones,
-      deliveryType: mode,
-      address: resolvedAddress,
-      subtotal: evaluatedSubtotal,
-    });
+  const zones = await DeliveryZone.find({ business: String(business._id) });
+  const evaluation = evaluateBusinessDelivery({
+    business,
+    zones,
+    deliveryType: mode,
+    address: resolvedAddress,
+    subtotal: evaluatedSubtotal,
+  });
 
-    const minimumOrder = evaluateMinimumOrderRequirement({
-      business,
-      deliveryType: mode,
-      deliveryEvaluation: evaluation,
-      subtotalPaise: evaluatedSubtotalPaise,
-      discountPaise,
-      deliveryFeePaise: Math.max(0, toPaise(evaluation.finalDeliveryFee)),
-    });
-    evaluation.effectiveMinOrder = minimumOrder.requiredMinimumAmount;
-    evaluation.meetsMinOrder = minimumOrder.meetsMinOrder;
-    evaluation.shortfallForMinOrder = minimumOrder.shortfallAmount;
+  const minimumOrder = evaluateMinimumOrderRequirement({
+    business,
+    deliveryType: mode,
+    deliveryEvaluation: evaluation,
+    subtotalPaise: evaluatedSubtotalPaise,
+    discountPaise,
+    deliveryFeePaise: Math.max(0, toPaise(evaluation.finalDeliveryFee)),
+  });
+  evaluation.effectiveMinOrder = minimumOrder.requiredMinimumAmount;
+  evaluation.meetsMinOrder = minimumOrder.meetsMinOrder;
+  evaluation.shortfallForMinOrder = minimumOrder.shortfallAmount;
 
-    return res.json({
-      success: true,
-      data: {
-        ...evaluation,
-        minimumOrder,
+  return res.json({
+    success: true,
+    data: {
+      ...evaluation,
+      minimumOrder,
+    },
+  });
+}
+
+// Public / Customer: Evaluate real-time delivery availability, matching zone, estimate, and charges
+router.post('/check', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    return await evaluateDeliveryAvailabilityFromPayload(req, res, req.body || {});
+  } catch (error: any) {
+    return handleDeliveryZoneError(res, error);
+  }
+});
+
+// Public / Customer: Dedicated delivery estimate retrieval endpoint (POST body)
+router.post('/estimate', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    return await evaluateDeliveryAvailabilityFromPayload(req, res, req.body || {});
+  } catch (error: any) {
+    return handleDeliveryZoneError(res, error);
+  }
+});
+
+// Public / Customer: Dedicated delivery estimate retrieval endpoint (GET query params)
+router.get('/business/:businessId/estimate', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const q = req.query;
+    const lat = q.latitude !== undefined ? Number(q.latitude) : undefined;
+    const lng = q.longitude !== undefined ? Number(q.longitude) : undefined;
+    return await evaluateDeliveryAvailabilityFromPayload(req, res, {
+      businessId: req.params.businessId,
+      deliveryType: typeof q.deliveryType === 'string' ? q.deliveryType : 'delivery',
+      addressId: typeof q.addressId === 'string' ? q.addressId : undefined,
+      subtotal: q.subtotal,
+      address: {
+        postalCode: typeof q.postalCode === 'string' ? q.postalCode : undefined,
+        area: typeof q.area === 'string' ? q.area : undefined,
+        street: typeof q.street === 'string' ? q.street : undefined,
+        city: typeof q.city === 'string' ? q.city : undefined,
+        state: typeof q.state === 'string' ? q.state : undefined,
+        country: typeof q.country === 'string' ? q.country : undefined,
+        ...(lat !== undefined && Number.isFinite(lat) ? { latitude: lat } : {}),
+        ...(lng !== undefined && Number.isFinite(lng) ? { longitude: lng } : {}),
       },
     });
   } catch (error: any) {
@@ -378,10 +455,11 @@ router.get(
           storeCoordinates: resolveValidBusinessCoordinates(business),
           deliveryConfig: {
             enforceZones: Boolean(business.deliveryConfig?.enforceZones) || zones.length > 0,
+            thirdPartyDeliveryEnabled: Boolean(business.deliveryConfig?.thirdPartyDeliveryEnabled),
             defaultDeliveryFee: Number(business.deliveryConfig?.defaultDeliveryFee || 0),
             freeDeliveryThreshold: business.deliveryConfig?.freeDeliveryThreshold ?? null,
-            estimatedTimeMin: Number(business.deliveryConfig?.estimatedTimeMin || 30),
-            estimatedTimeMax: Number(business.deliveryConfig?.estimatedTimeMax || 45),
+            estimatedTimeMin: business.deliveryConfig?.estimatedTimeMin ?? null,
+            estimatedTimeMax: business.deliveryConfig?.estimatedTimeMax ?? null,
           },
           summary: {
             totalZones: enrichedZones.length,

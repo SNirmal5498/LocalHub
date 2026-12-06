@@ -6,6 +6,7 @@ export const ROLES = {
   CUSTOMER: 'customer',
   OWNER: 'owner',
   BUSINESS_OWNER: 'business_owner',
+  DELIVERY_PERSON: 'delivery_person',
   ADMIN: 'admin',
   SUPERADMIN: 'superadmin',
 } as const;
@@ -29,6 +30,8 @@ export type Permission =
   | 'offers:manage_own'
   | 'orders:read_merchant'
   | 'orders:update_merchant'
+  | 'orders:read_assigned_delivery'
+  | 'orders:update_assigned_delivery'
   | 'payments:confirm_merchant'
   | 'messages:manage_own'
   | 'reviews:respond_own'
@@ -70,6 +73,14 @@ const MERCHANT_PERMISSIONS: readonly Permission[] = [
   'analytics:read_own',
 ];
 
+const DELIVERY_PERSON_PERMISSIONS: readonly Permission[] = [
+  'profile:read',
+  'profile:update',
+  'notifications:manage',
+  'orders:read_assigned_delivery',
+  'orders:update_assigned_delivery',
+];
+
 const ADMIN_PERMISSIONS: readonly Permission[] = [
   ...MERCHANT_PERMISSIONS,
   'admin:analytics',
@@ -91,6 +102,7 @@ export const PERMISSIONS_BY_ROLE: Record<AppRole, ReadonlySet<Permission>> = {
   [ROLES.CUSTOMER]: new Set(CUSTOMER_PERMISSIONS),
   [ROLES.OWNER]: new Set(MERCHANT_PERMISSIONS),
   [ROLES.BUSINESS_OWNER]: new Set(MERCHANT_PERMISSIONS),
+  [ROLES.DELIVERY_PERSON]: new Set(DELIVERY_PERSON_PERMISSIONS),
   [ROLES.ADMIN]: new Set(ADMIN_PERMISSIONS),
   [ROLES.SUPERADMIN]: new Set(SUPERADMIN_PERMISSIONS),
 };
@@ -99,6 +111,9 @@ export const isCustomerRole = (role?: string): boolean => role === ROLES.CUSTOME
 
 export const isMerchantRole = (role?: string): boolean =>
   role === ROLES.OWNER || role === ROLES.BUSINESS_OWNER;
+
+export const isDeliveryPersonRole = (role?: string): boolean =>
+  role === ROLES.DELIVERY_PERSON;
 
 export const isAdminRole = (role?: string): boolean =>
   role === ROLES.ADMIN || role === ROLES.SUPERADMIN;

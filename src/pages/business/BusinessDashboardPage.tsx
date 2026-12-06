@@ -8,8 +8,14 @@ import {
   MerchantDashboardAnalytics,
   MerchantEarningsSummaryData,
   MerchantOrderSummary,
+  OrderSummaryCounts,
   PaginationMeta,
 } from '../../types/index.js';
+import {
+  getContextualOrderStatusLabel,
+  getMerchantOrderActions,
+  getOrderStatusBadgeClasses,
+} from '../../utils/orderDisplay.js';
 import {
   ShoppingBag,
   Package,
@@ -34,6 +40,8 @@ import {
   CheckCheck,
   Info,
   XCircle,
+  Truck,
+  CheckCircle2,
 } from 'lucide-react';
 import { formatCurrency } from '../../utils/currency.js';
 import {
@@ -61,6 +69,19 @@ export const BusinessDashboardPage: React.FC = () => {
   const [analytics, setAnalytics] = useState<MerchantDashboardAnalytics | null>(null);
   const [earningsSummary, setEarningsSummary] = useState<MerchantEarningsSummaryData | null>(null);
   const [recentOrders, setRecentOrders] = useState<MerchantOrderSummary[]>([]);
+  const [recentDeliveries, setRecentDeliveries] = useState<MerchantOrderSummary[]>([]);
+  const [orderSummaryCounts, setOrderSummaryCounts] = useState<OrderSummaryCounts>({
+    totalOrders: 0,
+    newOrders: 0,
+    processingOrders: 0,
+    preparingOrders: 0,
+    readyForPickupOrders: 0,
+    readyForDeliveryOrders: 0,
+    outForDeliveryOrders: 0,
+    completedOrders: 0,
+    cancelledOrders: 0,
+    rejectedOrders: 0,
+  });
   const [ordersPagination, setOrdersPagination] = useState<PaginationMeta | null>(null);
   const [ordersPage, setOrdersPage] = useState<number>(1);
   const [range, setRange] = useState<MerchantAnalyticsRange>('7d');
@@ -103,16 +124,32 @@ export const BusinessDashboardPage: React.FC = () => {
     }
     setOrdersLoading(true);
     try {
-      const res = await api.getBusinessOrders(business._id, {
-        page: ordersPage,
-        limit: 5,
-        summary: true,
-      });
+      const [res, deliveryRes] = await Promise.all([
+        api.getBusinessOrders(business._id, {
+          page: ordersPage,
+          limit: 5,
+          sort: 'updated',
+          summary: true,
+        }),
+        api.getBusinessOrders(business._id, {
+          deliveryType: 'delivery',
+          sort: 'updated',
+          page: 1,
+          limit: 5,
+          summary: true,
+        }),
+      ]);
       if (res.success && Array.isArray(res.data)) {
         setRecentOrders(res.data);
         setOrdersPagination(res.pagination || null);
+        if (res.summaryCounts) {
+          setOrderSummaryCounts(res.summaryCounts);
+        }
       } else {
         setOrderActionError(res.message || 'Unable to load recent orders.');
+      }
+      if (deliveryRes.success && Array.isArray(deliveryRes.data)) {
+        setRecentDeliveries(deliveryRes.data);
       }
     } catch (err: any) {
       setOrderActionError(err?.message || 'Unable to load recent orders.');
@@ -152,15 +189,32 @@ export const BusinessDashboardPage: React.FC = () => {
     loadEarningsSummary();
   }, [loadEarningsSummary]);
 
+  // Lightweight visibility-aware polling so active tracking counts and delivery updates stay current
+  useEffect(() => {
+    if (!business?._id || !isStoreActive) return;
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadRecentOrders();
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [business?._id, isStoreActive, loadRecentOrders]);
+
   const handleRefreshAll = async () => {
     await Promise.all([loadAnalytics(), loadRecentOrders(), loadEarningsSummary(), refreshNotifications()]);
   };
 
-  const handleUpdateStatus = async (orderId: string, newStatus: string) => {
+  const handleUpdateStatus = async (orderId: string, newStatus: string, useDeliveryComplete = false) => {
     setOrderActionError(null);
     setUpdatingOrderId(orderId);
     try {
-      const res = await api.updateOrderStatus(orderId, newStatus);
+      const res = useDeliveryComplete
+        ? await api.completeDeliveryHandover(orderId, 'Delivery confirmed from dashboard')
+        : newStatus === 'Accepted'
+          ? await api.acceptOrder(orderId)
+          : newStatus === 'Rejected'
+            ? await api.rejectOrder(orderId, 'Rejected by merchant from dashboard')
+            : await api.updateOrderStatus(orderId, newStatus);
       if (res.success) {
         await Promise.all([loadRecentOrders(), loadAnalytics(), refreshNotifications()]);
       } else {
@@ -314,11 +368,10 @@ export const BusinessDashboardPage: React.FC = () => {
                 key={opt.value}
                 type="button"
                 onClick={() => setRange(opt.value)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
-                  range === opt.value
-                    ? 'bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white shadow-xs'
-                    : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-200'
-                }`}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${range === opt.value
+                  ? 'bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white shadow-xs'
+                  : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-200'
+                  }`}
               >
                 {opt.label}
               </button>
@@ -565,7 +618,7 @@ export const BusinessDashboardPage: React.FC = () => {
               <span className="text-lg font-black text-neutral-900 dark:text-white">
                 {formatCurrency(
                   earningsSummary.balances.pendingSettlementAmount +
-                    earningsSummary.balances.processingSettlementAmount
+                  earningsSummary.balances.processingSettlementAmount
                 )}
               </span>
               <span className="block text-[10px] text-neutral-400 mt-0.5">
@@ -605,22 +658,20 @@ export const BusinessDashboardPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setChartMetric('revenue')}
-                className={`px-3 py-1 rounded-lg text-[11px] font-bold ${
-                  chartMetric === 'revenue'
-                    ? 'bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white shadow-xs'
-                    : 'text-neutral-500'
-                }`}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold ${chartMetric === 'revenue'
+                  ? 'bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white shadow-xs'
+                  : 'text-neutral-500'
+                  }`}
               >
                 Sales (₹)
               </button>
               <button
                 type="button"
                 onClick={() => setChartMetric('orders')}
-                className={`px-3 py-1 rounded-lg text-[11px] font-bold ${
-                  chartMetric === 'orders'
-                    ? 'bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white shadow-xs'
-                    : 'text-neutral-500'
-                }`}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold ${chartMetric === 'orders'
+                  ? 'bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white shadow-xs'
+                  : 'text-neutral-500'
+                  }`}
               >
                 Orders
               </button>
@@ -796,11 +847,10 @@ export const BusinessDashboardPage: React.FC = () => {
                     </p>
                   </div>
                   <span
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
-                      item.stock <= 0
-                        ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                        : 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-300'
-                    }`}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 ${item.stock <= 0
+                      ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                      : 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-300'
+                      }`}
                   >
                     {item.stock <= 0 ? 'Out of stock' : `${item.stock} left`}
                   </span>
@@ -852,11 +902,10 @@ export const BusinessDashboardPage: React.FC = () => {
                   onClick={() => {
                     if (!notif.isRead) markAsRead(notif._id);
                   }}
-                  className={`w-full text-left p-3 rounded-2xl border transition-colors ${
-                    notif.isRead
-                      ? 'bg-neutral-50/70 dark:bg-neutral-800/40 border-neutral-100 dark:border-neutral-800'
-                      : 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-900/40'
-                  }`}
+                  className={`w-full text-left p-3 rounded-2xl border transition-colors ${notif.isRead
+                    ? 'bg-neutral-50/70 dark:bg-neutral-800/40 border-neutral-100 dark:border-neutral-800'
+                    : 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-900/40'
+                    }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
@@ -886,6 +935,156 @@ export const BusinessDashboardPage: React.FC = () => {
               Customer Reviews →
             </Link>
           </div>
+        </div>
+      </div>
+
+      {/* Live Fulfilment & Delivery Tracker Section */}
+      <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-base text-neutral-900 dark:text-white flex items-center gap-2">
+              <Truck className="w-4 h-4 text-amber-500" />
+              Active Fulfilment &amp; Delivery Tracking
+            </h3>
+            <p className="text-xs text-neutral-500">
+              Monitor orders being prepared, ready for dispatch, out for delivery, and recently updated delivery statuses
+            </p>
+          </div>
+          <Link
+            to="/business/orders"
+            className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline shrink-0"
+          >
+            Open Order Console →
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Link
+            to="/business/orders?status=Preparing"
+            className="p-3.5 rounded-2xl border border-amber-200/80 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/15 hover:border-amber-400 transition-colors"
+          >
+            <span className="text-[11px] font-semibold text-neutral-500 block">Currently Preparing</span>
+            <span className="text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">
+              {orderSummaryCounts.preparingOrders ?? orderSummaryCounts.processingOrders}
+            </span>
+          </Link>
+          <Link
+            to="/business/orders?status=Ready%20for%20Dispatch"
+            className="p-3.5 rounded-2xl border border-sky-200/80 dark:border-sky-900/40 bg-sky-50/50 dark:bg-sky-950/15 hover:border-sky-400 transition-colors"
+          >
+            <span className="text-[11px] font-semibold text-neutral-500 block">Ready for Dispatch</span>
+            <span className="text-2xl font-black text-sky-600 dark:text-sky-400 tabular-nums">
+              {orderSummaryCounts.readyForDeliveryOrders}
+            </span>
+          </Link>
+          <Link
+            to="/business/orders?status=Out%20for%20Delivery"
+            className="p-3.5 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/40 bg-indigo-50/50 dark:bg-indigo-950/15 hover:border-indigo-400 transition-colors"
+          >
+            <span className="text-[11px] font-semibold text-neutral-500 block">Out for Delivery</span>
+            <span className="text-2xl font-black text-indigo-600 dark:text-indigo-400 tabular-nums">
+              {orderSummaryCounts.outForDeliveryOrders}
+            </span>
+          </Link>
+          <Link
+            to="/business/orders?status=Ready%20for%20Pickup"
+            className="p-3.5 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/40 bg-emerald-50/50 dark:bg-emerald-950/15 hover:border-emerald-400 transition-colors"
+          >
+            <span className="text-[11px] font-semibold text-neutral-500 block">Ready for Pickup</span>
+            <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+              {orderSummaryCounts.readyForPickupOrders}
+            </span>
+          </Link>
+        </div>
+
+        <div className="space-y-2.5 pt-1">
+          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+            <span>Recently Updated Delivery Statuses</span>
+            <span className="inline-flex items-center gap-1 font-semibold normal-case text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="w-3 h-3" /> Auto-refreshing
+            </span>
+          </div>
+
+          {recentDeliveries.length === 0 ? (
+            <div className="py-6 text-center text-xs text-neutral-500 bg-neutral-50 dark:bg-neutral-800/40 rounded-2xl">
+              No delivery orders recorded yet. Delivery dispatches and timestamps will appear here.
+            </div>
+          ) : (
+            <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {recentDeliveries.map(dOrder => {
+                const updatedAtVal = dOrder.lastStatusUpdateAt || dOrder.updatedAt || dOrder.createdAt;
+                const actions = getMerchantOrderActions(dOrder as any);
+                const isBusy = updatingOrderId === dOrder._id;
+
+                return (
+                  <div key={dOrder._id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-neutral-900 dark:text-white">
+                          #{dOrder.orderNumber}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${getOrderStatusBadgeClasses(
+                            dOrder.orderStatus
+                          )}`}
+                        >
+                          {getContextualOrderStatusLabel(dOrder.orderStatus, dOrder.deliveryType)}
+                        </span>
+                        <span className="text-[11px] text-neutral-500">
+                          {dOrder.customerName}
+                        </span>
+                        {dOrder.deliveryAssignment?.deliveryPersonName && (
+                          <span className="text-[11px] text-sky-700 dark:text-sky-300 font-medium">
+                            · Courier: {dOrder.deliveryAssignment.deliveryPersonName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-neutral-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          Updated {new Date(updatedAtVal).toLocaleString()}
+                        </span>
+                        {dOrder.latestStatusEntry?.reason && (
+                          <span className="truncate max-w-md text-neutral-600 dark:text-neutral-300">
+                            — {dOrder.latestStatusEntry.reason}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {actions
+                        .filter(a => a.type !== 'reject')
+                        .slice(0, 1)
+                        .map(action => (
+                          <button
+                            key={action.targetStatus}
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handleUpdateStatus(
+                                dOrder._id,
+                                action.targetStatus,
+                                action.targetStatus === 'Completed'
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-black font-bold text-[11px] disabled:opacity-50"
+                          >
+                            {isBusy ? 'Updating...' : action.label}
+                          </button>
+                        ))}
+                      <Link
+                        to={`/business/orders?status=${encodeURIComponent(dOrder.orderStatus)}`}
+                        className="px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                      >
+                        Manage
+                      </Link>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -951,7 +1150,12 @@ export const BusinessDashboardPage: React.FC = () => {
                           #{order.orderNumber}
                         </td>
                         <td className="py-3 pr-3 text-neutral-500 whitespace-nowrap">
-                          {new Date(order.createdAt).toLocaleDateString()}
+                          <span className="block">{new Date(order.createdAt).toLocaleDateString()}</span>
+                          {order.lastStatusUpdateAt && (
+                            <span className="text-[10px] text-neutral-400">
+                              Upd {new Date(order.lastStatusUpdateAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 pr-3 font-semibold text-neutral-900 dark:text-white whitespace-nowrap">
                           {order.customerName}
@@ -967,13 +1171,12 @@ export const BusinessDashboardPage: React.FC = () => {
                         </td>
                         <td className="py-3 pr-3 whitespace-nowrap">
                           <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold capitalize ${
-                              order.paymentStatus === 'paid'
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                : order.paymentStatus === 'refunded' || order.paymentStatus === 'failed'
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold capitalize ${order.paymentStatus === 'paid'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : order.paymentStatus === 'refunded' || order.paymentStatus === 'failed'
                                 ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300'
                                 : 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
-                            }`}
+                              }`}
                           >
                             {order.paymentStatus}
                           </span>
@@ -983,15 +1186,14 @@ export const BusinessDashboardPage: React.FC = () => {
                         </td>
                         <td className="py-3 pr-3 whitespace-nowrap">
                           <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                              order.orderStatus === 'Completed'
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
-                                : order.orderStatus === 'Pending'
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${order.orderStatus === 'Completed'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                              : order.orderStatus === 'Pending'
                                 ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/40 dark:text-sky-400'
                                 : order.orderStatus === 'Cancelled' || order.orderStatus === 'Rejected'
-                                ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'
-                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400'
-                            }`}
+                                  ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'
+                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400'
+                              }`}
                           >
                             {order.orderStatus}
                           </span>
@@ -1037,27 +1239,37 @@ export const BusinessDashboardPage: React.FC = () => {
                               Mark Ready
                             </button>
                           )}
-                          {order.orderStatus === 'Ready' && order.deliveryType === 'delivery' && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleUpdateStatus(order._id, 'Out for Delivery')}
-                              className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-semibold text-[11px] disabled:opacity-50"
+                          {order.orderStatus === 'Ready' &&
+                            order.deliveryType === 'delivery' &&
+                            order.deliveryFulfillmentMode !== 'third_party' && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleUpdateStatus(order._id, 'Out for Delivery')}
+                                className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-semibold text-[11px] disabled:opacity-50"
+                              >
+                                Out for Delivery
+                              </button>
+                            )}
+                          {order.orderStatus === 'Ready' && order.deliveryType === 'pickup' && (
+                            <Link
+                              to="/business/orders?status=Ready%20for%20Pickup"
+                              className="inline-block px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"
                             >
-                              Out for Delivery
-                            </button>
+                              Verify OTP
+                            </Link>
                           )}
-                          {((order.orderStatus === 'Ready' && order.deliveryType !== 'delivery') ||
-                            order.orderStatus === 'Out for Delivery') && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleUpdateStatus(order._id, 'Completed')}
-                              className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] disabled:opacity-50"
-                            >
-                              Mark Completed
-                            </button>
-                          )}
+                          {order.orderStatus === 'Out for Delivery' &&
+                            order.deliveryFulfillmentMode !== 'third_party' && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleUpdateStatus(order._id, 'Completed', true)}
+                                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] disabled:opacity-50"
+                              >
+                                Mark Completed
+                              </button>
+                            )}
                           <Link
                             to="/business/orders"
                             className="inline-block px-2 py-1 rounded-md bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-[11px] font-semibold"

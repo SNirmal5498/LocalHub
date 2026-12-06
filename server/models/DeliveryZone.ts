@@ -25,8 +25,8 @@ export interface IDeliveryZone {
   additionalFee: number;
   minOrderAmount: number;
   freeDeliveryThreshold: number | null;
-  estimatedTimeMin: number;
-  estimatedTimeMax: number;
+  estimatedTimeMin: number | null;
+  estimatedTimeMax: number | null;
   color: string;
   isActive: boolean;
   createdAt: Date;
@@ -65,8 +65,8 @@ const DeliveryZoneSchema = new Schema<IDeliveryZone>(
     additionalFee: { type: Number, default: 0, min: 0 },
     minOrderAmount: { type: Number, default: 0, min: 0 },
     freeDeliveryThreshold: { type: Number, default: null, min: 0 },
-    estimatedTimeMin: { type: Number, default: 30, min: 5, max: 1440 },
-    estimatedTimeMax: { type: Number, default: 45, min: 5, max: 1440 },
+    estimatedTimeMin: { type: Number, default: null, min: 5, max: 1440 },
+    estimatedTimeMax: { type: Number, default: null, min: 5, max: 1440 },
     color: { type: String, default: '#f59e0b', trim: true },
     isActive: { type: Boolean, default: true, index: true },
   },

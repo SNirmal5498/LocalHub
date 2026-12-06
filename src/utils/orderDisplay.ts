@@ -13,6 +13,44 @@ export function getContextualOrderStatusLabel(
   return status;
 }
 
+export function getCustomerOrderStatusLabel(
+  status: string,
+  deliveryType?: 'delivery' | 'pickup' | string
+): string {
+  if (deliveryType === 'pickup') {
+    switch (status) {
+      case 'Pending':
+        return 'Order Placed';
+      case 'Accepted':
+        return 'Order Confirmed';
+      case 'Preparing':
+        return 'Preparing';
+      case 'Ready':
+        return 'Ready for Pickup';
+      case 'Completed':
+        return 'Picked Up';
+      default:
+        return status;
+    }
+  }
+  switch (status) {
+    case 'Pending':
+      return 'Pending';
+    case 'Accepted':
+      return 'Confirmed';
+    case 'Preparing':
+      return 'Processing';
+    case 'Ready':
+      return 'Ready for Dispatch';
+    case 'Out for Delivery':
+      return 'Out for Delivery';
+    case 'Completed':
+      return 'Delivered';
+    default:
+      return status;
+  }
+}
+
 export function getOrderStatusBadgeClasses(status: string): string {
   switch (status) {
     case 'Pending':
@@ -49,15 +87,87 @@ export function getPaymentStatusBadgeClasses(paymentStatus: string): string {
 export function formatPaymentMethodLabel(method?: string): string {
   if (method === 'pay_at_store') return 'Pay at Store';
   if (method === 'cod') return 'Cash on Delivery';
+  if (method === 'online') return 'Online Payment';
   return method || 'Offline';
+}
+
+export function formatPaymentGatewayStatusLabel(status?: string): string {
+  switch (status) {
+    case 'processing':
+      return 'Processing';
+    case 'authorized':
+      return 'Authorized';
+    case 'successful':
+      return 'Captured / Paid';
+    case 'failed':
+      return 'Failed';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'expired':
+      return 'Expired';
+    case 'verification_required':
+      return 'Verification Required';
+    default:
+      return 'Pending';
+  }
+}
+
+export function getPaymentGatewayStatusBadgeClasses(status?: string): string {
+  switch (status) {
+    case 'successful':
+      return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+    case 'authorized':
+    case 'processing':
+      return 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300';
+    case 'verification_required':
+      return 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300';
+    case 'failed':
+      return 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300';
+    case 'cancelled':
+    case 'expired':
+      return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+    default:
+      return 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300';
+  }
+}
+
+export function isOnlinePaymentAwaitingCaptureOrVerification(order: Pick<Order, 'paymentMethod' | 'paymentStatus' | 'paymentGateway'>): boolean {
+  if (order.paymentMethod !== 'online' || order.paymentStatus !== 'pending') return false;
+  const st = order.paymentGateway?.status;
+  return st === 'authorized' || st === 'processing' || st === 'verification_required';
+}
+
+export function canRetryOnlinePaymentOrder(order: Pick<Order, 'paymentMethod' | 'paymentStatus' | 'orderStatus' | 'paymentGateway'>): boolean {
+  if (order.paymentMethod !== 'online' || order.paymentStatus !== 'pending') return false;
+  if (['Cancelled', 'Rejected', 'Completed'].includes(order.orderStatus)) return false;
+  if (isOnlinePaymentAwaitingCaptureOrVerification(order)) return false;
+  const attempts = Number(order.paymentGateway?.attemptCount || 0);
+  const maxAttempts = Number(order.paymentGateway?.maxAttempts || 5);
+  return attempts < maxAttempts;
 }
 
 export function formatOrderTimelineStepLabel(
   step: string,
   deliveryType?: 'delivery' | 'pickup' | string
 ): string {
+  if (deliveryType === 'pickup') {
+    switch (step) {
+      case 'Pending':
+        return 'Order Placed';
+      case 'Accepted':
+        return 'Order Confirmed';
+      case 'Preparing':
+        return 'Preparing';
+      case 'Ready':
+        return 'Ready for Pickup';
+      case 'Completed':
+        return 'Picked Up';
+      default:
+        return step;
+    }
+  }
   if (step === 'Ready') {
-    return deliveryType === 'delivery' ? 'Ready' : 'Ready for Pickup';
+    return 'Ready';
   }
   return step;
 }
@@ -114,13 +224,21 @@ export function getMerchantOrderActions(order: Order): MerchantOrderAction[] {
       tone: 'sky',
     });
   } else if (order.orderStatus === 'Ready') {
+    const hasActiveThirdPartyBooking =
+      order.deliveryType === 'delivery' &&
+      order.deliveryFulfillmentMode === 'third_party' &&
+      ['booking_pending', 'booked', 'pickup_assigned', 'picked_up', 'in_transit', 'delivered'].includes(
+        String(order.thirdPartyDelivery?.status || '')
+      );
     if (order.deliveryType === 'delivery') {
-      actions.push({
-        type: 'transition',
-        targetStatus: 'Out for Delivery',
-        label: 'Dispatch Out for Delivery',
-        tone: 'sky',
-      });
+      if (!hasActiveThirdPartyBooking) {
+        actions.push({
+          type: 'transition',
+          targetStatus: 'Out for Delivery',
+          label: 'Dispatch Out for Delivery',
+          tone: 'sky',
+        });
+      }
     } else {
       actions.push({
         type: 'transition',
@@ -131,13 +249,21 @@ export function getMerchantOrderActions(order: Order): MerchantOrderAction[] {
       });
     }
   } else if (order.orderStatus === 'Out for Delivery') {
-    actions.push({
-      type: 'transition',
-      targetStatus: 'Completed',
-      label: 'Confirm Delivery Completed',
-      tone: 'emerald',
-      requiresConfirm: true,
-    });
+    const hasActiveThirdPartyBooking =
+      order.deliveryType === 'delivery' &&
+      order.deliveryFulfillmentMode === 'third_party' &&
+      ['booking_pending', 'booked', 'pickup_assigned', 'picked_up', 'in_transit', 'delivered'].includes(
+        String(order.thirdPartyDelivery?.status || '')
+      );
+    if (!hasActiveThirdPartyBooking) {
+      actions.push({
+        type: 'transition',
+        targetStatus: 'Completed',
+        label: 'Confirm Delivery Completed',
+        tone: 'emerald',
+        requiresConfirm: true,
+      });
+    }
   }
 
   return actions;

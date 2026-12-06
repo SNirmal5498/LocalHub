@@ -27,7 +27,8 @@ export interface IUser {
   email: string;
   phone?: string;
   password: string;
-  role: 'customer' | 'owner' | 'business_owner' | 'admin' | 'superadmin';
+  role: 'customer' | 'owner' | 'business_owner' | 'delivery_person' | 'admin' | 'superadmin';
+  assignedBusiness?: string | null;
   status?: UserStatus;
   profileImage?: string;
   favorites: string[];
@@ -68,7 +69,12 @@ const UserSchema = new Schema<IUser>({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   phone: { type: String, default: '' },
   password: { type: String, required: true, select: false },
-  role: { type: String, enum: ['customer', 'owner', 'business_owner', 'admin', 'superadmin'], default: 'customer' },
+  role: {
+    type: String,
+    enum: ['customer', 'owner', 'business_owner', 'delivery_person', 'admin', 'superadmin'],
+    default: 'customer',
+  },
+  assignedBusiness: { type: String, default: null, index: true },
   status: { type: String, enum: ['active', 'suspended', 'disabled'], default: 'active', index: true },
   profileImage: { type: String, default: '' },
   favorites: [{ type: String }],

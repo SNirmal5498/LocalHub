@@ -1,8 +1,11 @@
+import crypto from 'crypto';
 import mongoose, { ClientSession } from 'mongoose';
 import {
   AuditLog,
   Business,
   Cart,
+  Order,
+  OrderIdempotency,
   Product,
   supportsMongoTransactions,
 } from '../db/db.js';
@@ -1227,4 +1230,643 @@ export async function mergeGuestCartOnLogin(params: {
   ).lean();
 
   return buildSerializedCartResponse(updated, params.userId);
+}
+
+const VALID_REORDER_IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._:-]{8,128}$/;
+const VALID_REORDER_ORDER_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
+
+function normalizeReorderIdempotencyKey(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new CartError(400, 'Invalid Idempotency-Key format.', 'INVALID_IDEMPOTENCY_KEY');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!VALID_REORDER_IDEMPOTENCY_KEY_RE.test(trimmed)) {
+    throw new CartError(
+      400,
+      'Idempotency-Key must be 8 to 128 characters using letters, digits, ".", "_", ":", or "-".',
+      'INVALID_IDEMPOTENCY_KEY'
+    );
+  }
+  return trimmed;
+}
+
+export interface ReorderAddedItem {
+  productId: string;
+  variantId: string | null;
+  name: string;
+  variantName: string;
+  requestedQuantity: number;
+  addedQuantity: number;
+  finalCartQuantity: number;
+  unitPrice: number;
+  previousOrderPrice: number;
+  priceChanged: boolean;
+}
+
+export interface ReorderUnavailableItem {
+  productId: string;
+  variantId: string | null;
+  name: string;
+  variantName: string;
+  requestedQuantity: number;
+  reason:
+    | 'deleted'
+    | 'product_unavailable'
+    | 'variant_missing'
+    | 'variant_unavailable'
+    | 'variant_required'
+    | 'out_of_stock'
+    | 'insufficient_capacity'
+    | 'merchant_mismatch'
+    | 'store_unavailable';
+  message: string;
+}
+
+export interface ReorderAdjustedItem {
+  productId: string;
+  variantId: string | null;
+  name: string;
+  variantName: string;
+  requestedQuantity: number;
+  addedQuantity: number;
+  availableStock: number | null;
+  message: string;
+}
+
+/**
+ * Reorders currently purchasable items from a customer's historical order into their active cart.
+ * - Verifies order ownership strictly on backend
+ * - Checks live Product / Variant availability, active store status, stock & limits
+ * - Never trusts or copies historical prices, discounts, coupons, or delivery charges
+ * - Enforces single-merchant cart boundary without silently overwriting another store's cart
+ * - Deduplicates repeated reorder requests when an Idempotency-Key is supplied
+ */
+export async function reorderFromCustomerOrder(params: {
+  userId: string;
+  orderId: unknown;
+  replaceCart?: unknown;
+  idempotencyKey?: unknown;
+}) {
+  if (typeof params.orderId !== 'string' || !VALID_REORDER_ORDER_ID_RE.test(params.orderId.trim())) {
+    throw new CartError(400, 'Invalid order ID format.', 'INVALID_ORDER_ID');
+  }
+  const orderId = params.orderId.trim();
+  const replaceCart = params.replaceCart === true;
+  const rawIdemKey = normalizeReorderIdempotencyKey(params.idempotencyKey);
+  const scopedClaimKey = rawIdemKey ? `reorder:${rawIdemKey}` : null;
+  const requestHash = scopedClaimKey
+    ? crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ userId: params.userId, orderId, replaceCart }))
+        .digest('hex')
+    : null;
+
+  let claimAcquired = false;
+  if (scopedClaimKey && requestHash) {
+    const claimId = `${params.userId}::${scopedClaimKey}`;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        await OrderIdempotency.create({
+          _id: claimId,
+          customer: params.userId,
+          key: scopedClaimKey,
+          requestHash,
+          status: 'in_progress',
+          orderId,
+          resultPayload: null,
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+        });
+        claimAcquired = true;
+        break;
+      } catch (err: any) {
+        if (err?.code !== 11000) throw err;
+        const existingClaim: any = await OrderIdempotency.findOne({
+          customer: params.userId,
+          key: scopedClaimKey,
+        }).lean();
+
+        if (existingClaim) {
+          if (existingClaim.requestHash !== requestHash) {
+            throw new CartError(
+              409,
+              'This reorder idempotency key cannot be reused for a different order or replacement option.',
+              'IDEMPOTENCY_KEY_REUSE_CONFLICT'
+            );
+          }
+          if (existingClaim.status === 'completed' && existingClaim.resultPayload) {
+            const latestCart = await getCustomerCart(params.userId);
+            return {
+              ...existingClaim.resultPayload,
+              cart: latestCart,
+              idempotentReplay: true,
+            };
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+    }
+
+    if (!claimAcquired) {
+      throw new CartError(
+        409,
+        'Your reorder request is already being processed. Please wait a moment.',
+        'REORDER_IN_PROGRESS'
+      );
+    }
+  }
+
+  try {
+    const order: any = await Order.findById(orderId).lean();
+    if (!order) {
+      throw new CartError(404, 'Order not found.', 'ORDER_NOT_FOUND');
+    }
+
+    if (String(order.customer) !== String(params.userId)) {
+      throw new CartError(
+        403,
+        'Forbidden. You can only reorder from your own orders.',
+        'ORDER_FORBIDDEN'
+      );
+    }
+
+    const rawOrderItems: Array<Record<string, any>> = Array.isArray(order.items) ? order.items : [];
+    if (rawOrderItems.length === 0) {
+      throw new CartError(400, 'This order does not contain any items to reorder.', 'EMPTY_ORDER');
+    }
+
+    // Consolidate any duplicate (productId, variantId) lines inside the original order
+    const consolidatedLines: Array<{
+      productId: string;
+      variantId: string | null;
+      name: string;
+      variantName: string;
+      quantity: number;
+      previousOrderPrice: number;
+    }> = [];
+    const lineIndexByKey = new Map<string, number>();
+
+    for (const oi of rawOrderItems) {
+      const pid = String(oi?.product || '').trim();
+      if (!pid) continue;
+      const vid = oi?.variantId ? String(oi.variantId).trim() : null;
+      const key = buildCartItemKey(pid, vid);
+      const qty = Math.max(1, Math.min(MAX_ITEM_QUANTITY, Number(oi?.quantity || 1)));
+      const prevPrice = Number(oi?.price || 0);
+      const existingIdx = lineIndexByKey.get(key);
+      if (existingIdx !== undefined) {
+        consolidatedLines[existingIdx].quantity = Math.min(
+          MAX_ITEM_QUANTITY,
+          consolidatedLines[existingIdx].quantity + qty
+        );
+      } else {
+        lineIndexByKey.set(key, consolidatedLines.length);
+        consolidatedLines.push({
+          productId: pid,
+          variantId: vid,
+          name: String(oi?.name || 'Product'),
+          variantName: String(oi?.variantName || ''),
+          quantity: qty,
+          previousOrderPrice: prevPrice,
+        });
+      }
+    }
+
+    const prodIds = Array.from(new Set(consolidatedLines.map(l => l.productId)));
+    const products = await Product.find({ _id: { $in: prodIds } }).lean();
+    const productMap = new Map(products.map(p => [String(p._id), p]));
+
+    // Detect legacy multi-merchant orders defensively — never silently combine multiple merchants
+    const activeLineBizIds = new Set<string>();
+    for (const line of consolidatedLines) {
+      const prod = productMap.get(line.productId);
+      if (prod && !prod.isDeleted && typeof prod.business === 'string' && prod.business.trim()) {
+        activeLineBizIds.add(prod.business.trim());
+      }
+    }
+    const orderBizId = String(order.business || '').trim();
+    if (activeLineBizIds.size > 1) {
+      throw new CartError(
+        409,
+        'This historical order contains products from multiple merchants and cannot be reordered into a single-merchant cart together.',
+        'LEGACY_MULTI_MERCHANT_ORDER_REORDER'
+      );
+    }
+
+    const targetBusinessId =
+      Array.from(activeLineBizIds)[0] || orderBizId;
+    if (!targetBusinessId) {
+      throw new CartError(400, 'Could not determine merchant for this order.', 'STOREFRONT_NOT_FOUND');
+    }
+
+    const targetBusiness = await Business.findById(targetBusinessId).lean();
+    if (!targetBusiness || targetBusiness.isDeleted || targetBusiness.status !== 'active') {
+      throw new CartError(
+        400,
+        `${order.businessName || 'This storefront'} is currently unavailable or inactive and cannot accept new cart items.`,
+        'STOREFRONT_UNAVAILABLE',
+        {
+          unavailableItems: consolidatedLines.map(line => ({
+            productId: line.productId,
+            variantId: line.variantId,
+            name: line.name,
+            variantName: line.variantName,
+            requestedQuantity: line.quantity,
+            reason: 'store_unavailable' as const,
+            message: `${order.businessName || 'This storefront'} is no longer accepting orders.`,
+          })),
+        }
+      );
+    }
+
+    const unavailableItems: ReorderUnavailableItem[] = [];
+    const candidateItems: Array<{
+      productId: string;
+      variantId: string | null;
+      name: string;
+      variantName: string;
+      requestedQuantity: number;
+      unitPrice: number;
+      previousOrderPrice: number;
+      trackInventory: boolean;
+      availableStock: number;
+    }> = [];
+
+    for (const line of consolidatedLines) {
+      const prod = productMap.get(line.productId);
+      if (!prod || prod.isDeleted) {
+        unavailableItems.push({
+          productId: line.productId,
+          variantId: line.variantId,
+          name: line.name,
+          variantName: line.variantName,
+          requestedQuantity: line.quantity,
+          reason: 'deleted',
+          message: `"${line.name}" has been removed from the catalog.`,
+        });
+        continue;
+      }
+
+      const prodBiz = String(prod.business || '').trim();
+      if (prodBiz !== targetBusinessId) {
+        unavailableItems.push({
+          productId: line.productId,
+          variantId: line.variantId,
+          name: prod.name || line.name,
+          variantName: line.variantName,
+          requestedQuantity: line.quantity,
+          reason: 'merchant_mismatch',
+          message: `"${prod.name || line.name}" no longer belongs to ${targetBusiness.name}.`,
+        });
+        continue;
+      }
+
+      if (!prod.isAvailable) {
+        unavailableItems.push({
+          productId: line.productId,
+          variantId: line.variantId,
+          name: prod.name || line.name,
+          variantName: line.variantName,
+          requestedQuantity: line.quantity,
+          reason: 'product_unavailable',
+          message: `"${prod.name || line.name}" is currently unavailable.`,
+        });
+        continue;
+      }
+
+      const prodHasVariants = Boolean(
+        prod.hasVariants && Array.isArray(prod.variants) && prod.variants.length > 0
+      );
+      if (!line.variantId && prodHasVariants) {
+        unavailableItems.push({
+          productId: line.productId,
+          variantId: null,
+          name: prod.name || line.name,
+          variantName: line.variantName,
+          requestedQuantity: line.quantity,
+          reason: 'variant_required',
+          message: `"${prod.name || line.name}" now requires selecting an option on the store page.`,
+        });
+        continue;
+      }
+
+      if (line.variantId) {
+        const matchedVariant = Array.isArray(prod.variants)
+          ? prod.variants.find((v: any) => String(v._id) === line.variantId)
+          : null;
+        if (!matchedVariant) {
+          unavailableItems.push({
+            productId: line.productId,
+            variantId: line.variantId,
+            name: prod.name || line.name,
+            variantName: line.variantName,
+            requestedQuantity: line.quantity,
+            reason: 'variant_missing',
+            message: `Selected option${line.variantName ? ` (${line.variantName})` : ''} for "${prod.name || line.name}" no longer exists.`,
+          });
+          continue;
+        }
+        if (matchedVariant.isActive === false) {
+          unavailableItems.push({
+            productId: line.productId,
+            variantId: line.variantId,
+            name: prod.name || line.name,
+            variantName: matchedVariant.name || line.variantName,
+            requestedQuantity: line.quantity,
+            reason: 'variant_unavailable',
+            message: `Option "${matchedVariant.name || line.variantName}" for "${prod.name || line.name}" is currently unavailable.`,
+          });
+          continue;
+        }
+      }
+
+      let resolvedPrice: ReturnType<typeof resolveProductOrVariantPricePaise>;
+      try {
+        resolvedPrice = resolveProductOrVariantPricePaise(prod, line.variantId);
+      } catch (priceErr: any) {
+        unavailableItems.push({
+          productId: line.productId,
+          variantId: line.variantId,
+          name: prod.name || line.name,
+          variantName: line.variantName,
+          requestedQuantity: line.quantity,
+          reason: line.variantId ? 'variant_unavailable' : 'product_unavailable',
+          message: priceErr?.message || `"${prod.name || line.name}" is unavailable.`,
+        });
+        continue;
+      }
+
+      const safeStock = Math.max(0, Number(resolvedPrice.availableStock || 0));
+      if (resolvedPrice.trackInventory && safeStock <= 0) {
+        unavailableItems.push({
+          productId: line.productId,
+          variantId: resolvedPrice.matchedVariant ? String(resolvedPrice.matchedVariant._id) : null,
+          name: prod.name || line.name,
+          variantName: resolvedPrice.matchedVariant?.name || line.variantName,
+          requestedQuantity: line.quantity,
+          reason: 'out_of_stock',
+          message: `"${prod.name || line.name}"${resolvedPrice.matchedVariant?.name ? ` (${resolvedPrice.matchedVariant.name})` : ''} is currently out of stock.`,
+        });
+        continue;
+      }
+
+      candidateItems.push({
+        productId: String(prod._id),
+        variantId: resolvedPrice.matchedVariant ? String(resolvedPrice.matchedVariant._id) : null,
+        name: prod.name || line.name,
+        variantName: resolvedPrice.matchedVariant?.name || line.variantName,
+        requestedQuantity: line.quantity,
+        unitPrice: fromPaise(resolvedPrice.unitPricePaise),
+        previousOrderPrice: line.previousOrderPrice,
+        trackInventory: resolvedPrice.trackInventory,
+        availableStock: safeStock,
+      });
+    }
+
+    if (candidateItems.length === 0) {
+      throw new CartError(
+        400,
+        'None of the items from this order are currently available to reorder.',
+        'NO_REORDERABLE_ITEMS',
+        {
+          orderId,
+          orderNumber: order.orderNumber,
+          businessId: targetBusinessId,
+          businessName: targetBusiness.name,
+          addedItems: [],
+          adjustedItems: [],
+          unavailableItems,
+          partialSuccess: false,
+          allUnavailable: true,
+        }
+      );
+    }
+
+    // Ensure cart doc exists before atomic optimistic concurrency updates
+    try {
+      await Cart.updateOne(
+        { customer: params.userId },
+        {
+          $setOnInsert: {
+            _id: new mongoose.Types.ObjectId().toString(),
+            customer: params.userId,
+            businessId: null,
+            businessName: null,
+            couponCode: null,
+            items: [],
+          },
+        },
+        { upsert: true }
+      );
+    } catch (err: any) {
+      if (err?.code !== 11000) throw err;
+    }
+
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const existingCart: any = await Cart.findOne({ customer: params.userId }).lean();
+      const rawExistingItems: ICartItem[] = Array.isArray(existingCart?.items)
+        ? consolidateCartItems(existingCart.items)
+        : [];
+
+      if (rawExistingItems.length > 0 && !replaceCart) {
+        const consistency = await inspectPersistedCartMerchantConsistency(rawExistingItems);
+        if (consistency.hasMultiMerchantConflict) {
+          throw new CartError(
+            409,
+            'Your current cart contains items from multiple stores. Please resolve or clear your cart first.',
+            'LEGACY_MULTI_MERCHANT_CART',
+            { conflictingStores: consistency.conflictingStores }
+          );
+        }
+
+        const activeCartBizId = consistency.storeIds[0] || existingCart.businessId || null;
+        if (activeCartBizId && activeCartBizId !== targetBusinessId) {
+          const activeBiz = consistency.businessMap.get(activeCartBizId);
+          throw new CartError(
+            409,
+            `Your cart already has items from ${activeBiz?.name || existingCart.businessName || 'another store'}. Confirm if you want to clear your current cart and add items from ${targetBusiness.name}.`,
+            'CROSS_MERCHANT_CART_CONFLICT',
+            {
+              currentBusiness: {
+                businessId: activeCartBizId,
+                businessName: activeBiz?.name || existingCart.businessName || 'Another Store',
+                itemCount: rawExistingItems.reduce((s, i) => s + Number(i.quantity || 0), 0),
+              },
+              requestedBusiness: {
+                businessId: targetBusinessId,
+                businessName: targetBusiness.name,
+                orderId,
+                orderNumber: order.orderNumber,
+              },
+              unavailableItems,
+            }
+          );
+        }
+      }
+
+      const nextItems: ICartItem[] = replaceCart ? [] : [...rawExistingItems];
+      const addedItems: ReorderAddedItem[] = [];
+      const adjustedItems: ReorderAdjustedItem[] = [];
+      const runUnavailableItems: ReorderUnavailableItem[] = [...unavailableItems];
+
+      for (const cand of candidateItems) {
+        const existingIdx = nextItems.findIndex(
+          ci =>
+            String(ci.productId) === cand.productId &&
+            String(ci.variantId || '') === String(cand.variantId || '')
+        );
+        const existingQty = existingIdx >= 0 ? Number(nextItems[existingIdx].quantity || 0) : 0;
+        const maxAllowed = cand.trackInventory
+          ? Math.min(MAX_ITEM_QUANTITY, cand.availableStock)
+          : MAX_ITEM_QUANTITY;
+        const remainingCapacity = Math.max(0, maxAllowed - existingQty);
+        const qtyToAdd = Math.min(cand.requestedQuantity, remainingCapacity);
+
+        if (qtyToAdd <= 0) {
+          runUnavailableItems.push({
+            productId: cand.productId,
+            variantId: cand.variantId,
+            name: cand.name,
+            variantName: cand.variantName,
+            requestedQuantity: cand.requestedQuantity,
+            reason: 'insufficient_capacity',
+            message:
+              existingQty > 0
+                ? `"${cand.name}" already has the maximum allowed (${maxAllowed}) unit(s) in your cart.`
+                : `"${cand.name}" cannot be added right now.`,
+          });
+          continue;
+        }
+
+        const finalQty = existingQty + qtyToAdd;
+        if (existingIdx >= 0) {
+          nextItems[existingIdx] = {
+            ...nextItems[existingIdx],
+            businessId: targetBusinessId,
+            quantity: finalQty,
+            // Track latest authoritative live price on write, never historical order price
+            addedUnitPrice: cand.unitPrice,
+          };
+        } else {
+          nextItems.push({
+            productId: cand.productId,
+            variantId: cand.variantId,
+            businessId: targetBusinessId,
+            quantity: finalQty,
+            addedUnitPrice: cand.unitPrice,
+            addedAt: new Date(),
+          });
+        }
+
+        if (qtyToAdd < cand.requestedQuantity) {
+          adjustedItems.push({
+            productId: cand.productId,
+            variantId: cand.variantId,
+            name: cand.name,
+            variantName: cand.variantName,
+            requestedQuantity: cand.requestedQuantity,
+            addedQuantity: qtyToAdd,
+            availableStock: cand.trackInventory ? cand.availableStock : null,
+            message: `Added ${qtyToAdd} of ${cand.requestedQuantity} requested for "${cand.name}"${cand.variantName ? ` (${cand.variantName})` : ''} due to current stock/cart limits.`,
+          });
+        }
+
+        addedItems.push({
+          productId: cand.productId,
+          variantId: cand.variantId,
+          name: cand.name,
+          variantName: cand.variantName,
+          requestedQuantity: cand.requestedQuantity,
+          addedQuantity: qtyToAdd,
+          finalCartQuantity: finalQty,
+          unitPrice: cand.unitPrice,
+          previousOrderPrice: cand.previousOrderPrice,
+          priceChanged: Math.round(cand.unitPrice * 100) !== Math.round(cand.previousOrderPrice * 100),
+        });
+      }
+
+      if (addedItems.length === 0) {
+        throw new CartError(
+          400,
+          'No additional items could be added to your cart from this order.',
+          'NO_REORDERABLE_ITEMS',
+          {
+            orderId,
+            orderNumber: order.orderNumber,
+            businessId: targetBusinessId,
+            businessName: targetBusiness.name,
+            addedItems: [],
+            adjustedItems,
+            unavailableItems: runUnavailableItems,
+            partialSuccess: false,
+            allUnavailable: true,
+          }
+        );
+      }
+
+      const currentVersion = Number(existingCart?.__v ?? 0);
+      // Do NOT copy historical coupons/discounts or delivery charges into the new cart.
+      const nextCoupon = replaceCart ? null : existingCart?.couponCode || null;
+
+      const updated = await Cart.findOneAndUpdate(
+        { customer: params.userId, __v: currentVersion },
+        {
+          $set: {
+            businessId: targetBusinessId,
+            businessName: targetBusiness.name,
+            couponCode: nextCoupon,
+            items: nextItems,
+          },
+          $inc: { __v: 1 },
+        },
+        { returnDocument: 'after' }
+      ).lean();
+
+      if (updated) {
+        const serializedCart = await buildSerializedCartResponse(updated, params.userId);
+        const partialSuccess = runUnavailableItems.length > 0 || adjustedItems.length > 0;
+        const resultPayload = {
+          orderId,
+          orderNumber: order.orderNumber,
+          businessId: targetBusinessId,
+          businessName: targetBusiness.name,
+          addedItems,
+          adjustedItems,
+          unavailableItems: runUnavailableItems,
+          partialSuccess,
+          allUnavailable: false,
+          redirectUrl: '/cart',
+        };
+
+        if (scopedClaimKey) {
+          await OrderIdempotency.updateOne(
+            { _id: `${params.userId}::${scopedClaimKey}`, status: 'in_progress' },
+            { $set: { status: 'completed', resultPayload } }
+          ).catch(() => undefined);
+        }
+
+        return {
+          ...resultPayload,
+          cart: serializedCart,
+          idempotentReplay: false,
+        };
+      }
+    }
+
+    throw new CartError(
+      409,
+      'Your cart was concurrently modified by another tab or request. Please try again.',
+      'CART_CONCURRENCY_CONFLICT'
+    );
+  } catch (err) {
+    if (claimAcquired && scopedClaimKey) {
+      await OrderIdempotency.deleteOne({
+        _id: `${params.userId}::${scopedClaimKey}`,
+        status: 'in_progress',
+      }).catch(() => undefined);
+    }
+    throw err;
+  }
 }

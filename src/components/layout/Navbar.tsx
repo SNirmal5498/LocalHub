@@ -22,6 +22,7 @@ import {
   LogOut,
   ChevronDown,
   CheckCheck,
+  Truck,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -368,6 +369,19 @@ export const Navbar: React.FC = () => {
                     <UserIcon className="w-3.5 h-3.5 text-neutral-500" /> Profile & Settings
                   </Link>
 
+                  {/* Delivery Staff Specific */}
+                  {user.role === 'delivery_person' && (
+                    <div className="border-t border-neutral-100 dark:border-neutral-800 my-1 pt-1">
+                      <Link
+                        to="/delivery/orders"
+                        onClick={() => setUserDropdownOpen(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-amber-600 dark:text-amber-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                      >
+                        <Truck className="w-3.5 h-3.5" /> Delivery Portal
+                      </Link>
+                    </div>
+                  )}
+
                   {/* Customer Onboarding Link */}
                   {user.role === 'customer' && (
                     <div className="border-t border-neutral-100 dark:border-neutral-800 my-1 pt-1">
@@ -520,6 +534,11 @@ export const Navbar: React.FC = () => {
                 <Link to="/customer/profile" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                   Profile & Addresses
                 </Link>
+                {user.role === 'delivery_person' && (
+                  <Link to="/delivery/orders" className="px-3 py-2 rounded-xl text-sm font-semibold text-amber-600 dark:text-amber-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2">
+                    <Truck className="w-4 h-4" /> Delivery Portal
+                  </Link>
+                )}
               </>
             )}
             {!user && recentCount > 0 && (

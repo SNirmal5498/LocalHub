@@ -17,6 +17,7 @@ import {
 } from '../db/db.js';
 import { getJwtSecret } from '../middleware/auth.js';
 import orderRoutes from '../routes/order.routes.js';
+import { setEmailTransportForTesting } from '../services/email.service.js';
 
 async function runTransitionTests() {
   const runId = `test-transitions-${Date.now()}`;
@@ -184,8 +185,14 @@ async function runTransitionTests() {
       assert.equal(dbDelivery?.statusHistory?.[1].reason, 'Confirmed stock in kitchen');
     }
 
-    // 5. Valid pickup completion: Pending -> Accepted -> Preparing -> Ready -> Completed (and Out for Delivery blocked)
+    // 5. Valid pickup completion: Pending -> Accepted -> Preparing -> Ready -> Completed (with verified Pickup OTP; Out for Delivery blocked)
     {
+      let pickupOtp = '';
+      setEmailTransportForTesting(async payload => {
+        const m = payload.text.match(/\b(\d{6})\b/);
+        if (m) pickupOtp = m[1];
+        return { sent: true, configured: true, provider: 'custom' };
+      });
       for (const s of ['Accepted', 'Preparing', 'Ready']) {
         const res = await requestJson(`/${pickupOrder._id}/status`, 'PUT', merchant1.token, { status: s });
         assert.equal(res.status, 200);
@@ -198,6 +205,7 @@ async function runTransitionTests() {
 
       const pickupDone = await requestJson(`/${pickupOrder._id}/status`, 'PUT', merchant1.token, {
         status: 'Completed',
+        otp: pickupOtp,
       });
       assert.equal(pickupDone.status, 200);
       assert.equal(pickupDone.body.data.orderStatus, 'Completed');
@@ -375,6 +383,7 @@ async function runTransitionTests() {
 
     console.log('\nALL 14 ORDER STATUS TRANSITION & PAYMENT INTEGRITY TESTS PASSED SUCCESSFULLY.');
   } finally {
+    setEmailTransportForTesting(null);
     if (server) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }

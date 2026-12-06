@@ -21,6 +21,7 @@ import { getJwtSecret } from '../middleware/auth.js';
 import analyticsRoutes from '../routes/analytics.routes.js';
 import notificationRoutes from '../routes/notification.routes.js';
 import orderRoutes from '../routes/order.routes.js';
+import { setEmailTransportForTesting } from '../services/email.service.js';
 
 async function runMerchantDashboardTests() {
   const runId = `test-merch-dash-${Date.now()}`;
@@ -237,12 +238,23 @@ async function runMerchantDashboardTests() {
 
     // 3. Orders across statuses & payment outcomes + low-stock trigger
     const advanceAndComplete = async (orderId: string, deliveryType: 'delivery' | 'pickup') => {
+      let lastPickupOtp = '';
+      setEmailTransportForTesting(async payload => {
+        const m = payload.text.match(/\b(\d{6})\b/);
+        if (m) lastPickupOtp = m[1];
+        return { sent: true, configured: true, provider: 'custom' };
+      });
       const steps =
         deliveryType === 'delivery'
           ? ['Accepted', 'Preparing', 'Ready', 'Out for Delivery', 'Completed']
           : ['Accepted', 'Preparing', 'Ready', 'Completed'];
       for (const s of steps) {
-        const res = await requestJson(`/orders/${orderId}/status`, 'PUT', merchantA.token, { status: s });
+        const res = await requestJson(
+          `/orders/${orderId}/status`,
+          'PUT',
+          merchantA.token,
+          deliveryType === 'pickup' && s === 'Completed' ? { status: s, otp: lastPickupOtp } : { status: s }
+        );
         assert.equal(res.status, 200, `Failed moving order ${orderId} to ${s}: ${res.body.message}`);
       }
     };
@@ -539,6 +551,7 @@ async function runMerchantDashboardTests() {
     console.log('PASS [12-14]: Paginated privacy-safe recent orders and low-stock/order notifications passed');
     console.log('\nALL MERCHANT DASHBOARD & ANALYTICS TESTS PASSED SUCCESSFULLY.');
   } finally {
+    setEmailTransportForTesting(null);
     if (server) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }

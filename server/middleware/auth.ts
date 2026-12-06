@@ -32,6 +32,7 @@ export interface AuthRequest extends Request {
     _id: string;
     email: string;
     role: AppRole;
+    assignedBusiness?: string | null;
     status: 'active' | 'suspended' | 'disabled';
     name: string;
     favorites?: string[];
@@ -92,6 +93,7 @@ export async function authenticateToken(req: AuthRequest, res: Response, next: N
       _id: String(user._id),
       email: user.email,
       role: user.role,
+      assignedBusiness: user.assignedBusiness ? String(user.assignedBusiness) : null,
       status: accountStatus,
       name: user.name,
       favorites: user.favorites || [],

@@ -20,6 +20,7 @@ import { getJwtSecret } from '../middleware/auth.js';
 import notificationRoutes from '../routes/notification.routes.js';
 import orderRoutes from '../routes/order.routes.js';
 import productRoutes from '../routes/product.routes.js';
+import { setEmailTransportForTesting } from '../services/email.service.js';
 
 async function runMerchantOrderManagementTests() {
   const runId = `MOM-${Date.now()}`;
@@ -313,6 +314,12 @@ async function runMerchantOrderManagementTests() {
       assert.equal(progPickup.status, 200);
       assert.equal(progPickup.body.data.statusHistory.slice(-1)[0].reason, 'Sealed in paper bag #4');
 
+      let pickupOtp = '';
+      setEmailTransportForTesting(async payload => {
+        const m = payload.text.match(/\b(\d{6})\b/);
+        if (m) pickupOtp = m[1];
+        return { sent: true, configured: true, provider: 'custom' };
+      });
       await requestJson(`/orders/${oPickup._id}/status`, 'PUT', merchantA.token, { status: 'Ready' });
       const pickupOutInvalid = await requestJson(`/orders/${oPickup._id}/status`, 'PUT', merchantA.token, {
         status: 'Out for Delivery',
@@ -321,6 +328,7 @@ async function runMerchantOrderManagementTests() {
 
       const completePickup = await requestJson(`/orders/${oPickup._id}/status`, 'PUT', merchantA.token, {
         status: 'Completed',
+        otp: pickupOtp,
       });
       assert.equal(completePickup.status, 200);
       assert.equal(completePickup.body.data.paymentStatus, 'pending', 'Completion must not mark unpaid order paid');
@@ -466,6 +474,7 @@ async function runMerchantOrderManagementTests() {
 
     console.log('ALL MERCHANT ORDER MANAGEMENT TESTS PASSED!');
   } finally {
+    setEmailTransportForTesting(null);
     if (server) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }

@@ -78,22 +78,41 @@ export interface IBusiness {
   rating: number;
   reviewCount: number;
   deliveryAvailable: boolean;
+  deliveryInstructions?: string;
   pickupAvailable: boolean;
+  pickupInstructions?: string;
   minOrderAmount: number;
   minOrderAmountPaise?: number;
   deliveryConfig?: {
     enforceZones?: boolean;
     defaultDeliveryFee?: number;
     freeDeliveryThreshold?: number | null;
-    estimatedTimeMin?: number;
-    estimatedTimeMax?: number;
+    estimatedTimeMin?: number | null;
+    estimatedTimeMax?: number | null;
+    thirdPartyDeliveryEnabled?: boolean;
   };
   commissionRate?: number | null;
+  paymentSettings?: {
+    codEnabled?: boolean;
+    payAtStoreEnabled?: boolean;
+    allowCodWithThirdParty?: boolean;
+    maxCodOrderAmount?: number | null;
+    codInstructions?: string;
+    payAtStoreInstructions?: string;
+  };
   settlementConfig?: {
     scheduleLabel?: string;
     minimumPayoutAmount?: number;
+    settlementFrequency?: 'inherit' | 'manual' | 'daily' | 'weekly' | 'biweekly' | 'monthly';
+    holdPeriodDays?: number | null;
     payoutMethodStatus?: 'not_configured' | 'pending_verification' | 'verified';
     payoutAccountSummary?: string;
+    accountHolderName?: string;
+    maskedAccountNumber?: string;
+    bankName?: string;
+    linkedAccountId?: string;
+    linkedAccountStatus?: 'not_configured' | 'pending_verification' | 'verified' | 'rejected';
+    routeEligible?: boolean;
   };
   contactVisibility?: {
     showPhone?: boolean;
@@ -186,26 +205,53 @@ const BusinessSchema = new Schema<IBusiness>({
   rating: { type: Number, default: 0 },
   reviewCount: { type: Number, default: 0 },
   deliveryAvailable: { type: Boolean, default: true },
+  deliveryInstructions: { type: String, default: '' },
   pickupAvailable: { type: Boolean, default: true },
+  pickupInstructions: { type: String, default: '' },
   minOrderAmount: { type: Number, default: 0, min: 0 },
   minOrderAmountPaise: { type: Number, default: 0, min: 0 },
   deliveryConfig: {
     enforceZones: { type: Boolean, default: false },
     defaultDeliveryFee: { type: Number, default: 0, min: 0 },
     freeDeliveryThreshold: { type: Number, default: null },
-    estimatedTimeMin: { type: Number, default: 30, min: 5 },
-    estimatedTimeMax: { type: Number, default: 45, min: 5 },
+    estimatedTimeMin: { type: Number, default: null, min: 5, max: 1440 },
+    estimatedTimeMax: { type: Number, default: null, min: 5, max: 1440 },
+    thirdPartyDeliveryEnabled: { type: Boolean, default: false },
   },
   commissionRate: { type: Number, default: null, min: 0, max: 100 },
+  paymentSettings: {
+    codEnabled: { type: Boolean, default: true },
+    payAtStoreEnabled: { type: Boolean, default: true },
+    allowCodWithThirdParty: { type: Boolean, default: true },
+    maxCodOrderAmount: { type: Number, default: null, min: 0 },
+    codInstructions: { type: String, default: '', trim: true },
+    payAtStoreInstructions: { type: String, default: '', trim: true },
+  },
   settlementConfig: {
     scheduleLabel: { type: String, default: 'Manual Admin Settlement' },
     minimumPayoutAmount: { type: Number, default: 0, min: 0 },
+    settlementFrequency: {
+      type: String,
+      enum: ['inherit', 'manual', 'daily', 'weekly', 'biweekly', 'monthly'],
+      default: 'inherit',
+    },
+    holdPeriodDays: { type: Number, default: null, min: 0, max: 365 },
     payoutMethodStatus: {
       type: String,
       enum: ['not_configured', 'pending_verification', 'verified'],
       default: 'not_configured',
     },
     payoutAccountSummary: { type: String, default: '' },
+    accountHolderName: { type: String, default: '', trim: true },
+    maskedAccountNumber: { type: String, default: '', trim: true },
+    bankName: { type: String, default: '', trim: true },
+    linkedAccountId: { type: String, default: '', trim: true, select: false },
+    linkedAccountStatus: {
+      type: String,
+      enum: ['not_configured', 'pending_verification', 'verified', 'rejected'],
+      default: 'not_configured',
+    },
+    routeEligible: { type: Boolean, default: false },
   },
   contactVisibility: {
     showPhone: { type: Boolean, default: true },

@@ -18,6 +18,7 @@ import {
 import { getJwtSecret } from '../middleware/auth.js';
 import adminRoutes from '../routes/admin.routes.js';
 import orderRoutes from '../routes/order.routes.js';
+import { setEmailTransportForTesting } from '../services/email.service.js';
 
 async function runAuthorizationTests() {
   const runId = `test-authz-${Date.now()}`;
@@ -136,12 +137,18 @@ async function runAuthorizationTests() {
 
     // 1 & 12. Merchant updates an order belonging to their own business (full workflow Pending -> Accepted -> Preparing -> Ready -> Completed)
     {
+      let capturedPickupOtp = '';
+      setEmailTransportForTesting(async payload => {
+        const m = payload.text.match(/\b(\d{6})\b/);
+        if (m) capturedPickupOtp = m[1];
+        return { sent: true, configured: true, provider: 'custom' };
+      });
       for (const nextStatus of ['Accepted', 'Preparing', 'Ready', 'Completed']) {
         const res = await requestJson(
           `${ordersBase}/${orderMain._id}/status`,
           'PUT',
           merchant1.token,
-          { status: nextStatus }
+          nextStatus === 'Completed' ? { status: nextStatus, otp: capturedPickupOtp } : { status: nextStatus }
         );
         assert.equal(res.status, 200, `Expected 200 for ${nextStatus}, got ${res.status}: ${res.body.message}`);
         assert.equal(res.body.data.orderStatus, nextStatus);
@@ -343,6 +350,7 @@ async function runAuthorizationTests() {
 
     console.log('\nALL 12 AUTHORIZATION & STATUS TRANSITION TESTS PASSED SUCCESSFULLY.');
   } finally {
+    setEmailTransportForTesting(null);
     if (server) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }

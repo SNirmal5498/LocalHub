@@ -142,6 +142,7 @@ interface CartContextType {
   acknowledgePriceChanges: () => void;
   removeUnavailableItems: () => Promise<void>;
   syncCartFromBackendQuote: (quote: CheckoutQuoteResult) => void;
+  applyServerCartFromReorder: (serverCart: any) => void;
   revalidateCartDiscounts: () => Promise<CartValidationResult | null>;
   refreshCartFromServer: () => Promise<void>;
   total: number;
@@ -162,6 +163,14 @@ interface CartContextType {
   ) => Promise<{ success: boolean; message?: string }>;
   removeFromCart: (itemKey: string) => void;
   clearCart: () => void;
+  getCartMutationEpoch: () => number;
+  completeOrderCartClearance: (params: {
+    orderedItems: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+    orderBusinessId: string;
+    submitEpoch: number;
+    updatedServerCart?: any;
+    idempotentReplay?: boolean;
+  }) => void;
   applyCoupon: (code: string) => Promise<{ success: boolean; message?: string; discount?: number }>;
   removeCoupon: () => void;
 }
@@ -221,6 +230,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isCartOpen, setIsCartOpen] = useState(false);
 
   const hasSyncedSessionRef = useRef<string | null>(null);
+  const cartMutationEpochRef = useRef<number>(0);
+
+  const bumpCartMutationEpoch = () => {
+    cartMutationEpochRef.current += 1;
+  };
+  const getCartMutationEpoch = useCallback(() => cartMutationEpochRef.current, []);
 
   const clearCouponWarning = () => setCouponWarning(null);
   const clearSwitchFeedback = () => setSwitchFeedback(null);
@@ -606,6 +621,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const removeUnavailableItems = async () => {
+    bumpCartMutationEpoch();
     const badKeys = new Set(
       unavailableItems
         .filter(u => (u.availableStock ?? 0) <= 0 || u.reason !== 'insufficient_stock')
@@ -697,6 +713,14 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPriceChanges([]);
   };
 
+  const applyServerCartFromReorder = useCallback(
+    (serverCart: any) => {
+      bumpCartMutationEpoch();
+      applyServerCartPayload(serverCart);
+    },
+    [applyServerCartPayload]
+  );
+
   const totalPaise = Math.max(
     0,
     toPaiseClient(subtotal) - toPaiseClient(discount) + toPaiseClient(taxAmount)
@@ -711,6 +735,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     variant?: ProductVariant | null
   ) => {
     setCartError(null);
+    bumpCartMutationEpoch();
     if (
       typeof quantity !== 'number' ||
       !Number.isFinite(quantity) ||
@@ -802,6 +827,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const targetKey = getCartItemKey(product._id, normalizedVariant?._id);
+    bumpCartMutationEpoch();
     const existing = items.find(
       item => getCartItemKey(item.product._id, item.variant?._id) === targetKey
     );
@@ -900,6 +926,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, message: 'No pending store switch.' };
     }
     const pending = pendingStoreConflict;
+    bumpCartMutationEpoch();
     const unitPrice = getCartItemUnitPrice({
       product: pending.product,
       variant: pending.variant,
@@ -950,6 +977,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const resolveMultiMerchantConflict = async (keepBusinessIdOrClear: string) => {
+    bumpCartMutationEpoch();
     if (isAuthenticated) {
       const res = await api.resolveCartConflict(
         keepBusinessIdOrClear === 'clear'
@@ -997,6 +1025,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     quantity: number
   ): Promise<{ success: boolean; message?: string }> => {
     setCartError(null);
+    bumpCartMutationEpoch();
     if (
       typeof quantity !== 'number' ||
       !Number.isFinite(quantity) ||
@@ -1094,6 +1123,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const removeFromCart = (itemKey: string) => {
+    bumpCartMutationEpoch();
     const targetItem = items.find(
       item => getCartItemKey(item.product._id, item.variant?._id) === itemKey
     );
@@ -1117,6 +1147,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const clearCart = () => {
+    bumpCartMutationEpoch();
     setItems([]);
     setBusinessId(null);
     setBusinessName(null);
@@ -1143,7 +1174,77 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const completeOrderCartClearance = (params: {
+    orderedItems: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+    orderBusinessId: string;
+    submitEpoch: number;
+    updatedServerCart?: any;
+    idempotentReplay?: boolean;
+  }) => {
+    const mutatedSinceSubmit = cartMutationEpochRef.current !== params.submitEpoch;
+
+    // Never allow a replayed or slow checkout response to wipe newly added items or switched-store carts.
+    if (params.idempotentReplay && mutatedSinceSubmit) {
+      return;
+    }
+
+    if (!mutatedSinceSubmit && params.updatedServerCart && typeof params.updatedServerCart === 'object') {
+      applyServerCartPayload(params.updatedServerCart);
+      return;
+    }
+
+    const activeBiz = String(businessId || '').trim();
+    const targetBiz = String(params.orderBusinessId || '').trim();
+    if (activeBiz && targetBiz && activeBiz !== targetBiz) {
+      return;
+    }
+
+    const subtractMap = new Map<string, number>();
+    for (const oi of params.orderedItems) {
+      const k = getCartItemKey(oi.productId, oi.variantId);
+      subtractMap.set(k, (subtractMap.get(k) || 0) + Math.max(0, Number(oi.quantity || 0)));
+    }
+
+    setItems(prev => {
+      const next: CartItem[] = [];
+      for (const item of prev) {
+        const itemBiz = String(item.product?.business || '').trim();
+        if (targetBiz && itemBiz && itemBiz !== targetBiz) {
+          next.push(item);
+          continue;
+        }
+        const k = getCartItemKey(item.product._id, item.variant?._id);
+        const sub = subtractMap.get(k) || 0;
+        if (sub > 0) {
+          const consumed = Math.min(item.quantity, sub);
+          const remainingQty = item.quantity - consumed;
+          subtractMap.set(k, sub - consumed);
+          if (remainingQty > 0) {
+            next.push({ ...item, quantity: remainingQty });
+          }
+        } else {
+          next.push(item);
+        }
+      }
+      return next;
+    });
+
+    if (!mutatedSinceSubmit) {
+      setCouponCode(null);
+      setDiscount(0);
+      setAppliedOfferTitle(null);
+      setCouponWarning(null);
+      localStorage.removeItem('localhub_cart_coupon');
+      localStorage.removeItem('localhub_cart_discount');
+      localStorage.removeItem('localhub_cart_offer_title');
+    }
+
+    setPriceChanges([]);
+    setUnavailableItems([]);
+  };
+
   const applyCoupon = async (code: string) => {
+    bumpCartMutationEpoch();
     if (!businessId || items.length === 0) {
       return { success: false, message: 'Add items to your cart first.' };
     }
@@ -1179,6 +1280,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const removeCoupon = () => {
+    bumpCartMutationEpoch();
     setCouponCode(null);
     setDiscount(0);
     setAppliedOfferTitle(null);
@@ -1221,6 +1323,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         acknowledgePriceChanges,
         removeUnavailableItems,
         syncCartFromBackendQuote,
+        applyServerCartFromReorder,
         revalidateCartDiscounts,
         refreshCartFromServer,
         total,
@@ -1233,6 +1336,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateQuantity,
         removeFromCart,
         clearCart,
+        getCartMutationEpoch,
+        completeOrderCartClearance,
         applyCoupon,
         removeCoupon,
       }}

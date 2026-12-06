@@ -10,8 +10,55 @@ import {
 import {
   createAdminSettlementBatch,
   EarningsError,
+  exportAdminSettlementsCsv,
+  getAdminCommissionConfigOverview,
+  getAdminCommissionDashboard,
+  getAdminMerchantPayableBalances,
+  getAdminSettlementConfigOverview,
+  getAdminSettlementDetail,
+  getAdminSettlementsDashboard,
+  initiateAdminSettlementPayout,
+  reconcileAdminSettlement,
+  retryAdminFailedSettlement,
+  reviewAdminSettlement,
+  sanitizeSettlementConfigForViewer,
+  simulateMockSettlementOutcome,
+  syncAdminSettlementPayoutStatus,
+  updateAdminCategoryCommission,
+  updateAdminCommissionConfig,
+  updateAdminSettlementConfig,
   updateAdminSettlementStatus,
 } from '../services/earnings.service.js';
+import crypto from 'node:crypto';
+import {
+  getActivePaymentProviderAdapter,
+  resolveConfiguredPaymentProviderMode,
+  resolveWebhookSecretEnv,
+} from '../services/paymentProvider/registry.js';
+import {
+  handleOnlinePaymentWebhook,
+  PaymentError,
+  reconcileOrderPaymentStatus,
+  resolveOrderPaymentDiscrepancy,
+} from '../services/payment.service.js';
+import {
+  CancellationRefundError,
+  getAdminRefundsList,
+  processVerifiedRefundRequest,
+  reviewRefundRequest,
+  syncAdminRefundStatusFromProvider,
+} from '../services/cancellationRefund.service.js';
+import { MockPaymentProviderAdapter } from '../services/paymentProvider/adapters/mock.adapter.js';
+import { serializeRefundForCaller } from '../services/paymentProvider/helpers.js';
+import { sanitizeOrderForCaller } from '../services/pickupOtp.service.js';
+import {
+  DocumentServiceError,
+  generateAndRecordPdfForDocument,
+  getAdminDocumentConfig,
+  retryAdminDocumentGeneration,
+  searchAdminFinancialDocuments,
+  updateAdminDocumentConfig,
+} from '../services/document.service.js';
 
 const router = Router();
 
@@ -183,20 +230,20 @@ router.get('/businesses', async (req: AuthRequest, res: Response) => {
     let enriched = businesses
       .filter((b: any) => !b.isDeleted)
       .map((b: any) => {
-      const obj = typeof b.toObject === 'function' ? b.toObject() : { ...b };
-      const ownerUser = userMap.get(obj.owner);
-      const stats = orderStatsMap.get(obj._id) || { orderCount: 0, gmv: 0 };
-      return {
-        ...obj,
-        orderCount: stats.orderCount,
-        totalRevenue: Number(stats.gmv.toFixed(2)),
-        ownerDetails: ownerUser ? {
-          name: ownerUser.name,
-          email: ownerUser.email,
-          phone: ownerUser.phone,
-        } : null,
-      };
-    });
+        const obj = typeof b.toObject === 'function' ? b.toObject() : { ...b };
+        const ownerUser = userMap.get(obj.owner);
+        const stats = orderStatsMap.get(obj._id) || { orderCount: 0, gmv: 0 };
+        return {
+          ...obj,
+          orderCount: stats.orderCount,
+          totalRevenue: Number(stats.gmv.toFixed(2)),
+          ownerDetails: ownerUser ? {
+            name: ownerUser.name,
+            email: ownerUser.email,
+            phone: ownerUser.phone,
+          } : null,
+        };
+      });
 
     // Apply filtering
     if (status && status !== 'all') {
@@ -245,13 +292,13 @@ router.get('/businesses/:id', async (req: AuthRequest, res: Response) => {
         ...obj,
         ownerDetails: ownerUser
           ? {
-              _id: String(ownerUser._id),
-              name: ownerUser.name,
-              email: ownerUser.email,
-              phone: ownerUser.phone,
-              role: ownerUser.role,
-              status: ownerUser.status || 'active',
-            }
+            _id: String(ownerUser._id),
+            name: ownerUser.name,
+            email: ownerUser.email,
+            phone: ownerUser.phone,
+            role: ownerUser.role,
+            status: ownerUser.status || 'active',
+          }
           : null,
       },
     });
@@ -442,7 +489,7 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
     }
 
-    const allowedRoles = ['customer', 'owner', 'business_owner', 'admin', 'superadmin'];
+    const allowedRoles = ['customer', 'owner', 'business_owner', 'delivery_person', 'admin', 'superadmin'];
     const assignedRole = role ? String(role) : 'customer';
     if (!allowedRoles.includes(assignedRole)) {
       return res.status(400).json({ success: false, message: 'Invalid role specified.' });
@@ -453,6 +500,23 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
         success: false,
         message: 'Forbidden. Only a SuperAdmin can create admin or superadmin accounts.',
       });
+    }
+
+    const cleanAssignedBusiness =
+      assignedRole === 'delivery_person' && typeof req.body?.assignedBusiness === 'string'
+        ? req.body.assignedBusiness.trim()
+        : null;
+    if (assignedRole === 'delivery_person' && !cleanAssignedBusiness) {
+      return res.status(400).json({
+        success: false,
+        message: 'A delivery_person account must specify an assignedBusiness ID.',
+      });
+    }
+    if (cleanAssignedBusiness) {
+      const targetBiz = await Business.findById(cleanAssignedBusiness);
+      if (!targetBiz || targetBiz.isDeleted) {
+        return res.status(404).json({ success: false, message: 'Assigned business not found.' });
+      }
     }
 
     const cleanEmail = email.toLowerCase().trim();
@@ -467,6 +531,7 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
       email: cleanEmail,
       phone: (phone || '').trim(),
       role: assignedRole,
+      assignedBusiness: cleanAssignedBusiness,
       password: hashedPassword,
     });
 
@@ -503,7 +568,7 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       });
     }
 
-    if (role !== undefined && !['customer', 'owner', 'business_owner', 'admin', 'superadmin'].includes(role)) {
+    if (role !== undefined && !['customer', 'owner', 'business_owner', 'delivery_person', 'admin', 'superadmin'].includes(role)) {
       return res.status(400).json({ success: false, message: 'Invalid role specified.' });
     }
 
@@ -624,12 +689,41 @@ router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
 // -------------------------------------------------------------
 router.get('/orders', async (req: AuthRequest, res: Response) => {
   try {
-    const { q, status, range } = req.query;
+    const {
+      q,
+      status,
+      range,
+      startDate: rawStartDate,
+      endDate: rawEndDate,
+      businessId,
+      cancellationStatus,
+      refundStatus,
+      deliveryIssue,
+      deliveryFailureStatus,
+      paymentIssue,
+      paymentStatus,
+      paymentMethod,
+      collectionStatus,
+    } = req.query;
 
     let orders = await Order.find().sort({ createdAt: -1 });
+    const allBusinesses = await Business.find({ isDeleted: { $ne: true } })
+      .select('name')
+      .sort({ name: 1 })
+      .lean();
 
-    if (status && status !== 'all') {
-      orders = orders.filter(o => o.orderStatus === status);
+    const deriveOfflineCollectionStatus = (o: any): string | null => {
+      if (o.paymentMethod !== 'cod' && o.paymentMethod !== 'pay_at_store') return null;
+      if (o.offlinePayment?.collectionStatus) return String(o.offlinePayment.collectionStatus);
+      if (o.paymentStatus === 'paid') return 'collection_confirmed';
+      if (o.paymentStatus === 'refunded') return 'refunded';
+      if (o.paymentStatus === 'failed') return 'failed';
+      if (o.orderStatus === 'Cancelled' || o.orderStatus === 'Rejected') return 'cancelled';
+      return 'pending_collection';
+    };
+
+    if (typeof businessId === 'string' && businessId.trim() && businessId !== 'all') {
+      orders = orders.filter(o => String(o.business) === businessId.trim());
     }
 
     if (range && range !== 'all') {
@@ -647,20 +741,459 @@ router.get('/orders', async (req: AuthRequest, res: Response) => {
       }
     }
 
+    if (typeof rawStartDate === 'string' && rawStartDate.trim()) {
+      const s = new Date(rawStartDate.trim());
+      if (!Number.isNaN(s.getTime())) {
+        orders = orders.filter(o => new Date(o.createdAt) >= s);
+      }
+    }
+
+    if (typeof rawEndDate === 'string' && rawEndDate.trim()) {
+      const e = new Date(`${rawEndDate.trim()}T23:59:59.999Z`);
+      if (!Number.isNaN(e.getTime())) {
+        orders = orders.filter(o => new Date(o.createdAt) <= e);
+      }
+    }
+
+    // Compute accurate verified offline vs pending collection KPIs over the scoped store/date window
+    // Never includes unpaid, failed, or cancelled orders in collected revenue!
+    let codOrdersCount = 0;
+    let payAtStoreOrdersCount = 0;
+    let pendingCodCollectionCount = 0;
+    let pendingCodCollectionPaise = 0;
+    let pendingPayAtStoreCollectionCount = 0;
+    let pendingPayAtStoreCollectionPaise = 0;
+    let collectedCodPaise = 0;
+    let collectedPayAtStorePaise = 0;
+    let failedOrDisputedOfflineCount = 0;
+
+    for (const o of orders) {
+      const method = String(o.paymentMethod || '');
+      if (method !== 'cod' && method !== 'pay_at_store') continue;
+      const amtPaise = Math.round(Number(o.totalAmount || 0) * 100);
+      const colStatus = deriveOfflineCollectionStatus(o);
+      if (method === 'cod') codOrdersCount += 1;
+      else payAtStoreOrdersCount += 1;
+
+      if (o.paymentStatus === 'paid' || o.paymentStatus === 'refunded') {
+        const collectedValPaise = Math.round(
+          Number(o.offlinePayment?.collectedAmount || o.capturedAmount || o.totalAmount || 0) * 100
+        );
+        if (method === 'cod') collectedCodPaise += collectedValPaise;
+        else collectedPayAtStorePaise += collectedValPaise;
+      } else if (
+        o.paymentStatus === 'pending' &&
+        o.orderStatus !== 'Cancelled' &&
+        o.orderStatus !== 'Rejected' &&
+        colStatus === 'pending_collection'
+      ) {
+        if (method === 'cod') {
+          pendingCodCollectionCount += 1;
+          pendingCodCollectionPaise += amtPaise;
+        } else {
+          pendingPayAtStoreCollectionCount += 1;
+          pendingPayAtStoreCollectionPaise += amtPaise;
+        }
+      }
+
+      if (o.paymentStatus === 'failed' || Boolean(o.offlinePayment?.issueReported)) {
+        failedOrDisputedOfflineCount += 1;
+      }
+    }
+
+    if (status && status !== 'all') {
+      orders = orders.filter(o => o.orderStatus === status);
+    }
+
+    if (typeof paymentMethod === 'string' && paymentMethod.trim() && paymentMethod !== 'all') {
+      orders = orders.filter(o => String(o.paymentMethod || '') === paymentMethod.trim().toLowerCase());
+    }
+
+    if (typeof paymentStatus === 'string' && paymentStatus.trim() && paymentStatus !== 'all') {
+      orders = orders.filter(o => o.paymentStatus === paymentStatus.trim());
+    }
+
+    if (typeof collectionStatus === 'string' && collectionStatus.trim() && collectionStatus !== 'all') {
+      if (collectionStatus.trim() === 'disputed') {
+        orders = orders.filter(
+          o =>
+            (o.paymentMethod === 'cod' || o.paymentMethod === 'pay_at_store') &&
+            (o.paymentStatus === 'failed' || Boolean(o.offlinePayment?.issueReported))
+        );
+      } else {
+        orders = orders.filter(o => deriveOfflineCollectionStatus(o) === collectionStatus.trim());
+      }
+    }
+
+    if (paymentIssue === 'true') {
+      orders = orders.filter(
+        o =>
+          (o.paymentMethod === 'online' &&
+            (o.paymentStatus === 'failed' ||
+              (o.paymentGateway?.reconciliationState &&
+                o.paymentGateway.reconciliationState !== 'none') ||
+              [
+                'failed',
+                'expired',
+                'cancelled',
+                'authorized',
+                'processing',
+                'verification_required',
+              ].includes(String(o.paymentGateway?.status || '')))) ||
+          ((o.paymentMethod === 'cod' || o.paymentMethod === 'pay_at_store') &&
+            (o.paymentStatus === 'failed' || Boolean(o.offlinePayment?.issueReported)))
+      );
+    }
+
+    if (typeof cancellationStatus === 'string' && cancellationStatus.trim() && cancellationStatus !== 'all') {
+      orders = orders.filter(o => o.cancellationRequest?.status === cancellationStatus.trim());
+    }
+
+    if (typeof refundStatus === 'string' && refundStatus.trim() && refundStatus !== 'all') {
+      orders = orders.filter(o => o.refundRequest?.status === refundStatus.trim());
+    }
+
+    if (deliveryIssue === 'true' || deliveryIssue === 'active') {
+      orders = orders.filter(
+        o =>
+          o.deliveryFailure?.status &&
+          ['delayed', 'temporary_failure', 'retry_scheduled', 'final_failure', 'cancelled'].includes(
+            String(o.deliveryFailure.status)
+          )
+      );
+    } else if (
+      typeof deliveryFailureStatus === 'string' &&
+      deliveryFailureStatus.trim() &&
+      deliveryFailureStatus !== 'all'
+    ) {
+      orders = orders.filter(o => o.deliveryFailure?.status === deliveryFailureStatus.trim());
+    }
+
     if (q) {
       const queryStr = String(q).toLowerCase().trim();
       orders = orders.filter(o =>
         (o.orderNumber || '').toLowerCase().includes(queryStr) ||
         (o.customerName || '').toLowerCase().includes(queryStr) ||
-        (o.businessName || '').toLowerCase().includes(queryStr)
+        (o.businessName || '').toLowerCase().includes(queryStr) ||
+        (o.paymentReference || '').toLowerCase().includes(queryStr) ||
+        (o.offlinePayment?.collectorName || '').toLowerCase().includes(queryStr)
       );
     }
 
     return res.json({
       success: true,
-      data: orders,
+      summary: {
+        codOrdersCount,
+        payAtStoreOrdersCount,
+        pendingCodCollectionCount,
+        pendingCodCollectionAmount: Number((pendingCodCollectionPaise / 100).toFixed(2)),
+        pendingPayAtStoreCollectionCount,
+        pendingPayAtStoreCollectionAmount: Number((pendingPayAtStoreCollectionPaise / 100).toFixed(2)),
+        totalPendingOfflineCollectionAmount: Number(
+          ((pendingCodCollectionPaise + pendingPayAtStoreCollectionPaise) / 100).toFixed(2)
+        ),
+        collectedCodAmount: Number((collectedCodPaise / 100).toFixed(2)),
+        collectedPayAtStoreAmount: Number((collectedPayAtStorePaise / 100).toFixed(2)),
+        totalCollectedOfflineAmount: Number(
+          ((collectedCodPaise + collectedPayAtStorePaise) / 100).toFixed(2)
+        ),
+        failedOrDisputedOfflineCount,
+        businesses: allBusinesses.map((b: any) => ({ _id: String(b._id), name: b.name })),
+      },
+      data: orders.map(o => sanitizeOrderForCaller(o, 'admin')),
     });
   } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/orders/:id/payment-reconcile', async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await reconcileOrderPaymentStatus({
+      orderId: req.params.id,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      providerPaymentId:
+        typeof req.body?.providerPaymentId === 'string'
+          ? req.body.providerPaymentId.trim()
+          : undefined,
+    });
+    return res.json({
+      success: true,
+      reconciled: result.reconciled,
+      alreadySettled: result.alreadySettled,
+      outcome: result.outcome,
+      message: result.message,
+      data: sanitizeOrderForCaller(result.order, 'admin'),
+    });
+  } catch (error: any) {
+    if (error instanceof PaymentError) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/orders/:id/payment-resolve', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await resolveOrderPaymentDiscrepancy({
+      orderId: req.params.id,
+      adminId: String(req.user!._id),
+      adminRole: req.user!.role,
+      action: req.body?.action,
+      reason: req.body?.reason,
+    });
+    return res.json({
+      success: true,
+      message: 'Administrative payment resolution applied cleanly.',
+      data: sanitizeOrderForCaller(updated, 'admin'),
+    });
+  } catch (error: any) {
+    if (error instanceof PaymentError) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 4B. Platform Refund Management (Admin-Only)
+// -------------------------------------------------------------
+router.get('/refunds', async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await getAdminRefundsList({
+      status: req.query.status,
+      paymentMethod: req.query.paymentMethod,
+      q: req.query.q,
+      range: req.query.range,
+    });
+    return res.json({
+      success: true,
+      data: result.items,
+      summary: result.summary,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message || 'Failed to query refund requests.' });
+  }
+});
+
+router.get('/refunds/:refundId', async (req: AuthRequest, res: Response) => {
+  try {
+    const targetId = String(req.params.refundId || '').trim();
+    const list = await getAdminRefundsList({});
+    const match = list.items.find((i) => i.refund.refundId === targetId);
+    if (!match) {
+      return res.status(404).json({ success: false, code: 'REFUND_NOT_FOUND', message: 'Refund request not found.' });
+    }
+    return res.json({ success: true, data: match });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/refunds/:refundId/review', async (req: AuthRequest, res: Response) => {
+  try {
+    const { order, refund, idempotentReplay } = await reviewRefundRequest({
+      refundId: req.params.refundId,
+      orderId: req.body?.orderId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      action: req.body?.action ?? req.body?.status,
+      reason: req.body?.reason,
+      approvedAmount: req.body?.approvedAmount,
+      requireAdminOnly: true,
+    });
+    return res.json({
+      success: true,
+      idempotentReplay,
+      message: `Refund ${refund.refundReference} updated to ${refund.status}.`,
+      data: {
+        order: sanitizeOrderForCaller(order, 'admin'),
+        refund: serializeRefundForCaller(refund, 'admin'),
+      },
+    });
+  } catch (error: any) {
+    if (error instanceof CancellationRefundError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { data: error.details } : {}),
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message || 'Failed to review refund request.' });
+  }
+});
+
+router.post('/refunds/:refundId/initiate', async (req: AuthRequest, res: Response) => {
+  try {
+    const { order, refund, idempotentReplay } = await processVerifiedRefundRequest({
+      refundId: req.params.refundId,
+      orderId: req.body?.orderId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      reason: req.body?.reason,
+      retry: req.body?.retry === true,
+      providerConfirmed: req.body?.providerConfirmed,
+      providerRefundReference: req.body?.providerRefundReference ?? req.body?.reference,
+      requireAdminOnly: true,
+    });
+    return res.json({
+      success: true,
+      idempotentReplay,
+      message:
+        refund?.status === 'Pending'
+          ? `Refund ${refund?.refundReference || ''} initiated with payment provider (${refund?.providerRefundReference || ''}); awaiting confirmation.`
+          : `Refund ${refund?.refundReference || ''} updated to ${refund?.status || ''}.`,
+      data: {
+        order: sanitizeOrderForCaller(order, 'admin'),
+        refund: serializeRefundForCaller(refund, 'admin'),
+      },
+    });
+  } catch (error: any) {
+    if (error instanceof CancellationRefundError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { data: error.details } : {}),
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message || 'Failed to initiate refund.' });
+  }
+});
+
+router.post('/refunds/:refundId/sync', async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await syncAdminRefundStatusFromProvider({
+      refundId: req.params.refundId,
+      orderId: req.body?.orderId,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+    });
+    return res.json({
+      success: true,
+      synced: result.synced,
+      alreadySettled: result.alreadySettled,
+      message: result.message,
+      data: {
+        order: sanitizeOrderForCaller(result.order, 'admin'),
+        refund: serializeRefundForCaller(result.refund, 'admin'),
+      },
+    });
+  } catch (error: any) {
+    if (error instanceof CancellationRefundError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message || 'Failed to sync refund status.' });
+  }
+});
+
+router.post('/refunds/:refundId/mock-settle', async (req: AuthRequest, res: Response) => {
+  try {
+    if (resolveConfiguredPaymentProviderMode() !== 'mock') {
+      return res.status(403).json({
+        success: false,
+        code: 'MOCK_MODE_ONLY',
+        message: 'Mock refund settlement simulation is strictly disabled outside mock test mode.',
+      });
+    }
+    const outcome = String(req.body?.outcome || 'processed').trim().toLowerCase();
+    if (outcome !== 'processed' && outcome !== 'failed') {
+      return res.status(400).json({
+        success: false,
+        message: 'Mock settlement outcome must be "processed" or "failed".',
+      });
+    }
+    const list = await getAdminRefundsList({});
+    const match = list.items.find((i) => i.refund.refundId === String(req.params.refundId || '').trim());
+    if (!match) {
+      return res.status(404).json({ success: false, code: 'REFUND_NOT_FOUND', message: 'Refund request not found.' });
+    }
+    if (!match.refund.providerRefundReference) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_PROVIDER_REFUND_REF',
+        message: 'Initiate refund with mock provider before simulating webhook settlement.',
+      });
+    }
+    const adapter = getActivePaymentProviderAdapter();
+    if (adapter && adapter.isMockAdapter) {
+      (adapter as MockPaymentProviderAdapter).setMockRefundOutcome(
+        match.refund.providerRefundReference,
+        outcome,
+        outcome === 'failed'
+          ? String(req.body?.reason || 'Simulated mock gateway refund failure.')
+          : undefined
+      );
+    }
+
+    const amountPaise = Math.round(
+      Number(match.refund.approvedAmount ?? match.refund.requestedAmount ?? 0) * 100
+    );
+    const webhookSecret = resolveWebhookSecretEnv();
+    const webhookPayload = {
+      event: outcome === 'processed' ? 'refund.processed' : 'refund.failed',
+      event_id: `evt_mock_${crypto.randomBytes(6).toString('hex')}`,
+      created_at: Math.floor(Date.now() / 1000),
+      payload: {
+        refund: {
+          entity: {
+            id: match.refund.providerRefundReference,
+            entity: 'refund',
+            amount: amountPaise,
+            currency: 'INR',
+            payment_id: match.order.providerPaymentId || match.refund.paymentReference,
+            receipt: match.refund.refundReference,
+            status: outcome,
+            ...(outcome === 'failed'
+              ? { error_description: String(req.body?.reason || 'Simulated sandbox bank reversal failure') }
+              : {}),
+            notes: {
+              internalOrderId: match.order._id,
+            },
+          },
+        },
+      },
+    };
+    const rawBody = JSON.stringify(webhookPayload);
+    const sigHeader = crypto.createHmac('sha256', webhookSecret).update(rawBody, 'utf8').digest('hex');
+
+    const whResult = await handleOnlinePaymentWebhook({
+      rawBody,
+      signatureHeader: sigHeader,
+      headerEventId: webhookPayload.event_id,
+      sourceEndpoint: '/api/admin/refunds/mock-settle',
+      enforceRawBody: true,
+    });
+
+    const refreshed = await getAdminRefundsList({});
+    const updatedMatch = refreshed.items.find(
+      (i) => i.refund.refundId === match.refund.refundId
+    );
+    return res.json({
+      success: true,
+      message:
+        outcome === 'processed'
+          ? 'Mock refund.processed webhook verified and settled.'
+          : 'Mock refund.failed webhook verified and recorded.',
+      data: {
+        order: whResult.order ? sanitizeOrderForCaller(whResult.order, 'admin') : null,
+        refund: updatedMatch?.refund || match.refund,
+      },
+    });
+  } catch (error: any) {
+    if (error instanceof PaymentError || error instanceof CancellationRefundError) {
+      return res.status((error as any).statusCode).json({
+        success: false,
+        code: (error as any).code,
+        message: error.message,
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -866,7 +1399,11 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
       requireManualBusinessApproval,
       supportEmail,
       defaultCommissionRate,
+      commissionEnabled,
       commissionBasis,
+      commissionRoundingMode,
+      commissionRefundPolicy,
+      razorpayRouteEnabled,
       payoutProviderConfigured,
       payoutProviderName,
     } = req.body || {};
@@ -887,6 +1424,9 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
       }
       updates.supportEmail = supportEmail.trim();
     }
+    if (commissionEnabled !== undefined) {
+      updates.commissionEnabled = Boolean(commissionEnabled);
+    }
     if (defaultCommissionRate !== undefined) {
       if (defaultCommissionRate === null || defaultCommissionRate === '') {
         updates.defaultCommissionRate = null;
@@ -899,10 +1439,25 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
       }
     }
     if (commissionBasis !== undefined) {
-      if (!['order_total', 'product_subtotal_after_discount'].includes(commissionBasis)) {
+      if (!['order_total', 'product_subtotal_after_discount', 'subtotal_minus_discount_plus_tax'].includes(commissionBasis)) {
         return res.status(400).json({ success: false, message: 'Invalid commissionBasis value.' });
       }
       updates.commissionBasis = commissionBasis;
+    }
+    if (commissionRoundingMode !== undefined) {
+      if (!['half_up', 'floor', 'ceil'].includes(commissionRoundingMode)) {
+        return res.status(400).json({ success: false, message: 'Invalid commissionRoundingMode value.' });
+      }
+      updates.commissionRoundingMode = commissionRoundingMode;
+    }
+    if (commissionRefundPolicy !== undefined) {
+      if (!['proportional_reversal', 'full_refund_only', 'no_reversal', 'pending_decision'].includes(commissionRefundPolicy)) {
+        return res.status(400).json({ success: false, message: 'Invalid commissionRefundPolicy value.' });
+      }
+      updates.commissionRefundPolicy = commissionRefundPolicy;
+    }
+    if (razorpayRouteEnabled !== undefined) {
+      updates.razorpayRouteEnabled = Boolean(razorpayRouteEnabled);
     }
     if (payoutProviderConfigured !== undefined) {
       updates.payoutProviderConfigured = Boolean(payoutProviderConfigured);
@@ -948,7 +1503,7 @@ router.get('/audit-logs', async (req: AuthRequest, res: Response) => {
 // Admin Financial Commission & Settlement Governance
 router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Response) => {
   try {
-    const business = await Business.findById(req.params.id);
+    const business = await Business.findById(req.params.id).select('+settlementConfig.linkedAccountId');
     if (!business || business.isDeleted) {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
@@ -970,6 +1525,23 @@ router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Res
 
     if (settlementConfig && typeof settlementConfig === 'object') {
       const prev = (business as any).settlementConfig || {};
+      const rawMasked =
+        typeof settlementConfig.maskedAccountNumber === 'string'
+          ? settlementConfig.maskedAccountNumber.trim().replace(/\s+/g, '')
+          : '';
+      const safeLast4Masked = rawMasked
+        ? `XXXX${rawMasked.slice(-4)}`
+        : prev.maskedAccountNumber || '';
+      const validFreqs = ['inherit', 'manual', 'daily', 'weekly', 'biweekly', 'monthly'];
+      const validLinkedStatuses = ['not_configured', 'pending_verification', 'verified', 'rejected'];
+      const nextLinkedId =
+        typeof settlementConfig.linkedAccountId === 'string'
+          ? settlementConfig.linkedAccountId.trim().slice(0, 80)
+          : prev.linkedAccountId;
+      const nextLinkedStatus = validLinkedStatuses.includes(settlementConfig.linkedAccountStatus)
+        ? settlementConfig.linkedAccountStatus
+        : prev.linkedAccountStatus || 'not_configured';
+
       updates.settlementConfig = {
         scheduleLabel: typeof settlementConfig.scheduleLabel === 'string'
           ? settlementConfig.scheduleLabel.trim().slice(0, 80)
@@ -977,6 +1549,15 @@ router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Res
         minimumPayoutAmount: settlementConfig.minimumPayoutAmount !== undefined
           ? Math.max(0, Number(settlementConfig.minimumPayoutAmount) || 0)
           : Number(prev.minimumPayoutAmount || 0),
+        settlementFrequency: validFreqs.includes(settlementConfig.settlementFrequency)
+          ? settlementConfig.settlementFrequency
+          : prev.settlementFrequency || 'inherit',
+        holdPeriodDays:
+          settlementConfig.holdPeriodDays === null || settlementConfig.holdPeriodDays === ''
+            ? null
+            : settlementConfig.holdPeriodDays !== undefined
+              ? Math.max(0, Math.min(365, Math.round(Number(settlementConfig.holdPeriodDays) || 0)))
+              : prev.holdPeriodDays ?? null,
         payoutMethodStatus: ['not_configured', 'pending_verification', 'verified'].includes(
           settlementConfig.payoutMethodStatus
         )
@@ -985,29 +1566,188 @@ router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Res
         payoutAccountSummary: typeof settlementConfig.payoutAccountSummary === 'string'
           ? settlementConfig.payoutAccountSummary.trim().slice(0, 120)
           : prev.payoutAccountSummary || '',
+        accountHolderName: typeof settlementConfig.accountHolderName === 'string'
+          ? settlementConfig.accountHolderName.trim().slice(0, 80)
+          : prev.accountHolderName || '',
+        maskedAccountNumber: safeLast4Masked,
+        bankName: typeof settlementConfig.bankName === 'string'
+          ? settlementConfig.bankName.trim().slice(0, 80)
+          : prev.bankName || '',
+        ...(nextLinkedId !== undefined ? { linkedAccountId: nextLinkedId } : {}),
+        linkedAccountStatus: nextLinkedStatus,
+        routeEligible:
+          settlementConfig.routeEligible !== undefined
+            ? Boolean(settlementConfig.routeEligible)
+            : Boolean(prev.routeEligible),
       };
     }
 
+    const prevRate = typeof (business as any).commissionRate === 'number' ? (business as any).commissionRate : null;
     const updated = await Business.findByIdAndUpdate(
       business._id,
       { $set: updates },
       { returnDocument: 'after' }
-    );
+    )
+      .select('+settlementConfig.linkedAccountId')
+      .lean();
 
-    await recordAuditLog(req, 'business.financial_config_update', 'business', String(business._id), updates);
+    if (updates.commissionRate !== undefined && prevRate !== updates.commissionRate) {
+      await PlatformSetting.findOneAndUpdate(
+        { key: 'global' },
+        {
+          $setOnInsert: { key: 'global' },
+          $push: {
+            commissionConfigHistory: {
+              scope: 'business_override',
+              targetId: String(business._id),
+              targetName: business.name,
+              previousConfig: { commissionRate: prevRate },
+              newConfig: { commissionRate: updates.commissionRate },
+              effectiveFrom: new Date(),
+              changedBy: String(req.user!._id),
+              changedByEmail: req.user!.email || '',
+              changedByRole: req.user!.role,
+              reason: typeof req.body?.reason === 'string' && req.body.reason.trim()
+                ? req.body.reason.trim().slice(0, 250)
+                : `Merchant override updated for ${business.name}`,
+              timestamp: new Date(),
+            },
+          },
+        },
+        { upsert: true }
+      );
+    }
+
+    await recordAuditLog(req, 'business.financial_config_update', 'business', String(business._id), {
+      ...(updates.commissionRate !== undefined ? { commissionRate: updates.commissionRate } : {}),
+      ...(updates.settlementConfig
+        ? { settlementConfig: sanitizeSettlementConfigForViewer(updates.settlementConfig) }
+        : {}),
+    });
 
     return res.json({
       success: true,
       message: 'Merchant financial configuration updated.',
-      data: updated,
+      data: updated
+        ? {
+            ...updated,
+            settlementConfig: sanitizeSettlementConfigForViewer((updated as any).settlementConfig),
+          }
+        : updated,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
+router.get('/settlements/config', async (_req: AuthRequest, res: Response) => {
+  try {
+    const overview = await getAdminSettlementConfigOverview();
+    return res.json({ success: true, data: overview });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/settlements/config', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await updateAdminSettlementConfig(req.body || {}, {
+      actorId: String(req.user!._id),
+      actorEmail: req.user!.email || '',
+      actorRole: req.user!.role,
+    });
+    return res.json({
+      success: true,
+      message: 'Platform settlement policy updated.',
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/settlements/balances', async (_req: AuthRequest, res: Response) => {
+  try {
+    const balances = await getAdminMerchantPayableBalances();
+    return res.json({ success: true, data: balances });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/settlements/export', async (req: AuthRequest, res: Response) => {
+  try {
+    const { filename, csv } = await exportAdminSettlementsCsv({
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(csv);
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/settlements', async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAdminSettlementsDashboard({
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      reconciliationStatus:
+        typeof req.query.reconciliationStatus === 'string' ? req.query.reconciliationStatus : undefined,
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : 25,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/settlements/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAdminSettlementDetail(req.params.id);
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.post('/settlements', async (req: AuthRequest, res: Response) => {
   try {
+    const idemHeader = req.headers['idempotency-key'];
+    const idempotencyKey =
+      typeof idemHeader === 'string'
+        ? idemHeader
+        : Array.isArray(idemHeader)
+          ? idemHeader[0]
+          : req.body?.idempotencyKey;
+
     const settlement = await createAdminSettlementBatch({
       businessId: req.body?.businessId,
       orderIds: req.body?.orderIds,
@@ -1016,6 +1756,7 @@ router.post('/settlements', async (req: AuthRequest, res: Response) => {
       deductions: req.body?.deductions,
       notes: req.body?.notes,
       initialStatus: req.body?.initialStatus,
+      idempotencyKey,
       actorId: String(req.user!._id),
       actorRole: req.user!.role,
       actorEmail: req.user!.email,
@@ -1024,6 +1765,170 @@ router.post('/settlements', async (req: AuthRequest, res: Response) => {
       success: true,
       message: 'Settlement batch generated successfully.',
       data: settlement,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements/:id/review', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await reviewAdminSettlement(
+      req.params.id,
+      { action: req.body?.action, reason: req.body?.reason },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Settlement updated to "${updated.status}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements/:id/initiate-payout', async (req: AuthRequest, res: Response) => {
+  try {
+    const idemHeader = req.headers['idempotency-key'];
+    const idempotencyKey =
+      typeof idemHeader === 'string'
+        ? idemHeader
+        : Array.isArray(idemHeader)
+          ? idemHeader[0]
+          : req.body?.idempotencyKey;
+
+    const updated = await initiateAdminSettlementPayout(
+      req.params.id,
+      {
+        idempotencyKey,
+        reason: req.body?.reason,
+        simulatedOutcome: req.body?.simulatedOutcome,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Payout status: "${updated?.status}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements/:id/sync', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await syncAdminSettlementPayoutStatus(req.params.id, {
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email,
+    });
+    return res.json({
+      success: true,
+      message: `Settlement synchronized ("${updated?.status}").`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements/:id/reconcile', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await reconcileAdminSettlement(
+      req.params.id,
+      {
+        providerReference: req.body?.providerReference,
+        providerAmount: req.body?.providerAmount,
+        providerOutcome: req.body?.providerOutcome,
+        note: req.body?.note,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Reconciliation status: "${updated?.reconciliation?.status || 'checked'}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements/:id/retry', async (req: AuthRequest, res: Response) => {
+  try {
+    const retried = await retryAdminFailedSettlement(
+      req.params.id,
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      },
+      {
+        notes: req.body?.notes,
+        initialStatus: req.body?.initialStatus,
+      }
+    );
+    return res.status(201).json({
+      success: true,
+      message: `Created safe retry settlement ${retried?.settlementNumber}.`,
+      data: retried,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/settlements/:id/mock-settle', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await simulateMockSettlementOutcome(
+      req.params.id,
+      {
+        outcome: req.body?.outcome,
+        amount: req.body?.amount,
+        reason: req.body?.reason,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Simulated sandbox outcome "${req.body?.outcome}".`,
+      data: updated,
     });
   } catch (error: any) {
     if (error instanceof EarningsError) {
@@ -1056,6 +1961,240 @@ router.put('/settlements/:id/status', async (req: AuthRequest, res: Response) =>
     }
     return res.status(500).json({ success: false, message: error.message });
   }
+});
+
+// ─── Commission Management Configuration & Platform Dashboard ──────────────
+
+router.get('/commissions/config', async (_req: AuthRequest, res: Response) => {
+  try {
+    const overview = await getAdminCommissionConfigOverview();
+    return res.json({ success: true, data: overview });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/commissions/config', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await updateAdminCommissionConfig(
+      {
+        defaultCommissionRate: req.body?.defaultCommissionRate,
+        commissionEnabled: req.body?.commissionEnabled,
+        commissionBasis: req.body?.commissionBasis,
+        commissionRoundingMode: req.body?.commissionRoundingMode,
+        commissionRefundPolicy: req.body?.commissionRefundPolicy,
+        razorpayRouteEnabled: req.body?.razorpayRouteEnabled,
+        effectiveFrom: req.body?.effectiveFrom,
+        clearScheduled: req.body?.clearScheduled,
+        reason: req.body?.reason,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorEmail: req.user!.email || '',
+        actorRole: req.user!.role,
+      }
+    );
+    return res.json({
+      success: true,
+      message: updated.config.scheduledCommissionConfig
+        ? 'Commission configuration scheduled/updated.'
+        : 'Commission configuration updated.',
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/categories/:id/commission', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await updateAdminCategoryCommission(
+      req.params.id,
+      {
+        commissionRate: req.body?.commissionRate,
+        reason: req.body?.reason,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorEmail: req.user!.email || '',
+        actorRole: req.user!.role,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Category commission rule updated for "${updated.name}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/commissions/dashboard', async (req: AuthRequest, res: Response) => {
+  try {
+    const dashboard = await getAdminCommissionDashboard({
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    });
+    return res.json({ success: true, data: dashboard });
+  } catch (error: any) {
+    if (error instanceof EarningsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/documents', async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await searchAdminFinancialDocuments({
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      documentType: typeof req.query.documentType === 'string' ? req.query.documentType : undefined,
+      generationStatus:
+        typeof req.query.generationStatus === 'string' ? req.query.generationStatus : undefined,
+      paymentStatus: typeof req.query.paymentStatus === 'string' ? req.query.paymentStatus : undefined,
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      page: req.query.page ? Number(req.query.page) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof DocumentServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/documents/config', async (_req: AuthRequest, res: Response) => {
+  try {
+    const data = await getAdminDocumentConfig();
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof DocumentServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/documents/config', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await updateAdminDocumentConfig(
+      {
+        invoicePrefix: req.body?.invoicePrefix,
+        receiptPrefix: req.body?.receiptPrefix,
+        refundPrefix: req.body?.refundPrefix,
+        creditNotePrefix: req.body?.creditNotePrefix,
+        platformBrandName: req.body?.platformBrandName,
+        platformSupportEmail: req.body?.platformSupportEmail,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email || '',
+      }
+    );
+    return res.json({
+      success: true,
+      message: 'Document numbering & branding settings updated.',
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof DocumentServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/documents/:docId/pdf', async (req: AuthRequest, res: Response) => {
+  try {
+    const rendered = await generateAndRecordPdfForDocument({
+      documentId: req.params.docId,
+      actor: {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email || '',
+      },
+      simulateFailure: req.query.simulateFailure === 'true',
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${rendered.filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Document-Number', rendered.document.documentNumber);
+    return res.status(200).send(rendered.buffer);
+  } catch (error: any) {
+    if (error instanceof DocumentServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/documents/:docId/retry', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = await retryAdminDocumentGeneration(req.params.docId, {
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email || '',
+    });
+    return res.json({
+      success: true,
+      message: `Document ${updated.documentNumber} regenerated cleanly.`,
+      data: updated,
+    });
+  } catch (error: any) {
+    if (error instanceof DocumentServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.all('/documents/:docId', (req: AuthRequest, res: Response) => {
+  if (['PUT', 'PATCH', 'DELETE', 'POST'].includes(req.method.toUpperCase())) {
+    return res.status(405).json({
+      success: false,
+      code: 'DOCUMENT_IMMUTABLE',
+      message: 'Issued financial documents are immutable and cannot be modified or deleted.',
+    });
+  }
+  return res.status(404).json({ success: false, message: 'Endpoint not found.' });
 });
 
 export default router;

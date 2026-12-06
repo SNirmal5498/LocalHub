@@ -199,15 +199,64 @@ export async function healBusinessLocations() {
   }
 }
 
+const SCHEDULE_DAY_NAMES = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+] as const;
+
+const SCHEDULE_DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function getClockPartsInTimezone(timezone?: string): {
+  dayIndex: number;
+  currentMinutes: number;
+} {
+  const now = new Date();
+  if (typeof timezone === 'string' && timezone.trim()) {
+    try {
+      const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone.trim(),
+        weekday: 'long',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      });
+      const parts = formatter.formatToParts(now);
+      const weekdayPart = parts.find(p => p.type === 'weekday')?.value?.toLowerCase();
+      const hourPart = Number(parts.find(p => p.type === 'hour')?.value);
+      const minPart = Number(parts.find(p => p.type === 'minute')?.value);
+      const dayIdx = weekdayPart ? SCHEDULE_DAY_NAMES.indexOf(weekdayPart as any) : -1;
+      if (dayIdx >= 0 && Number.isFinite(hourPart) && Number.isFinite(minPart)) {
+        return {
+          dayIndex: dayIdx,
+          currentMinutes: (hourPart % 24) * 60 + minPart,
+        };
+      }
+    } catch {
+      // Fallback safely to server local clock if timezone identifier is invalid
+    }
+  }
+  return {
+    dayIndex: now.getDay(),
+    currentMinutes: now.getHours() * 60 + now.getMinutes(),
+  };
+}
+
 /**
  * Calculates dynamically if a business is open right now based on its 7-day schedule in MongoDB
  */
-export function calculateIsOpenNow(openingHours?: Record<string, { open?: string; close?: string; isClosed?: boolean }>): boolean {
+export function calculateIsOpenNow(
+  openingHours?: Record<string, { open?: string; close?: string; isClosed?: boolean }>,
+  timezone?: string
+): boolean {
   if (!openingHours) return false;
 
-  const now = new Date();
-  const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-  const todayKey = dayNames[now.getDay()];
+  const { dayIndex, currentMinutes } = getClockPartsInTimezone(timezone);
+  const todayKey = SCHEDULE_DAY_NAMES[dayIndex];
 
   const todayHours = openingHours[todayKey];
   if (!todayHours || todayHours.isClosed) {
@@ -220,8 +269,10 @@ export function calculateIsOpenNow(openingHours?: Record<string, { open?: string
 
   const [openH, openM] = todayHours.open.split(':').map(Number);
   const [closeH, closeM] = todayHours.close.split(':').map(Number);
+  if (!Number.isFinite(openH) || !Number.isFinite(closeH)) {
+    return false;
+  }
 
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
   const openMinutes = openH * 60 + (openM || 0);
   const closeMinutes = closeH * 60 + (closeM || 0);
 
@@ -231,4 +282,42 @@ export function calculateIsOpenNow(openingHours?: Record<string, { open?: string
     // Overnight hours (e.g. 21:00 to 03:00)
     return currentMinutes >= openMinutes || currentMinutes < closeMinutes;
   }
+}
+
+/**
+ * Returns a human-readable next opening time label (e.g. "Today at 09:00" or "Monday at 09:00")
+ * when the store is currently closed, or null if open or schedule is absent.
+ */
+export function getNextOpeningWindowLabel(
+  openingHours?: Record<string, { open?: string; close?: string; isClosed?: boolean }> | null,
+  timezone?: string
+): string | null {
+  if (!openingHours || calculateIsOpenNow(openingHours, timezone)) {
+    return null;
+  }
+
+  const { dayIndex, currentMinutes } = getClockPartsInTimezone(timezone);
+  const todayKey = SCHEDULE_DAY_NAMES[dayIndex];
+  const todayHours = openingHours[todayKey];
+  if (todayHours && !todayHours.isClosed && todayHours.open) {
+    const [openH, openM] = todayHours.open.split(':').map(Number);
+    if (Number.isFinite(openH)) {
+      const openMinutes = openH * 60 + (openM || 0);
+      if (openMinutes > currentMinutes) {
+        return `Today at ${todayHours.open}`;
+      }
+    }
+  }
+
+  for (let offset = 1; offset <= 7; offset++) {
+    const nextIdx = (dayIndex + offset) % 7;
+    const nextKey = SCHEDULE_DAY_NAMES[nextIdx];
+    const nextHours = openingHours[nextKey];
+    if (nextHours && !nextHours.isClosed && nextHours.open) {
+      const dayLabel = offset === 1 ? 'Tomorrow' : SCHEDULE_DAY_LABELS[nextIdx];
+      return `${dayLabel} at ${nextHours.open}`;
+    }
+  }
+
+  return null;
 }
