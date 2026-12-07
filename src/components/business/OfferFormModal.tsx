@@ -41,6 +41,10 @@ export const OfferFormModal: React.FC<OfferFormModalProps> = ({
   const [endDate, setEndDate] = useState(() =>
     toLocalDateTimeInput(new Date(Date.now() + 30 * 86400000).toISOString())
   );
+  const [firstOrderOnly, setFirstOrderOnly] = useState(false);
+  const [newCustomerOnly, setNewCustomerOnly] = useState(false);
+  const [restoreOnCancel, setRestoreOnCancel] = useState(false);
+  const [restoreOnFullRefund, setRestoreOnFullRefund] = useState(false);
   const [isActive, setIsActive] = useState(true);
 
   const [storeProducts, setStoreProducts] = useState<Product[]>([]);
@@ -82,7 +86,15 @@ export const OfferFormModal: React.FC<OfferFormModalProps> = ({
       setCouponCode(editingOffer.couponCode || '');
       setDiscountType(editingOffer.discountType || 'percentage');
       setDiscountValue(String(editingOffer.discountValue ?? '10'));
-      setScope(editingOffer.scope || (editingOffer.applicableProducts?.length ? 'products' : 'storewide'));
+      const normalizedScope: 'storewide' | 'products' | 'categories' =
+        editingOffer.scope === 'products'
+          ? 'products'
+          : editingOffer.scope === 'categories'
+            ? 'categories'
+            : editingOffer.applicableProducts?.length
+              ? 'products'
+              : 'storewide';
+      setScope(normalizedScope);
       setSelectedProductIds(
         Array.isArray(editingOffer.applicableProducts) ? editingOffer.applicableProducts : []
       );
@@ -110,6 +122,10 @@ export const OfferFormModal: React.FC<OfferFormModalProps> = ({
         toLocalDateTimeInput(editingOffer.endDate) ||
           toLocalDateTimeInput(new Date(Date.now() + 30 * 86400000).toISOString())
       );
+      setFirstOrderOnly(Boolean(editingOffer.firstOrderOnly));
+      setNewCustomerOnly(Boolean(editingOffer.newCustomerOnly));
+      setRestoreOnCancel(Boolean(editingOffer.restoreOnCancel));
+      setRestoreOnFullRefund(Boolean(editingOffer.restoreOnFullRefund));
       setIsActive(editingOffer.isActive !== false);
     }
   }, [editingOffer]);
@@ -232,6 +248,10 @@ export const OfferFormModal: React.FC<OfferFormModalProps> = ({
       perCustomerLimit: parsedPerCustomerLimit,
       applicableProducts: scope === 'products' ? selectedProductIds : [],
       applicableCategories: scope === 'categories' ? selectedCategories : [],
+      firstOrderOnly,
+      newCustomerOnly,
+      restoreOnCancel,
+      restoreOnFullRefund,
       isActive,
     };
 
@@ -342,15 +362,29 @@ export const OfferFormModal: React.FC<OfferFormModalProps> = ({
                 <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
                   Coupon Code * (unique among active offers in your store)
                 </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={32}
-                  value={couponCode}
-                  onChange={e => setCouponCode(e.target.value)}
-                  placeholder="e.g. SAVE10"
-                  className="w-full p-2.5 text-xs font-mono uppercase rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    maxLength={32}
+                    value={couponCode}
+                    onChange={e => setCouponCode(e.target.value)}
+                    placeholder="e.g. SAVE10"
+                    className="flex-1 p-2.5 text-xs font-mono uppercase rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await api.generateOfferCode({ businessId });
+                      if (res.success && res.data?.couponCode) {
+                        setCouponCode(res.data.couponCode);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 font-bold text-xs shrink-0"
+                  >
+                    Generate Code
+                  </button>
+                </div>
                 {couponCode.trim() && normalizedCouponPreview !== couponCode.trim() && (
                   <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 block mt-0.5">
                     Saved normalized code: {normalizedCouponPreview}
@@ -565,15 +599,56 @@ export const OfferFormModal: React.FC<OfferFormModalProps> = ({
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-neutral-700 dark:text-neutral-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={isActive}
-              onChange={e => setIsActive(e.target.checked)}
-              className="rounded text-amber-500 focus:ring-amber-500"
-            />
-            <span>Offer is active (scheduled date window will still govern when it goes live)</span>
-          </label>
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap gap-4 text-xs text-neutral-700 dark:text-neutral-300">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={firstOrderOnly}
+                  onChange={e => setFirstOrderOnly(e.target.checked)}
+                  className="rounded text-amber-500"
+                />
+                <span>First-order customers only</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newCustomerOnly}
+                  onChange={e => setNewCustomerOnly(e.target.checked)}
+                  className="rounded text-amber-500"
+                />
+                <span>New accounts only (30d)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={restoreOnCancel}
+                  onChange={e => setRestoreOnCancel(e.target.checked)}
+                  className="rounded text-amber-500"
+                />
+                <span>Restore coupon if order cancelled</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={restoreOnFullRefund}
+                  onChange={e => setRestoreOnFullRefund(e.target.checked)}
+                  className="rounded text-amber-500"
+                />
+                <span>Restore coupon on full refund</span>
+              </label>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-neutral-700 dark:text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isActive}
+                onChange={e => setIsActive(e.target.checked)}
+                className="rounded text-amber-500 focus:ring-amber-500"
+              />
+              <span>Offer is active (scheduled date window will still govern when it goes live)</span>
+            </label>
+          </div>
 
           <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
             <button

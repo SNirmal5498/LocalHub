@@ -43,6 +43,12 @@ const EMPTY_STATS: OfferSummaryStats = {
 
 function getOfferStatusBadge(offer: Offer): { label: string; className: string } {
   const status = offer.lifecycleStatus || (offer.isActive ? 'active' : 'paused');
+  if (offer.isSuspendedByAdmin || status === 'suspended') {
+    return {
+      label: 'Suspended',
+      className: 'bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300',
+    };
+  }
   if (offer.isExhausted && status === 'active') {
     return {
       label: 'Limit Reached',
@@ -89,21 +95,28 @@ export const BusinessOffersPage: React.FC = () => {
   const [editingOffer, setEditingOffer] = useState<Offer | null>(null);
   const [detailOffer, setDetailOffer] = useState<Offer | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<Offer | null>(null);
+  const [platformCampaigns, setPlatformCampaigns] = useState<any[]>([]);
 
   const loadOffers = useCallback(async () => {
     if (!business?._id) return;
     setLoading(true);
     setError(null);
-    const res = await api.getOffersByBusiness(business._id, {
-      status: statusFilter,
-      q: searchInput.trim() || undefined,
-    });
+    const [res, cmpRes] = await Promise.all([
+      api.getOffersByBusiness(business._id, {
+        status: statusFilter,
+        q: searchInput.trim() || undefined,
+      }),
+      api.getMerchantApplicableCampaigns(business._id),
+    ]);
     if (res.success && Array.isArray(res.data)) {
       setOffers(res.data);
       if (res.summary) setSummary(res.summary);
     } else {
       setOffers([]);
       setError(res.message || 'Unable to load store offers.');
+    }
+    if (cmpRes.success && Array.isArray(cmpRes.data)) {
+      setPlatformCampaigns(cmpRes.data);
     }
     setLoading(false);
   }, [business?._id, statusFilter, searchInput]);
@@ -159,7 +172,7 @@ export const BusinessOffersPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-black text-neutral-900 dark:text-white">
-            Offers & Discounts
+            Coupons & Promotions
           </h1>
           <p className="text-xs text-neutral-500">
             Create coupon codes, product/category offers, scheduled sales, and monitor redemption limits for {business.name}
@@ -226,6 +239,45 @@ export const BusinessOffersPage: React.FC = () => {
           <button type="button" onClick={() => setSuccessMsg(null)} className="text-[11px] underline">
             Dismiss
           </button>
+        </div>
+      )}
+
+      {/* Platform Campaigns Applying to This Store */}
+      {platformCampaigns.length > 0 && (
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-violet-500/10 via-amber-500/5 to-transparent border border-violet-500/25 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300">
+              Platform Campaigns Applicable to {business.name} ({platformCampaigns.length})
+            </h2>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {platformCampaigns.map((cmp: any) => (
+              <div
+                key={cmp._id}
+                className="p-3 rounded-xl bg-white/80 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-800 space-y-1 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-neutral-900 dark:text-white">{cmp.title}</strong>
+                  <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300">
+                    {cmp.effectiveStatus}
+                  </span>
+                </div>
+                {cmp.description && <p className="text-neutral-500">{cmp.description}</p>}
+                {Array.isArray(cmp.coupons) && cmp.coupons.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {cmp.coupons.map((c: any) => (
+                      <span
+                        key={c._id}
+                        className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                      >
+                        {c.couponCode}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -324,6 +376,11 @@ export const BusinessOffersPage: React.FC = () => {
                     </h3>
                     {off.description && (
                       <p className="text-xs text-neutral-500 line-clamp-2 mt-1">{off.description}</p>
+                    )}
+                    {off.isSuspendedByAdmin && off.suspendedReason && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400 font-semibold mt-1">
+                        Suspended by Admin: {off.suspendedReason}
+                      </p>
                     )}
                   </div>
 

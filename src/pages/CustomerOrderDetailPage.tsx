@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Order, OrderTrackingPayload, OnlinePaymentSession } from '../types/index.js';
 import { WriteReviewModal } from '../components/storefront/WriteReviewModal.js';
@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  MessageSquare,
 } from 'lucide-react';
 import { formatCurrency } from '../utils/currency.js';
 import {
@@ -54,9 +55,15 @@ import {
 import { DeliveryFailurePanel } from '../components/orders/DeliveryFailurePanel.js';
 import { ThirdPartyDeliverySection } from '../components/orders/ThirdPartyDeliverySection.js';
 import { OrderDocumentsPanel } from '../components/orders/OrderDocumentsPanel.js';
+import { OrderDisputesPanel } from '../components/orders/OrderDisputesPanel.js';
+import { OrderConversationPanel } from '../components/messaging/OrderConversationPanel.js';
 
 export const CustomerOrderDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const openChatRequested = searchParams.get('openChat') === '1';
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const messagesPanelRef = useRef<HTMLDivElement | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [onlinePaymentModal, setOnlinePaymentModal] = useState<{
     session: OnlinePaymentSession | null;
@@ -602,6 +609,22 @@ export const CustomerOrderDetailPage: React.FC = () => {
                 <Star className="w-3.5 h-3.5 fill-black" /> Review Store
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() =>
+                messagesPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-xs font-bold transition-colors"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Message Merchant
+              {chatUnreadCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-black">
+                  {chatUnreadCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -1212,6 +1235,44 @@ export const CustomerOrderDetailPage: React.FC = () => {
             orderNumber={order.orderNumber}
             paymentStatus={order.paymentStatus}
             refundCountHint={Array.isArray(order.refunds) ? order.refunds.length : 0}
+            viewerRole="customer"
+          />
+
+          {/* Customer-Merchant Order Conversation */}
+          <div ref={messagesPanelRef} id="order-messages-panel">
+            <OrderConversationPanel
+              orderId={order._id}
+              orderNumber={order.orderNumber}
+              viewerRole="customer"
+              autoFocus={openChatRequested}
+              onConversationUpdated={conv => setChatUnreadCount(conv.unreadCount || 0)}
+            />
+          </div>
+
+          {/* Item Return / Refund Action Card for Completed / Delivered Orders */}
+          {order.orderStatus === 'Completed' && (
+            <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-amber-500" /> Return or Report Product Issue
+                </h3>
+                <p className="text-xs text-neutral-500">
+                  Delivered order with missing, wrong, or damaged items? Submit an item-level return request with supporting photos.
+                </p>
+              </div>
+              <Link
+                to={`/customer/returns?orderId=${encodeURIComponent(order._id)}`}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-white hover:bg-amber-600"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Request / Track Return
+              </Link>
+            </div>
+          )}
+
+          {/* Order Disputes & Resolution */}
+          <OrderDisputesPanel
+            orderId={order._id}
+            orderNumber={order.orderNumber}
             viewerRole="customer"
           />
         </div>

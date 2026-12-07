@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.js';
 import {
   AdminMerchantBalanceRow,
   AdminSettlementsDashboardData,
@@ -71,6 +72,8 @@ function formatDateTime(value?: string | null): string {
 }
 
 export const AdminSettlementsPage: React.FC = () => {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'superadmin';
   const [activeTab, setActiveTab] = useState<'batches' | 'merchants' | 'policy'>('batches');
   const [data, setData] = useState<AdminSettlementsDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -123,6 +126,11 @@ export const AdminSettlementsPage: React.FC = () => {
   const [routeApproved, setRouteApproved] = useState(false);
   const [policyReason, setPolicyReason] = useState('');
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -137,6 +145,7 @@ export const AdminSettlementsPage: React.FC = () => {
         q: search.trim() || undefined,
         page,
         limit: 20,
+        superAdmin: isSuperAdmin,
       });
       if (!res?.success || !res?.data) {
         setError(res?.message || 'Unable to load merchant settlement data.');
@@ -167,7 +176,7 @@ export const AdminSettlementsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [businessId, endDate, page, reconFilter, search, startDate, statusFilter]);
+  }, [businessId, endDate, isSuperAdmin, page, reconFilter, search, startDate, statusFilter]);
 
   useEffect(() => {
     loadData();
@@ -176,7 +185,7 @@ export const AdminSettlementsPage: React.FC = () => {
   const openDetail = async (settlementId: string) => {
     setDetailLoading(true);
     try {
-      const res = await api.getAdminSettlementDetail(settlementId);
+      const res = await api.getAdminSettlementDetail(settlementId, isSuperAdmin);
       if (res?.success && res?.data) {
         setSelectedDetail(res.data);
         setReconcileRef(
@@ -207,7 +216,7 @@ export const AdminSettlementsPage: React.FC = () => {
       const res = await api.reviewAdminSettlement(settlementId, {
         action,
         reason: actionNote.trim() || undefined,
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Review update failed.' });
         return;
@@ -230,7 +239,7 @@ export const AdminSettlementsPage: React.FC = () => {
         idempotencyKey: `ui-payout-${settlementId}-${Date.now()}`,
         reason: actionNote.trim() || undefined,
         simulatedOutcome,
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Payout initiation failed.' });
         return;
@@ -249,7 +258,7 @@ export const AdminSettlementsPage: React.FC = () => {
     setBanner(null);
     setActionBusy(true);
     try {
-      const res = await api.syncAdminSettlement(settlementId);
+      const res = await api.syncAdminSettlement(settlementId, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Unable to sync payout.' });
         return;
@@ -272,7 +281,7 @@ export const AdminSettlementsPage: React.FC = () => {
         providerReference: reconcileRef.trim() || undefined,
         providerAmount: reconcileAmount !== '' ? Number(reconcileAmount) : undefined,
         note: actionNote.trim() || 'Admin reconciliation verification',
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Reconciliation failed.' });
         return;
@@ -292,7 +301,7 @@ export const AdminSettlementsPage: React.FC = () => {
       const res = await api.retryAdminSettlement(settlementId, {
         notes: actionNote.trim() || undefined,
         initialStatus: 'approved',
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Retry creation failed.' });
         return;
@@ -320,7 +329,7 @@ export const AdminSettlementsPage: React.FC = () => {
           outcome === 'failed'
             ? actionNote.trim() || 'Simulated bank transfer timeout'
             : actionNote.trim() || undefined,
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Mock simulation failed.' });
         return;
@@ -342,7 +351,7 @@ export const AdminSettlementsPage: React.FC = () => {
         initialStatus: 'under_review',
         notes: 'Batch generated from Admin Settlement Payable Balances view',
         idempotencyKey: `admin-batch-${row.businessId}-${Date.now()}`,
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Could not create settlement batch.' });
         return;
@@ -395,7 +404,7 @@ export const AdminSettlementsPage: React.FC = () => {
       const res = await api.updateAdminBusinessFinancialConfig(verifyMerchant.businessId, {
         settlementConfig: payload,
         reason: 'Settlement verification updated via Admin Settlements Console',
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Failed to save merchant payout setup.' });
         return;
@@ -424,7 +433,7 @@ export const AdminSettlementsPage: React.FC = () => {
         settlementProviderMode: providerMode,
         razorpayRouteApproved: routeApproved,
         reason: policyReason.trim() || undefined,
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBanner({ type: 'error', text: res?.message || 'Failed to update settlement policy.' });
         return;
@@ -444,6 +453,7 @@ export const AdminSettlementsPage: React.FC = () => {
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       q: search.trim() || undefined,
+      superAdmin: isSuperAdmin,
     });
     if (!res.success) {
       setBanner({ type: 'error', text: res.message || 'Export failed.' });
@@ -756,7 +766,15 @@ export const AdminSettlementsPage: React.FC = () => {
                           <span className="font-mono font-bold block text-neutral-900 dark:text-white">
                             {s.settlementNumber}
                           </span>
-                          <span className="text-[10px] text-neutral-400">{formatDateTime(s.initiatedAt)}</span>
+                          <span className="text-[10px] text-neutral-400 block">
+                            Created {formatDateTime(s.initiatedAt)}
+                          </span>
+                          {(s.periodStart || s.periodEnd) && (
+                            <span className="text-[10px] text-sky-600 dark:text-sky-400 block">
+                              Period: {s.periodStart ? new Date(s.periodStart).toLocaleDateString('en-IN') : '—'} –{' '}
+                              {s.periodEnd ? new Date(s.periodEnd).toLocaleDateString('en-IN') : '—'}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-3">
                           <span className="font-bold block">{s.businessName}</span>
@@ -891,7 +909,15 @@ export const AdminSettlementsPage: React.FC = () => {
                         Verify Account
                       </button>
                       <button
-                        onClick={() => handleCreateBatchForMerchant(m)}
+                        onClick={() =>
+                          setPendingConfirmation({
+                            title: `Create Settlement Batch for ${m.businessName}`,
+                            message: `Lock ${m.eligibility.eligibleOrdersCount} eligible order(s) totalling ${formatCurrency(
+                              m.eligibility.eligibleAmount
+                            )} into an Under Review settlement batch? Orders cannot be included in another active settlement simultaneously.`,
+                            onConfirm: () => handleCreateBatchForMerchant(m),
+                          })
+                        }
                         disabled={actionBusy || m.eligibility.eligibleOrdersCount === 0}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold disabled:opacity-40"
                       >
@@ -1174,7 +1200,15 @@ export const AdminSettlementsPage: React.FC = () => {
                   selectedDetail.settlement.status
                 ) && (
                   <button
-                    onClick={() => handleReview(selectedDetail.settlement._id, 'approve')}
+                    onClick={() =>
+                      setPendingConfirmation({
+                        title: `Approve Settlement ${selectedDetail.settlement.settlementNumber}`,
+                        message: `Approve payout batch of ${formatCurrency(
+                          selectedDetail.settlement.netSettlementAmount
+                        )} for ${selectedDetail.settlement.businessName}?`,
+                        onConfirm: () => handleReview(selectedDetail.settlement._id, 'approve'),
+                      })
+                    }
                     disabled={actionBusy}
                     className="px-3 py-1.5 rounded-xl bg-blue-600 text-white font-bold"
                   >
@@ -1185,7 +1219,13 @@ export const AdminSettlementsPage: React.FC = () => {
                   selectedDetail.settlement.status
                 ) && (
                   <button
-                    onClick={() => handleReview(selectedDetail.settlement._id, 'on_hold')}
+                    onClick={() =>
+                      setPendingConfirmation({
+                        title: `Place Settlement ${selectedDetail.settlement.settlementNumber} On Hold`,
+                        message: 'Holding blocks payout initiation until the issue is cleared.',
+                        onConfirm: () => handleReview(selectedDetail.settlement._id, 'on_hold'),
+                      })
+                    }
                     disabled={actionBusy}
                     className="px-3 py-1.5 rounded-xl bg-orange-500 text-white font-bold"
                   >
@@ -1196,7 +1236,13 @@ export const AdminSettlementsPage: React.FC = () => {
                   selectedDetail.settlement.status
                 ) && (
                   <button
-                    onClick={() => handleReview(selectedDetail.settlement._id, 'reject')}
+                    onClick={() =>
+                      setPendingConfirmation({
+                        title: `Reject Settlement ${selectedDetail.settlement.settlementNumber}`,
+                        message: 'Rejecting releases eligible orders back to the unsettled pool and records an AuditLog.',
+                        onConfirm: () => handleReview(selectedDetail.settlement._id, 'reject'),
+                      })
+                    }
                     disabled={actionBusy}
                     className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold"
                   >
@@ -1205,7 +1251,15 @@ export const AdminSettlementsPage: React.FC = () => {
                 )}
                 {['approved', 'eligible'].includes(selectedDetail.settlement.status) && (
                   <button
-                    onClick={() => handleInitiatePayout(selectedDetail.settlement._id)}
+                    onClick={() =>
+                      setPendingConfirmation({
+                        title: `Initiate Payout (${providerStatus?.mode})`,
+                        message: `Initiate payout of ${formatCurrency(
+                          selectedDetail.settlement.netSettlementAmount
+                        )} for ${selectedDetail.settlement.settlementNumber} via ${providerStatus?.mode}?`,
+                        onConfirm: () => handleInitiatePayout(selectedDetail.settlement._id),
+                      })
+                    }
                     disabled={actionBusy || !providerStatus?.configured}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-40"
                   >
@@ -1224,14 +1278,26 @@ export const AdminSettlementsPage: React.FC = () => {
                     {providerStatus?.isMockAdapter && (
                       <>
                         <button
-                          onClick={() => handleMockSettle(selectedDetail.settlement._id, 'processed')}
+                          onClick={() =>
+                            setPendingConfirmation({
+                              title: 'Simulate Sandbox Payout Success',
+                              message: 'Records simulated sandbox completion outcome (does not transfer real bank funds).',
+                              onConfirm: () => handleMockSettle(selectedDetail.settlement._id, 'processed'),
+                            })
+                          }
                           disabled={actionBusy}
                           className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold"
                         >
                           Simulate Success (Sandbox)
                         </button>
                         <button
-                          onClick={() => handleMockSettle(selectedDetail.settlement._id, 'failed')}
+                          onClick={() =>
+                            setPendingConfirmation({
+                              title: 'Simulate Sandbox Payout Failure',
+                              message: 'Simulates a failed payout and safely releases included orders back to payable pool.',
+                              onConfirm: () => handleMockSettle(selectedDetail.settlement._id, 'failed'),
+                            })
+                          }
                           disabled={actionBusy}
                           className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold"
                         >
@@ -1243,7 +1309,13 @@ export const AdminSettlementsPage: React.FC = () => {
                 )}
                 {selectedDetail.settlement.status === 'failed' && (
                   <button
-                    onClick={() => handleRetryFailed(selectedDetail.settlement._id)}
+                    onClick={() =>
+                      setPendingConfirmation({
+                        title: `Retry Failed Settlement ${selectedDetail.settlement.settlementNumber}`,
+                        message: 'Creates a fresh idempotent retry settlement batch re-checking current refunds and eligibility.',
+                        onConfirm: () => handleRetryFailed(selectedDetail.settlement._id),
+                      })
+                    }
                     disabled={actionBusy}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-600 text-white font-bold"
                   >
@@ -1456,6 +1528,47 @@ export const AdminSettlementsPage: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Sensitive Action Confirmation Dialog */}
+      {pendingConfirmation && (
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  {pendingConfirmation.title}
+                </h4>
+                <p className="text-xs text-neutral-600 dark:text-neutral-300 mt-1">
+                  {pendingConfirmation.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmation(null)}
+                disabled={actionBusy}
+                className="px-3.5 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={async () => {
+                  const fn = pendingConfirmation.onConfirm;
+                  setPendingConfirmation(null);
+                  await fn();
+                }}
+                className="px-4 py-1.5 rounded-xl bg-neutral-900 dark:bg-emerald-600 text-white text-xs font-bold"
+              >
+                Confirm &amp; Execute
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -3,8 +3,10 @@ import { AuditLog, Order, Business, Notification } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
 import { isAdminRole, isDeliveryPersonRole, isMerchantRole as checkMerchantRole } from '../middleware/rbac.js';
 import { createOrderWithConfirmationResult, OrderError } from '../services/order.service.js';
+import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
 import { CartError, reorderFromCustomerOrder } from '../services/cart.service.js';
 import { restockOrderInventoryOnce } from '../services/inventory.service.js';
+import { restoreCouponForOrderIfPermitted } from '../services/offer.service.js';
 import { escapeRegex } from '../utils/offerHelpers.js';
 import {
   confirmOfflinePayment,
@@ -66,6 +68,11 @@ import {
   generateAndRecordPdfForDocument,
   listDocumentsForOrderAuthorized,
 } from '../services/document.service.js';
+import {
+  createSafeOrderNotification,
+  notifyOrderCancelledNotifications,
+  notifyOrderStatusChangeNotifications,
+} from '../services/orderNotifications.service.js';
 
 export { clearPickupOtpRateLimitsForTesting };
 
@@ -105,6 +112,8 @@ const PROTECTED_ORDER_CREATION_FIELDS = [
   'deliveryFailure',
   'statusHistory',
   'lastStatusUpdateAt',
+  'adminNotes',
+  'investigation',
 ] as const;
 
 const VALID_ORDER_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
@@ -214,6 +223,15 @@ export function buildCheckoutInputFromRequest(req: AuthRequest) {
 // Unified authenticated online/offline checkout (creates validated pending order + initial payment session for online orders)
 router.post('/checkout', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
+    const effectiveSettings = await getEffectivePlatformSettings();
+    if (effectiveSettings.maintenanceMode && !isAdminRole(req.user!.role)) {
+      return res.status(503).json({
+        success: false,
+        code: 'MAINTENANCE_MODE',
+        message: 'Platform checkout is temporarily paused for scheduled maintenance. Please check back shortly.',
+      });
+    }
+
     const parsed = buildCheckoutInputFromRequest(req);
     if (!parsed.ok) {
       return res.status(parsed.errorStatus).json(parsed.errorBody);
@@ -252,6 +270,15 @@ router.post('/checkout', authenticateToken, async (req: AuthRequest, res: Respon
 // Place order (Customer)
 router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
+    const effectiveSettings = await getEffectivePlatformSettings();
+    if (effectiveSettings.maintenanceMode && !isAdminRole(req.user!.role)) {
+      return res.status(503).json({
+        success: false,
+        code: 'MAINTENANCE_MODE',
+        message: 'Platform checkout is temporarily paused for scheduled maintenance. Please check back shortly.',
+      });
+    }
+
     const parsed = buildCheckoutInputFromRequest(req);
     if (!parsed.ok) {
       return res.status(parsed.errorStatus).json(parsed.errorBody);
@@ -1521,27 +1548,28 @@ router.post('/:id/cancel', authenticateToken, async (req: AuthRequest, res: Resp
       reason: cleanReason,
     });
 
+    try {
+      await restoreCouponForOrderIfPermitted({
+        order: cancelled,
+        trigger: 'cancelled',
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        reason: cleanReason,
+      });
+    } catch (couponErr) {
+      console.warn('[Order Cancel Coupon Restore Warning]:', couponErr);
+    }
+
     const business = await Business.findById(order.business);
     try {
-      await Notification.create({
-        user: order.customer,
-        title: `Order #${order.orderNumber} Status: Cancelled`,
-        message: `You cancelled your order with ${business?.name || 'the store'}.`,
-        type: 'order',
-        relatedId: order._id,
-        isRead: false,
+      await notifyOrderCancelledNotifications({
+        order: cancelled,
+        business,
+        reason: cleanReason,
+        cancelSequence: Array.isArray((cancelled as any).statusHistory)
+          ? (cancelled as any).statusHistory.length
+          : 1,
       });
-
-      if (business) {
-        await Notification.create({
-          user: business.owner,
-          title: `Order #${order.orderNumber} Cancelled by Customer`,
-          message: `${order.customerName} cancelled their order.`,
-          type: 'order',
-          relatedId: order._id,
-          isRead: false,
-        });
-      }
     } catch (notifyErr) {
       console.warn('[Order Cancel Notification Warning]:', notifyErr);
     }
@@ -1672,6 +1700,17 @@ async function executeOrderStatusTransition(params: {
     return res.status(403).json({
       success: false,
       message: 'Forbidden. You do not own the business associated with this order.',
+    });
+  }
+
+  if (!isAdmin && business && business.status !== 'active') {
+    return res.status(403).json({
+      success: false,
+      code: 'BUSINESS_NOT_ACTIVE',
+      message:
+        business.status === 'suspended'
+          ? 'This business storefront is currently suspended. Merchant order updates are blocked.'
+          : `Order status updates are disabled while the business is in "${business.status}" state.`,
     });
   }
 
@@ -1860,6 +1899,18 @@ async function executeOrderStatusTransition(params: {
       actorName: req.user!.name || req.user!.email || '',
       reason: historyReason || `Order marked ${targetStatus}`,
     });
+
+    try {
+      await restoreCouponForOrderIfPermitted({
+        order: updated,
+        trigger: targetStatus === 'Rejected' ? 'rejected' : 'cancelled',
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        reason: historyReason || `Order marked ${targetStatus}`,
+      });
+    } catch (couponErr) {
+      console.warn('[Order Status Coupon Restore Warning]:', couponErr);
+    }
   }
 
   let responseOrder: any = updated;
@@ -1896,29 +1947,22 @@ async function executeOrderStatusTransition(params: {
     }
 
     try {
-      const statusLabel =
-        targetStatus === 'Ready' && order.deliveryType === 'pickup'
-          ? 'Ready for Pickup'
-          : targetStatus === 'Ready' && order.deliveryType === 'delivery'
-            ? 'Ready for Dispatch'
-            : targetStatus;
       const courierName = updated.deliveryAssignment?.deliveryPersonName
-        ? ` with ${updated.deliveryAssignment.deliveryPersonName}`
-        : '';
-      const notifMessage =
-        targetStatus === 'Rejected' && cleanReason
-          ? `${business?.name || 'Store'} could not fulfill order #${order.orderNumber}: ${cleanReason}`
-          : targetStatus === 'Out for Delivery'
-            ? `${business?.name || 'Store'} dispatched order #${order.orderNumber} (Out for Delivery${courierName}).`
-            : `${business?.name || 'Store'} has updated your order status to "${statusLabel}".`;
-
-      await Notification.create({
-        user: order.customer,
-        title: `Order #${order.orderNumber} Status: ${statusLabel}`,
-        message: notifMessage,
-        type: 'order',
-        relatedId: order._id,
-        isRead: false,
+        ? String(updated.deliveryAssignment.deliveryPersonName)
+        : undefined;
+      await notifyOrderStatusChangeNotifications({
+        order: updated,
+        business,
+        targetStatus: String(targetStatus),
+        reason: cleanReason,
+        courierName,
+        statusSequence: Array.isArray((updated as any).statusHistory)
+          ? (updated as any).statusHistory.length
+          : transitionNow.getTime(),
+        adminOverride: isAdminOverride,
+        isDeliveryStaff,
+        actorId: String(req.user!._id),
+        actorName: req.user!.name || req.user!.email,
       });
     } catch (notifyErr) {
       console.warn('[Order Status Notification Warning]:', notifyErr);
@@ -2223,13 +2267,16 @@ router.post('/:id/progress', authenticateToken, requireRole('owner', 'admin'), a
 
     if (req.body?.notifyCustomer !== false) {
       try {
-        await Notification.create({
-          user: order.customer,
+        await createSafeOrderNotification({
+          userId: String(order.customer),
+          recipientRole: 'customer',
           title: `Order #${order.orderNumber} Update`,
           message: `${business?.name || 'Store'}: ${cleanNote}`,
           type: 'order',
-          relatedId: order._id,
-          isRead: false,
+          eventType: 'order_progress_note',
+          orderId: String(order._id),
+          businessId: order.business ? String(order.business) : '',
+          metadata: { orderNumber: order.orderNumber, orderStatus: order.orderStatus },
         });
       } catch (notifyErr) {
         console.warn('[Order Progress Notification Warning]:', notifyErr);

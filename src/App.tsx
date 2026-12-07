@@ -6,6 +6,7 @@ import { CartProvider } from './context/CartContext.js';
 import { NotificationProvider } from './context/NotificationContext.js';
 import { WishlistProvider } from './context/WishlistContext.js';
 import { RecentlyViewedProvider } from './context/RecentlyViewedContext.js';
+import { PlatformSettingsProvider, usePlatformSettings } from './context/PlatformSettingsContext.js';
 
 import { Navbar } from './components/layout/Navbar.js';
 import { Footer } from './components/layout/Footer.js';
@@ -24,6 +25,7 @@ import { CheckoutPage } from './pages/CheckoutPage.js';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage.js';
 import { CustomerOrdersPage } from './pages/CustomerOrdersPage.js';
 import { CustomerOrderDetailPage } from './pages/CustomerOrderDetailPage.js';
+import { CustomerMessagesPage } from './pages/CustomerMessagesPage.js';
 import { CustomerFavoritesPage } from './pages/CustomerFavoritesPage.js';
 import { WishlistPage } from './pages/WishlistPage.js';
 import { RecentlyViewedPage } from './pages/RecentlyViewedPage.js';
@@ -53,22 +55,38 @@ import { BusinessReviewsPage } from './pages/business/BusinessReviewsPage.js';
 import { BusinessAnalyticsPage } from './pages/business/BusinessAnalyticsPage.js';
 import { BusinessEarningsPage } from './pages/business/BusinessEarningsPage.js';
 import { BusinessMessagesPage } from './pages/business/BusinessMessagesPage.js';
+import { BusinessSupportTicketsPage } from './pages/business/BusinessSupportTicketsPage.js';
+import { BusinessReturnsPage } from './pages/business/BusinessReturnsPage.js';
 import { BusinessSettingsPage } from './pages/business/BusinessSettingsPage.js';
+import { CustomerSupportTicketsPage } from './pages/CustomerSupportTicketsPage.js';
+import { CustomerReturnsPage } from './pages/CustomerReturnsPage.js';
+import { CustomerCouponsPage } from './pages/CustomerCouponsPage.js';
 
 import { AdminDashboardLayout } from './components/layout/AdminDashboardLayout.js';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage.js';
 import { AdminBusinessesPage } from './pages/admin/AdminBusinessesPage.js';
 import { AdminBusinessDetailPage } from './pages/admin/AdminBusinessDetailPage.js';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage.js';
+import { AdminMerchantsPage } from './pages/admin/AdminMerchantsPage.js';
 import { AdminOrdersPage } from './pages/admin/AdminOrdersPage.js';
+import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage.js';
 import { AdminRefundsPage } from './pages/admin/AdminRefundsPage.js';
 import { AdminCommissionsPage } from './pages/admin/AdminCommissionsPage.js';
 import { AdminSettlementsPage } from './pages/admin/AdminSettlementsPage.js';
 import { AdminDocumentsPage } from './pages/admin/AdminDocumentsPage.js';
 import { AdminReviewsPage } from './pages/admin/AdminReviewsPage.js';
+import { AdminDisputesPage } from './pages/admin/AdminDisputesPage.js';
+import { AdminReturnsPage } from './pages/admin/AdminReturnsPage.js';
+import { AdminSupportTicketsPage } from './pages/admin/AdminSupportTicketsPage.js';
+import { AdminCampaignsCouponsPage } from './pages/admin/AdminCampaignsCouponsPage.js';
+import { AdminProductsPage } from './pages/admin/AdminProductsPage.js';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage.js';
+import { AdminDeliverySettingsPage } from './pages/admin/AdminDeliverySettingsPage.js';
+import { AdminReportsPage } from './pages/admin/AdminReportsPage.js';
+import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage.js';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage.js';
 import { DeliveryDashboardPage } from './pages/delivery/DeliveryDashboardPage.js';
+import { NotificationsPage } from './pages/NotificationsPage.js';
 
 // Route guard for business owners
 const RequireOwner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -141,9 +159,18 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
 // Public layout wrapper (includes navbar, footer, cart drawer)
 const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { publicSettings } = usePlatformSettings();
   return (
     <div className="min-h-screen flex flex-col bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 font-sans">
       <Navbar />
+      {publicSettings.maintenanceMode && (
+        <div
+          role="status"
+          className="bg-amber-500/15 border-b border-amber-500/30 text-amber-900 dark:text-amber-200 px-4 py-2 text-xs font-medium text-center"
+        >
+          Scheduled Maintenance Mode is active on {publicSettings.platformName}. New checkout orders are paused; storefront browsing and administrator access remain available. Support: {publicSettings.supportEmail}
+        </div>
+      )}
       <main className="flex-1">{children}</main>
       <Footer />
       <CartDrawer />
@@ -155,7 +182,8 @@ const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 export default function App() {
   return (
     <ThemeProvider>
-      <AuthProvider>
+      <PlatformSettingsProvider>
+        <AuthProvider>
         <CartProvider>
           <NotificationProvider>
             <BrowserRouter>
@@ -290,6 +318,44 @@ export default function App() {
                       }
                     />
                     <Route
+                      path="/customer/messages"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <CustomerMessagesPage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/customer/support"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <CustomerSupportTicketsPage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/customer/returns"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <CustomerReturnsPage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/customer/coupons"
+                      element={
+                        <PublicLayout>
+                          <CustomerCouponsPage />
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
                       path="/customer/favorites"
                       element={
                         <PublicLayout>
@@ -319,6 +385,26 @@ export default function App() {
                         <PublicLayout>
                           <RequireAuth>
                             <CustomerProfilePage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/notifications"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <NotificationsPage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/customer/notifications"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <NotificationsPage />
                           </RequireAuth>
                         </PublicLayout>
                       }
@@ -459,10 +545,13 @@ export default function App() {
                       <Route path="offers" element={<BusinessOffersPage />} />
                       <Route path="delivery" element={<BusinessDeliveryZonesPage />} />
                       <Route path="orders" element={<BusinessOrdersPage />} />
+                      <Route path="returns" element={<BusinessReturnsPage />} />
                       <Route path="reviews" element={<BusinessReviewsPage />} />
                       <Route path="analytics" element={<BusinessAnalyticsPage />} />
                       <Route path="earnings" element={<BusinessEarningsPage />} />
                       <Route path="messages" element={<BusinessMessagesPage />} />
+                      <Route path="support" element={<BusinessSupportTicketsPage />} />
+                      <Route path="notifications" element={<NotificationsPage />} />
                       <Route path="settings" element={<BusinessSettingsPage />} />
                     </Route>
 
@@ -480,13 +569,24 @@ export default function App() {
                       <Route path="businesses" element={<AdminBusinessesPage />} />
                       <Route path="businesses/:id" element={<AdminBusinessDetailPage />} />
                       <Route path="users" element={<AdminUsersPage />} />
+                      <Route path="merchants" element={<AdminMerchantsPage />} />
                       <Route path="orders" element={<AdminOrdersPage />} />
+                      <Route path="payments" element={<AdminPaymentsPage />} />
                       <Route path="refunds" element={<AdminRefundsPage />} />
                       <Route path="commissions" element={<AdminCommissionsPage />} />
                       <Route path="settlements" element={<AdminSettlementsPage />} />
                       <Route path="documents" element={<AdminDocumentsPage />} />
                       <Route path="reviews" element={<AdminReviewsPage />} />
+                      <Route path="disputes" element={<AdminDisputesPage />} />
+                      <Route path="returns" element={<AdminReturnsPage />} />
+                      <Route path="campaigns" element={<AdminCampaignsCouponsPage />} />
+                      <Route path="support" element={<AdminSupportTicketsPage />} />
+                      <Route path="products" element={<AdminProductsPage />} />
                       <Route path="categories" element={<AdminCategoriesPage />} />
+                      <Route path="delivery-settings" element={<AdminDeliverySettingsPage />} />
+                      <Route path="reports" element={<AdminReportsPage />} />
+                      <Route path="audit-logs" element={<AdminAuditLogsPage />} />
+                      <Route path="notifications" element={<NotificationsPage />} />
                       <Route path="settings" element={<AdminSettingsPage />} />
                     </Route>
 
@@ -514,6 +614,7 @@ export default function App() {
           </NotificationProvider>
         </CartProvider>
       </AuthProvider>
+      </PlatformSettingsProvider>
     </ThemeProvider >
   );
 }

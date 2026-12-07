@@ -65,7 +65,7 @@ const EMPTY_SUMMARY: OrderSummaryCounts = {
 
 export const BusinessOrdersPage: React.FC = () => {
   const { business } = useOutletContext<{ business: Business }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [deliveryPersonnel, setDeliveryPersonnel] = useState<DeliveryPersonnelMember[]>([]);
@@ -159,6 +159,25 @@ export const BusinessOrdersPage: React.FC = () => {
   useEffect(() => {
     loadOrders(false);
   }, [loadOrders]);
+
+  useEffect(() => {
+    const deepOrderId = searchParams.get('orderId');
+    if (!deepOrderId || !business?._id) return;
+    const localMatch = orders.find(o => o._id === deepOrderId);
+    if (localMatch) {
+      setSelectedOrder(localMatch);
+      return;
+    }
+    let cancelled = false;
+    api.getOrderById(deepOrderId).then((res: any) => {
+      if (!cancelled && res.success && res.data && String(res.data.business?._id || res.data.business) === String(business._id)) {
+        setSelectedOrder(res.data);
+      }
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, orders, business?._id]);
 
   useEffect(() => {
     if (!business?._id) return;
@@ -1003,7 +1022,14 @@ export const BusinessOrdersPage: React.FC = () => {
           order={selectedOrder}
           deliveryPersonnel={deliveryPersonnel}
           busy={busyOrderId === selectedOrder._id}
-          onClose={() => setSelectedOrder(null)}
+          onClose={() => {
+            setSelectedOrder(null);
+            if (searchParams.has('orderId')) {
+              const next = new URLSearchParams(searchParams);
+              next.delete('orderId');
+              setSearchParams(next, { replace: true });
+            }
+          }}
           onTriggerAction={executeAction}
           onRecordProgress={handleRecordProgress}
           onConfirmOfflinePayment={handleConfirmOfflinePayment}

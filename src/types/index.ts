@@ -230,6 +230,10 @@ export interface Product {
   isAvailable: boolean;
   isDeleted?: boolean;
   deletedAt?: string | null;
+  moderationStatus?: 'approved' | 'pending_review' | 'hidden';
+  moderationReason?: string;
+  moderatedAt?: string | null;
+  categoryIsInactive?: boolean;
   sku?: string;
   tags?: string[];
   hasVariants?: boolean;
@@ -414,12 +418,16 @@ export interface Service {
 
 export interface Offer {
   _id: string;
-  business: string;
+  ownershipType?: 'merchant' | 'platform' | 'campaign';
+  business?: string | null;
+  campaign?: string | null;
+  campaignTitle?: string | null;
+  campaignStatus?: string | null;
   title: string;
   description?: string;
   discountType: 'percentage' | 'fixed';
   discountValue: number;
-  scope?: 'storewide' | 'products' | 'categories';
+  scope?: 'storewide' | 'products' | 'categories' | 'platform_wide' | 'businesses';
   couponCode?: string;
   startDate?: string;
   endDate?: string;
@@ -429,17 +437,28 @@ export interface Offer {
   perCustomerLimit?: number | null;
   usedCount?: number;
   totalDiscountGiven?: number;
+  applicableBusinesses?: string[];
   applicableProducts?: string[];
   applicableCategories?: string[];
-  lifecycleStatus?: 'active' | 'scheduled' | 'expired' | 'paused';
+  firstOrderOnly?: boolean;
+  newCustomerOnly?: boolean;
+  newCustomerWindowDays?: number;
+  restoreOnCancel?: boolean;
+  restoreOnFullRefund?: boolean;
+  isSuspendedByAdmin?: boolean;
+  suspendedReason?: string;
+  lifecycleStatus?: 'active' | 'scheduled' | 'expired' | 'paused' | 'suspended';
   isExhausted?: boolean;
   isCurrentlyValid?: boolean;
   ruleDescription?: string;
   isActive: boolean;
-  businessName?: string;
+  businessName?: string | null;
   businessSlug?: string;
   businessCity?: string;
   businessLogo?: string;
+  usedByMe?: number;
+  remainingUsesForMe?: number | null;
+  eligibleForCustomer?: boolean;
   createdAt: string;
   updatedAt?: string;
 }
@@ -447,14 +466,146 @@ export interface Offer {
 export interface OfferRedemptionItem {
   _id: string;
   offer: string;
+  ownershipType?: 'merchant' | 'platform' | 'campaign';
   order: string;
   orderNumber: string;
   customerName: string;
   couponCode?: string;
+  offerTitle?: string;
+  discountType?: 'percentage' | 'fixed';
+  discountValue?: number;
   discountAmount: number;
   subtotalBeforeDiscount: number;
   finalTotal: number;
+  status?: 'active' | 'restored';
+  restoredAt?: string | null;
+  restoredReason?: string;
   createdAt: string;
+}
+
+export type CampaignType =
+  | 'festival_promotion'
+  | 'seasonal_sale'
+  | 'new_customer_offer'
+  | 'first_order_discount'
+  | 'category_campaign'
+  | 'business_campaign'
+  | 'limited_time_offer';
+
+export type CampaignStatus = 'draft' | 'active' | 'paused' | 'ended' | 'suspended';
+
+export interface Campaign {
+  _id: string;
+  slug: string;
+  title: string;
+  description: string;
+  campaignType: CampaignType;
+  bannerImage?: string;
+  startDate: string;
+  endDate: string;
+  status: CampaignStatus;
+  effectiveStatus?: string;
+  suspensionReason?: string;
+  targetScope: 'all' | 'businesses' | 'categories' | 'products';
+  applicableBusinesses: string[];
+  applicableCategories: string[];
+  applicableProducts: string[];
+  firstOrderOnly: boolean;
+  newCustomerOnly: boolean;
+  newCustomerWindowDays: number;
+  createdByName?: string;
+  notifiedLaunchAt?: string | null;
+  notifiedEndingSoonAt?: string | null;
+  performance?: {
+    couponCount: number;
+    activeCouponCount: number;
+    totalRedemptions: number;
+    totalDiscountGiven: number;
+    grossOrderValue: number;
+  };
+  coupons?: Offer[];
+  recentRedemptions?: Array<{
+    _id: string;
+    orderNumber: string;
+    customerMasked: string;
+    couponCode: string;
+    offerTitle: string;
+    discountAmount: number;
+    subtotalBeforeDiscount: number;
+    finalTotal: number;
+    status: 'active' | 'restored';
+    restoredAt?: string | null;
+    createdAt: string;
+  }>;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CustomerAvailableCouponsResponse {
+  campaigns: Array<{
+    _id: string;
+    title: string;
+    description: string;
+    campaignType: CampaignType;
+    bannerImage?: string;
+    startDate: string;
+    endDate: string;
+    targetScope: string;
+    firstOrderOnly: boolean;
+    newCustomerOnly: boolean;
+    couponCodes: Array<{ couponCode: string; title: string; ruleDescription: string }>;
+  }>;
+  coupons: Offer[];
+}
+
+export interface CustomerRedemptionHistoryItem {
+  _id: string;
+  offerId: string;
+  ownershipType: 'merchant' | 'platform' | 'campaign';
+  businessId: string;
+  businessName: string;
+  orderId: string;
+  orderNumber: string;
+  couponCode: string;
+  offerTitle: string;
+  discountType: 'percentage' | 'fixed';
+  discountValue: number;
+  discountAmount: number;
+  subtotalBeforeDiscount: number;
+  finalTotal: number;
+  status: 'active' | 'restored';
+  restoredAt?: string | null;
+  restoredReason?: string;
+  createdAt: string;
+}
+
+export interface SuperAdminCampaignsResponse {
+  campaigns: Campaign[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  stats: {
+    totalCampaigns: number;
+    activeCampaigns: number;
+    pausedOrSuspendedCampaigns: number;
+  };
+}
+
+export interface SuperAdminCouponsResponse {
+  coupons: Offer[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  stats: {
+    totalCoupons: number;
+    platformOrCampaignCoupons: number;
+    merchantCoupons: number;
+    suspendedCoupons: number;
+    totalRedemptions: number;
+    totalSavings: number;
+  };
 }
 
 export type OrderStatus =
@@ -1340,6 +1491,37 @@ export interface Order {
   refundRequest?: RefundRequestRecord | null;
   refunds?: RefundRequestRecord[];
   deliveryFailure?: OrderDeliveryFailure | null;
+  effectivePaymentStatus?: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  offlineCollectionStatus?: string | null;
+  adminNotes?: Array<{
+    _id?: string;
+    note: string;
+    actor: string;
+    actorName?: string;
+    actorEmail?: string;
+    actorRole: string;
+    createdAt: string;
+  }>;
+  investigation?: {
+    isEscalated: boolean;
+    priority: 'normal' | 'high' | 'critical';
+    reason?: string;
+    flaggedBy?: string | null;
+    flaggedByEmail?: string;
+    flaggedAt?: string | null;
+    resolvedBy?: string | null;
+    resolvedAt?: string | null;
+    resolutionNote?: string;
+    history?: Array<{
+      action: 'escalated' | 'resolved' | 'reopened';
+      priority?: 'normal' | 'high' | 'critical';
+      reason: string;
+      actor: string;
+      actorEmail?: string;
+      actorRole: string;
+      timestamp: string;
+    }>;
+  } | null;
   productCount?: number;
   itemCount?: number;
   previewImage?: string;
@@ -1478,12 +1660,92 @@ export interface Review {
 export interface Notification {
   _id: string;
   user: string;
+  recipientRole?: 'customer' | 'merchant' | 'admin' | 'superadmin' | 'delivery_person' | 'general' | string;
   title: string;
   message: string;
   type: 'order' | 'review' | 'offer' | 'message' | 'inventory' | 'account' | 'general' | string;
+  eventType?: string;
   isRead: boolean;
   relatedId?: string;
+  relatedOrder?: string;
+  relatedBusiness?: string;
+  metadata?: Record<string, any>;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface NotificationsListResponse {
+  items: Notification[];
+  unreadCount: number;
+  pagination: PaginationMeta;
+}
+
+export interface UserNotificationPreferences {
+  smsTransactionalEnabled: boolean;
+  whatsappTransactionalEnabled: boolean;
+  smsMarketingOptIn: boolean;
+  whatsappMarketingOptIn: boolean;
+  inAppMessageAlertsEnabled?: boolean;
+  promotionalCampaignOptIn?: boolean;
+  consentRecordedAt: string | null;
+  consentSource?: string;
+  optedOutAt: string | null;
+  updatedAt?: string | null;
+}
+
+export interface BusinessMessagingPreferences {
+  businessId: string;
+  smsOrderAlertsEnabled: boolean;
+  whatsappOrderAlertsEnabled: boolean;
+  preferredPhone: string;
+  hasVerifiedStorePhone: boolean;
+  storePhoneMasked: string;
+  consentRecordedAt: string | null;
+  optedOutAt: string | null;
+  updatedAt?: string | null;
+}
+
+export interface MessagingChannelStatus {
+  smsConfigured: boolean;
+  smsPlatformEnabled: boolean;
+  whatsappConfigured: boolean;
+  whatsappPlatformEnabled: boolean;
+}
+
+export interface NotificationPreferencesResponse {
+  userPreferences: UserNotificationPreferences;
+  hasVerifiedPhone: boolean;
+  phoneMasked: string;
+  channelStatus?: MessagingChannelStatus;
+  businessPreferences?: BusinessMessagingPreferences;
+}
+
+export interface MessagingDeliveryLogItem {
+  _id: string;
+  channel: 'sms' | 'whatsapp';
+  notificationType: string;
+  recipientRole: string;
+  recipientPhoneMasked: string;
+  relatedOrder?: string;
+  relatedBusiness?: string;
+  provider: string;
+  providerMessageId?: string;
+  templateName?: string;
+  status:
+    | 'queued'
+    | 'sent'
+    | 'delivered'
+    | 'failed'
+    | 'undelivered'
+    | 'unconfigured_preview'
+    | 'opted_out'
+    | string;
+  attempts: number;
+  isPermanentFailure: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Category {
@@ -1492,9 +1754,15 @@ export interface Category {
   slug: string;
   description?: string;
   icon?: string;
+  image?: string;
   isActive: boolean;
   businessCount?: number;
   productCount?: number;
+  activeProductCount?: number;
+  archivedProductCount?: number;
+  totalReferencedProducts?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface BusinessMessage {
@@ -1507,6 +1775,436 @@ export interface BusinessMessage {
   message: string;
   isRead: boolean;
   createdAt: string;
+}
+
+export interface OrderConversation {
+  _id: string;
+  order: string;
+  orderNumber: string;
+  business: string;
+  businessName: string;
+  customer: string;
+  customerDisplayName: string;
+  merchant: string;
+  merchantDisplayName: string;
+  orderStatusSnapshot: string;
+  lastMessagePreview: string;
+  lastMessageAt: string | null;
+  lastMessageSenderRole: 'customer' | 'merchant' | null;
+  unreadCount: number;
+  customerUnreadCount: number;
+  merchantUnreadCount: number;
+  messageCount: number;
+  canSend: boolean;
+  readOnlyReason: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderConversationMessageItem {
+  _id: string;
+  conversation: string;
+  order: string;
+  business: string;
+  sender: string;
+  senderRole: 'customer' | 'merchant';
+  senderName: string;
+  content: string;
+  messageType: 'text';
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderConversationsListResponse {
+  items: OrderConversation[];
+  totalUnreadCount: number;
+  pagination: PaginationMeta;
+}
+
+export interface OrderMessagesListResponse {
+  viewerRole: 'customer' | 'merchant';
+  conversation: OrderConversation;
+  messages: OrderConversationMessageItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasMoreOlder: boolean;
+  };
+}
+
+export type SupportTicketCategory =
+  | 'order_issue'
+  | 'payment_issue'
+  | 'refund_cancellation'
+  | 'delivery_issue'
+  | 'product_service'
+  | 'account_login'
+  | 'merchant_business'
+  | 'technical_issue'
+  | 'other';
+
+export type SupportTicketPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type SupportTicketStatus =
+  | 'Open'
+  | 'In Progress'
+  | 'Waiting for Customer'
+  | 'Resolved'
+  | 'Closed';
+
+export interface SupportTicketAttachment {
+  attachmentId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedBy?: string;
+  uploadedByName?: string;
+  uploadedByRole?: string;
+  createdAt: string;
+}
+
+export interface SupportTicketStatusHistoryEntry {
+  fromStatus: SupportTicketStatus | null;
+  toStatus: SupportTicketStatus;
+  changedByRole: string;
+  changedByName: string;
+  reason?: string;
+  timestamp: string;
+}
+
+export interface SupportTicket {
+  _id: string;
+  ticketRef: string;
+  subject: string;
+  description: string;
+  category: SupportTicketCategory;
+  priority: SupportTicketPriority;
+  status: SupportTicketStatus;
+  createdBy: string;
+  createdByRole: 'customer' | 'merchant';
+  creatorDisplayName: string;
+  relatedBusiness?: string | null;
+  relatedBusinessName?: string;
+  relatedOrder?: string | null;
+  relatedOrderNumber?: string;
+  assignedAdmin?: string | null;
+  assignedAdminName?: string;
+  assignedAt?: string | null;
+  attachments: SupportTicketAttachment[];
+  statusHistory: SupportTicketStatusHistoryEntry[];
+  publicMessageCount: number;
+  internalNoteCount?: number;
+  lastActivityAt: string;
+  lastPublicReplyAt?: string | null;
+  lastPublicReplyRole?: string | null;
+  resolvedByName?: string;
+  resolvedAt?: string | null;
+  resolutionSummary?: string;
+  closedByName?: string;
+  closedAt?: string | null;
+  closedReason?: string;
+  reopenCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportTicketMessageItem {
+  _id: string;
+  ticket: string;
+  sender: string;
+  senderRole: 'customer' | 'merchant' | 'superadmin' | 'admin';
+  senderName: string;
+  content: string;
+  isInternal: boolean;
+  attachments: SupportTicketAttachment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportTicketListResponse {
+  items: SupportTicket[];
+  pagination: PaginationMeta;
+}
+
+export interface SupportTicketMessagesResponse {
+  viewerRole: 'customer' | 'merchant' | 'superadmin';
+  ticket: SupportTicket;
+  messages: SupportTicketMessageItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasMoreOlder: boolean;
+  };
+}
+
+export interface SuperAdminSupportTicketsListResponse {
+  summary: {
+    totalTickets: number;
+    openTickets: number;
+    inProgressTickets: number;
+    waitingCustomerTickets: number;
+    resolvedTickets: number;
+    closedTickets: number;
+  };
+  items: SupportTicket[];
+  filterOptions: {
+    admins: Array<{ _id: string; name: string; role: string }>;
+  };
+  pagination: PaginationMeta;
+}
+
+export type ReturnRequestReason =
+  | 'Damaged product'
+  | 'Wrong product received'
+  | 'Missing item'
+  | 'Product not as described'
+  | 'Quality issue'
+  | 'Other';
+
+export type ReturnRequestStatus =
+  | 'Requested'
+  | 'Under Merchant Review'
+  | 'Awaiting Customer Information'
+  | 'Approved'
+  | 'Rejected'
+  | 'Return In Transit'
+  | 'Returned to Merchant'
+  | 'Under Dispute Review'
+  | 'Refund Processing'
+  | 'Refunded'
+  | 'Closed';
+
+export type ReturnRequestPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type ReturnResolutionOutcome =
+  | 'none'
+  | 'approved_refund'
+  | 'partial_refund'
+  | 'return_and_refund'
+  | 'favor_customer'
+  | 'favor_merchant'
+  | 'rejected'
+  | 'closed_no_action';
+
+export interface ReturnRequestItem {
+  product: string;
+  variantId?: string | null;
+  variantName?: string;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  requestedAmount: number;
+  image?: string;
+}
+
+export interface ReturnAttachment {
+  attachmentId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageProvider: 'private_db';
+  uploadedBy: string;
+  uploadedByName: string;
+  uploadedByRole: 'customer' | 'merchant' | 'superadmin' | 'admin';
+  createdAt: string;
+}
+
+export interface ReturnMessage {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'customer' | 'merchant' | 'superadmin' | 'admin';
+  body: string;
+  attachmentIds?: string[];
+  createdAt: string;
+}
+
+export interface ReturnInternalNote {
+  noteId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: 'superadmin' | 'admin';
+  note: string;
+  createdAt: string;
+}
+
+export interface ReturnStatusHistoryEntry {
+  fromStatus: ReturnRequestStatus | null;
+  toStatus: ReturnRequestStatus;
+  changedBy: string;
+  changedByName: string;
+  changedByRole: string;
+  reason?: string;
+  note?: string;
+  timestamp: string;
+}
+
+export interface ReturnOrderPaymentSummary {
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  paymentReference?: string | null;
+  isOfflinePayment: boolean;
+  offlineCollectionStatus?: string | null;
+  totalAmount: number;
+  subtotal: number;
+  discount: number;
+  taxAmount: number;
+  deliveryFee: number;
+  capturedAmount: number;
+  refundedAmount: number;
+  pendingOrProcessingRefundAmount: number;
+  remainingRefundableAmount: number;
+  availableToRequestAmount: number;
+  refunds: Array<{
+    refundId?: string;
+    refundReference?: string;
+    status: string;
+    requestedAmount: number;
+    approvedAmount?: number | null;
+    refundedAmount?: number;
+    providerRefundReference?: string | null;
+    failureReason?: string;
+    requestedAt: string;
+    processedAt?: string | null;
+  }>;
+}
+
+export interface ReturnRequest {
+  _id: string;
+  requestRef: string;
+  order: string;
+  orderNumber: string;
+  business: string;
+  businessName: string;
+  customer: string;
+  customerName: string;
+  customerEmail?: string;
+  merchantOwner: string;
+  merchantName: string;
+  items: ReturnRequestItem[];
+  reason: ReturnRequestReason;
+  description: string;
+  priority: ReturnRequestPriority;
+  status: ReturnRequestStatus;
+  eligibleRefundAmount: number;
+  approvedRefundAmount?: number | null;
+  refundedAmount: number;
+  linkedRefundId?: string | null;
+  linkedRefundReference?: string | null;
+  linkedDisputeId?: string | null;
+  linkedDisputeNumber?: string | null;
+  disputeRaised: boolean;
+  disputeReason?: string;
+  disputedAt?: string | null;
+  infoRequestedByRole?: 'merchant' | 'superadmin' | 'admin' | null;
+  infoRequestMessage?: string;
+  infoRequestedAt?: string | null;
+  customerLastRespondedAt?: string | null;
+  returnTrackingNote?: string;
+  inTransitAt?: string | null;
+  receivedByMerchantAt?: string | null;
+  receivedByMerchantName?: string;
+  receivedConditionNote?: string;
+  assignedAdmin?: string | null;
+  assignedAdminName?: string;
+  assignedAt?: string | null;
+  resolutionOutcome: ReturnResolutionOutcome;
+  resolutionReason?: string;
+  resolutionNote?: string;
+  resolvedByName?: string;
+  resolvedAt?: string | null;
+  rejectionReason?: string;
+  rejectedByName?: string;
+  rejectedByRole?: string;
+  rejectedAt?: string | null;
+  closedAt?: string | null;
+  closedReason?: string;
+  attachments: ReturnAttachment[];
+  messages: ReturnMessage[];
+  internalNotes?: ReturnInternalNote[];
+  statusHistory: ReturnStatusHistoryEntry[];
+  orderPaymentSummary?: ReturnOrderPaymentSummary | null;
+  linkedDispute?: {
+    _id: string;
+    disputeNumber: string;
+    status: string;
+    priority: string;
+    resolutionOutcome: string;
+    resolvedAt?: string | null;
+  } | null;
+  lastActivityAt: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReturnEligibleOrderItem {
+  product: string;
+  variantId?: string | null;
+  variantName?: string;
+  name: string;
+  image?: string;
+  unitPrice: number;
+  unitNetRefundEstimate: number;
+  orderedQty: number;
+  alreadyCommittedQty: number;
+  remainingReturnableQty: number;
+  returnWindowDays: number;
+  returnDeadline?: string | null;
+  eligible: boolean;
+  ineligibleReason?: string | null;
+  activeRequestId?: string | null;
+  activeRequestRef?: string | null;
+  activeRequestStatus?: string | null;
+}
+
+export interface ReturnEligibleOrder {
+  _id: string;
+  orderNumber: string;
+  business: string;
+  businessName: string;
+  orderStatus: string;
+  completedAt?: string | null;
+  createdAt: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  totalAmount: number;
+  availableRefundBalance: number;
+  businessReturnPolicyText?: string;
+  hasAnyEligibleItem: boolean;
+  items: ReturnEligibleOrderItem[];
+}
+
+export interface SuperAdminReturnsListResponse {
+  requests: ReturnRequest[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  stats: {
+    total: number;
+    requested: number;
+    underMerchantReview: number;
+    awaitingInfo: number;
+    approved: number;
+    inTransit: number;
+    returnedToMerchant: number;
+    underDispute: number;
+    refundProcessing: number;
+    refunded: number;
+    rejected: number;
+    closed: number;
+    escalatedDisputes: number;
+  };
 }
 
 export interface CartItem {
@@ -2363,6 +3061,8 @@ export interface AdminCommissionMerchantRow {
   grossCommission: number;
   commissionReversals: number;
   netCommission: number;
+  commissionSettled?: number;
+  commissionPendingSettlement?: number;
   refundedAmount: number;
   merchantNetEarnings: number;
   settledPaidAmount: number;
@@ -2518,6 +3218,8 @@ export interface AdminCommissionDashboardData {
     grossPlatformCommission: number;
     commissionAdjustmentsReversals: number;
     netPlatformCommissionEarned: number;
+    commissionSettled?: number;
+    commissionPendingSettlement?: number;
     totalRefundedAmount: number;
     totalMerchantNetEarnings: number;
     settledPayoutTotal: number;
@@ -2899,4 +3601,2744 @@ export interface AdminDocumentsDashboardData {
   businesses: Array<{ _id: string; name: string }>;
   items: FinancialDocumentRecord[];
   pagination: PaginationMeta;
+}
+
+export type SuperAdminRangePreset =
+  | 'all'
+  | 'today'
+  | '7d'
+  | '30d'
+  | 'this_month'
+  | 'previous_month'
+  | 'this_year'
+  | 'custom';
+
+export type SuperAdminGranularity = 'auto' | 'daily' | 'weekly' | 'monthly';
+
+export type SuperAdminActivitySection =
+  | 'all'
+  | 'orders'
+  | 'customers'
+  | 'merchants'
+  | 'approvals'
+  | 'payments'
+  | 'audit';
+
+export interface SuperAdminDateRangeInfo {
+  range: SuperAdminRangePreset;
+  timezone: string;
+  isAllTime: boolean;
+  startDate: string | null;
+  endDate: string | null;
+  daysCount?: number | null;
+}
+
+export interface SuperAdminKpis {
+  totalCustomers: number;
+  allTimeCustomers: number;
+  totalMerchants: number;
+  allTimeMerchants: number;
+  totalApprovedBusinesses: number;
+  allTimeApprovedBusinesses: number;
+  totalBusinesses: number;
+  suspendedBusinesses: number;
+  rejectedBusinesses: number;
+  pendingBusinessApprovals: number;
+  allTimePendingBusinessApprovals: number;
+  totalProducts: number;
+  activeProducts: number;
+  allTimeProducts: number;
+  totalOrders: number;
+  pendingOrders: number;
+  awaitingAcceptanceOrders: number;
+  completedOrders: number;
+  cancelledOrders: number;
+  paidOrdersCount: number;
+  totalMarketplaceRevenue: number;
+  grossCollectedRevenue: number;
+  refundedAmount: number;
+  averageOrderValue: number;
+  unpaidPendingOrdersCount: number;
+  unpaidPendingAmount: number;
+  unpaidCompletedOrdersCount: number;
+  unpaidCompletedAmount: number;
+  failedPaymentOrdersCount: number;
+  platformCommissionEarned: number;
+  grossCommissionEarned: number;
+  commissionReversals: number;
+  pendingMerchantSettlements: number;
+  pendingSettlementBatchesAmount: number;
+  pendingSettlementBatchesCount: number;
+  allTimePendingSettlementBatchesAmount: number;
+  allTimePendingSettlementBatchesCount: number;
+  unsettledPayableAmount: number;
+  unsettledOrdersCount: number;
+  completedSettlementsAmount: number;
+  completedSettlementsCount: number;
+  totalUsers: number;
+  deliveryStaffCount: number;
+  adminsCount: number;
+}
+
+export interface SuperAdminOverviewData {
+  dateRange: SuperAdminDateRangeInfo;
+  refreshedAt: string;
+  definitions: {
+    totalMarketplaceRevenue: string;
+    platformCommissionEarned: string;
+    pendingMerchantSettlements: string;
+  };
+  kpis: SuperAdminKpis;
+  charts: {
+    orderStatusDistribution: Array<{
+      status: string;
+      count: number;
+      totalAmount: number;
+      sharePercent: number;
+    }>;
+    paymentMethodBreakdown: Array<{
+      paymentMethod: string;
+      label: string;
+      orderCount: number;
+      paidOrdersCount: number;
+      collectedRevenue: number;
+      pendingCollectionCount: number;
+      pendingCollectionAmount: number;
+      failedOrdersCount: number;
+      refundedAmount: number;
+      sharePercent: number;
+    }>;
+    categoriesDistribution: Array<{ name: string; value: number }>;
+  };
+  topBusinesses: Array<{
+    businessId: string;
+    businessName: string;
+    slug: string;
+    category: string;
+    city: string;
+    status: string;
+    rating: number;
+    reviewCount: number;
+    totalOrders: number;
+    completedOrders: number;
+    paidOrders: number;
+    collectedRevenue: number;
+    refundedAmount: number;
+    commissionGenerated: number;
+  }>;
+  bestSellingProducts: Array<{
+    productId: string;
+    productName: string;
+    category: string;
+    sku: string;
+    businessId: string;
+    businessName: string;
+    paidUnitsSold: number;
+    totalUnitsOrdered: number;
+    collectedRevenue: number;
+    ordersCount: number;
+    isAvailable: boolean;
+  }>;
+}
+
+export interface SuperAdminTrendsData {
+  dateRange: SuperAdminDateRangeInfo;
+  granularity: 'daily' | 'weekly' | 'monthly';
+  refreshedAt: string;
+  ordersAndRevenue: Array<{
+    key: string;
+    label: string;
+    totalOrders: number;
+    completedOrders: number;
+    pendingOrders: number;
+    cancelledOrders: number;
+    paidOrders: number;
+    collectedRevenue: number;
+    refundedAmount: number;
+    platformCommission: number;
+  }>;
+  userGrowth: Array<{
+    key: string;
+    label: string;
+    newCustomers: number;
+    newMerchants: number;
+    cumulativeCustomers: number;
+    cumulativeMerchants: number;
+  }>;
+}
+
+export interface SuperAdminActivityList<T> {
+  items: T[];
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminActivityData {
+  dateRange: SuperAdminDateRangeInfo;
+  refreshedAt: string;
+  recentOrders: SuperAdminActivityList<{
+    _id: string;
+    orderNumber: string;
+    businessId: string;
+    businessName: string;
+    customerLabel: string;
+    orderStatus: string;
+    paymentStatus: string;
+    paymentMethod: string;
+    deliveryType: string;
+    totalAmount: number;
+    createdAt: string;
+  }>;
+  recentCustomers: SuperAdminActivityList<{
+    _id: string;
+    name: string;
+    maskedEmail: string;
+    status: string;
+    createdAt: string;
+  }>;
+  recentMerchants: SuperAdminActivityList<{
+    _id: string;
+    name: string;
+    maskedEmail: string;
+    status: string;
+    storeCount: number;
+    createdAt: string;
+  }>;
+  pendingApprovals: SuperAdminActivityList<{
+    _id: string;
+    name: string;
+    slug: string;
+    category: string;
+    city: string;
+    state: string;
+    status: string;
+    submittedAt: string;
+    createdAt: string;
+  }>;
+  recentPayments: SuperAdminActivityList<{
+    _id: string;
+    orderNumber: string;
+    businessId: string;
+    businessName: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    offlineCollectionStatus?: string | null;
+    totalAmount: number;
+    refundedAmount: number;
+    activityAt: string;
+  }>;
+  recentPlatformActivity: SuperAdminActivityList<{
+    _id: string;
+    actorRole: string;
+    actorEmailMasked: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    createdAt: string;
+  }>;
+}
+
+export type AccountStatus = 'active' | 'suspended' | 'disabled';
+
+export type MerchantVerificationStatus =
+  | 'verified'
+  | 'pending_verification'
+  | 'action_required'
+  | 'unsubmitted';
+
+export interface SuperAdminManagedUser {
+  _id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  assignedBusiness?: string | null;
+  status: AccountStatus;
+  statusReason: string;
+  statusUpdatedAt?: string | null;
+  profileImage?: string;
+  addressesCount: number;
+  orderCount: number;
+  businessCount: number;
+  lastLoginAt?: string | null;
+  lastActivityAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminUserListResponse {
+  summary: {
+    totalUsers: number;
+    activeUsers: number;
+    suspendedUsers: number;
+    disabledUsers: number;
+    customers: number;
+    merchants: number;
+    deliveryStaff: number;
+    admins: number;
+  };
+  items: SuperAdminManagedUser[];
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminSafeOrderItem {
+  _id: string;
+  orderNumber: string;
+  businessId: string;
+  businessName: string;
+  orderStatus: string;
+  paymentStatus: string;
+  paymentMethod: string;
+  deliveryType: string;
+  totalAmount: number;
+  itemCount: number;
+  createdAt: string;
+}
+
+export interface SuperAdminManagedBusinessSummary {
+  _id: string;
+  name: string;
+  slug: string;
+  category: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  city: string;
+  state: string;
+  postalCode?: string;
+  status: string;
+  statusReason: string;
+  verificationStatus?: MerchantVerificationStatus;
+  submittedAt?: string | null;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  documentsCount: number;
+  rating: number;
+  reviewCount: number;
+  productCount?: number;
+  orderCount?: number;
+  documents?: BusinessDocumentMeta[];
+  applicantDetails?: {
+    fullName?: string;
+    email?: string;
+    phone?: string;
+  } | null;
+  registrationDetails?: {
+    registrationNumber?: string;
+    licenseType?: string;
+    taxId?: string;
+  } | null;
+  createdAt: string;
+}
+
+export interface SuperAdminUserDetailResponse {
+  user: SuperAdminManagedUser & {
+    addressesSummary: Array<{
+      _id: string;
+      addressType: string;
+      label: string;
+      city: string;
+      state: string;
+      postalCode: string;
+      isDefault: boolean;
+    }>;
+  };
+  ownedBusinesses: SuperAdminManagedBusinessSummary[];
+  orders: {
+    items: SuperAdminSafeOrderItem[];
+    pagination: PaginationMeta;
+  };
+  auditLogs: Array<{
+    _id: string;
+    actorRole: string;
+    actorEmail: string;
+    action: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminManagedMerchant {
+  _id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  accountStatus: AccountStatus;
+  statusReason: string;
+  verificationStatus: MerchantVerificationStatus;
+  businessCount: number;
+  primaryBusiness: SuperAdminManagedBusinessSummary | null;
+  businesses: SuperAdminManagedBusinessSummary[];
+  productCount: number;
+  orderCount: number;
+  lastLoginAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminMerchantListResponse {
+  summary: {
+    totalMerchants: number;
+    activeAccounts: number;
+    suspendedOrDisabledAccounts: number;
+    verifiedMerchants: number;
+    pendingVerificationMerchants: number;
+  };
+  items: SuperAdminManagedMerchant[];
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminMerchantDetailResponse {
+  merchant: SuperAdminManagedUser & {
+    accountStatus: AccountStatus;
+    verificationStatus: MerchantVerificationStatus;
+  };
+  businesses: SuperAdminManagedBusinessSummary[];
+  products: {
+    items: Array<{
+      _id: string;
+      businessId: string;
+      businessName: string;
+      name: string;
+      category: string;
+      price: number;
+      discountPrice?: number | null;
+      stock: number;
+      isAvailable: boolean;
+      sku: string;
+      hasVariants: boolean;
+      createdAt: string;
+    }>;
+    pagination: PaginationMeta;
+  };
+  orders: {
+    items: SuperAdminSafeOrderItem[];
+    pagination: PaginationMeta;
+  };
+  auditLogs: Array<{
+    _id: string;
+    actorRole: string;
+    actorEmail: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export type SuperAdminBusinessModerationAction =
+  | 'approve'
+  | 'reject'
+  | 'suspend'
+  | 'reinstate'
+  | 'mark_under_review'
+  | 'request_changes'
+  | 'reopen';
+
+export interface SuperAdminBusinessCompletenessCheck {
+  key: string;
+  label: string;
+  group: 'core' | 'verification';
+  passed: boolean;
+}
+
+export interface SuperAdminBusinessCompleteness {
+  complete: boolean;
+  coreComplete: boolean;
+  hasDocuments: boolean;
+  hasRegistrationDetails: boolean;
+  hasApplicantDetails: boolean;
+  missingCoreFields: string[];
+  missingVerificationFields: string[];
+  missingFields: string[];
+  passedCount: number;
+  totalChecks: number;
+  checks: SuperAdminBusinessCompletenessCheck[];
+}
+
+export interface SuperAdminBusinessApplicationItem {
+  _id: string;
+  name: string;
+  slug: string;
+  category: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  status: BusinessStatus;
+  statusReason: string;
+  verificationStatus: MerchantVerificationStatus;
+  submittedAt?: string | null;
+  effectiveSubmittedAt?: string | null;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deliveryAvailable: boolean;
+  pickupAvailable: boolean;
+  rating: number;
+  reviewCount: number;
+  applicantDetails: {
+    fullName?: string;
+    email?: string;
+    phone?: string;
+  };
+  registrationDetails: {
+    registrationNumber?: string;
+    licenseType?: string;
+    taxId?: string;
+  };
+  owner: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    role: string;
+    status: AccountStatus | string;
+  };
+  documentsCount: number;
+  documents: BusinessDocumentMeta[];
+  statusAudit: Array<{
+    status: string;
+    reason?: string;
+    changedBy: string;
+    changedAt: string;
+  }>;
+  completeness: SuperAdminBusinessCompleteness;
+  allowedActions: SuperAdminBusinessModerationAction[];
+  productCount: number;
+  orderCount: number;
+}
+
+export interface SuperAdminBusinessListResponse {
+  businesses: SuperAdminBusinessApplicationItem[];
+  pagination: PaginationMeta;
+  summary: {
+    total: number;
+    pendingQueue: number;
+    pending: number;
+    underReview: number;
+    changesRequested: number;
+    active: number;
+    rejected: number;
+    suspended: number;
+    draft: number;
+  };
+  categories: string[];
+}
+
+export interface SuperAdminBusinessDetailResponse {
+  business: SuperAdminBusinessApplicationItem & {
+    tagline?: string;
+    description?: string;
+    website?: string;
+    logo?: string;
+    coverImage?: string;
+    minOrderAmount?: number;
+    commissionRate?: number | null;
+    paymentSettings?: Record<string, any>;
+    settlementSummary?: {
+      payoutMethodStatus: string;
+      linkedAccountStatus: string;
+      routeEligible: boolean;
+      settlementFrequency: string;
+      bankName?: string;
+      maskedAccountNumber?: string;
+    };
+  };
+  owner: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    role: string;
+    status: string;
+    statusReason: string;
+    lastLoginAt?: string | null;
+    createdAt: string;
+  } | null;
+  otherBusinessesByOwner: Array<{
+    _id: string;
+    name: string;
+    slug: string;
+    category: string;
+    status: BusinessStatus;
+    city: string;
+    createdAt: string;
+  }>;
+  metrics: {
+    totalProducts: number;
+    availableProducts: number;
+    totalOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    grossRevenue: number;
+    reviewsCount: number;
+  };
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminManagedOrderSummary extends Order {
+  itemLineCount: number;
+  itemCount: number;
+  effectivePaymentStatus: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  offlineCollectionStatus: string | null;
+  customerInfo: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+  };
+  businessInfo: {
+    _id: string;
+    name: string;
+    slug: string;
+    city: string;
+    status: string;
+  };
+  merchantInfo: {
+    _id: string;
+    name: string;
+    email: string;
+    status: string;
+  };
+}
+
+export interface SuperAdminOrderListResponse {
+  orders: SuperAdminManagedOrderSummary[];
+  pagination: PaginationMeta;
+  summary: {
+    totalOrders: number;
+    pendingOrders: number;
+    processingOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    awaitingPaymentOrders: number;
+    awaitingFulfilmentOrders: number;
+    escalatedOrders: number;
+    pendingCancellationRequests: number;
+    pendingRefundRequests: number;
+  };
+  filterOptions: {
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+    merchants: Array<{
+      _id: string;
+      name: string;
+      email: string;
+    }>;
+  };
+}
+
+export interface SuperAdminOrderDetailResponse {
+  order: SuperAdminManagedOrderSummary;
+  customer: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  };
+  business: {
+    _id: string;
+    name: string;
+    slug: string;
+    category: string;
+    city: string;
+    state: string;
+    phone: string;
+    status: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    role: string;
+    status: string;
+  } | null;
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actor: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+  refundRequestCreated?: boolean;
+}
+
+export interface SuperAdminPaymentsSummary {
+  totalCollectedPayments: number;
+  netCollectedRevenue: number;
+  pendingPayments: number;
+  failedPayments: number;
+  refundedAmount: number;
+  totalPlatformCommission: number;
+  totalMerchantEarnings: number;
+  merchantPayableBalance: number;
+  totalSettlementsCompleted: number;
+  settlementsAwaitingProcessing: number;
+  failedSettlementsAmount: number;
+  codCollectedAmount: number;
+  codPendingCollectionAmount: number;
+  counts: {
+    collectedTransactions: number;
+    pendingPayments: number;
+    failedPayments: number;
+    refundedOrders: number;
+    completedSettlements: number;
+    awaitingSettlements: number;
+    discrepancyCount: number;
+    webhookFailureCount: number;
+  };
+  providerStatus: {
+    paymentGateway: {
+      configured: boolean;
+      mode: string;
+      providerLabel: string;
+      isMockAdapter: boolean;
+      message: string;
+    };
+    payoutProvider: {
+      configured: boolean;
+      mode: string;
+      isMockAdapter: boolean;
+      routeApproved: boolean;
+      message: string;
+    };
+  };
+}
+
+export interface SuperAdminPaymentTransaction {
+  _id: string;
+  transactionId: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  businessId: string;
+  businessName: string;
+  merchantId: string;
+  merchantName: string;
+  merchantEmail: string;
+  paymentMethod: string;
+  amount: number;
+  collectedAmount: number;
+  refundedAmount: number;
+  paymentStatus: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  rawPaymentStatus: string;
+  orderStatus: string;
+  gatewayReference: string | null;
+  paymentReference: string | null;
+  gatewayProvider: string | null;
+  gatewayStatus: string | null;
+  reconciliationState: string;
+  offlineCollectionStatus: string | null;
+  collectorName: string | null;
+  collectorRole: string | null;
+  collectedAt: string | null;
+  issueReported: boolean;
+  settlementId: string | null;
+  settlementStatus: string;
+  transactionDate: string;
+  createdAt: string;
+}
+
+export interface SuperAdminPaymentListResponse {
+  transactions: SuperAdminPaymentTransaction[];
+  summary: SuperAdminPaymentsSummary;
+  pagination: PaginationMeta;
+  filterOptions: {
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+  };
+}
+
+export interface SuperAdminPaymentDetailResponse {
+  transaction: SuperAdminPaymentTransaction;
+  customer: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  };
+  business: {
+    _id: string;
+    name: string;
+    category: string;
+    city: string;
+    status: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  } | null;
+  financials: {
+    subtotal: number;
+    discount: number;
+    taxAmount: number;
+    deliveryFee: number;
+    totalAmount: number;
+    capturedAmount: number;
+    refundedAmount: number;
+    inFlightReservedRefundAmount: number;
+    remainingRefundableAmount: number;
+    currency: string;
+  };
+  paymentGateway: OrderPaymentGateway | null;
+  offlinePayment: Order['offlinePayment'] | null;
+  paymentHistory: OrderPaymentHistoryEntry[];
+  refundRequest: RefundRequestRecord | null;
+  refunds: RefundRequestRecord[];
+  commissionBreakdown: OrderEarningsBreakdownItem;
+  commissionRecords: Array<{
+    _id: string;
+    ledgerNumber: string;
+    entryType: string;
+    status: string;
+    commissionRatePercent: number | null;
+    commissionSource: string;
+    commissionBasis: string;
+    eligibleCommissionBaseAmount: number;
+    platformCommissionAmount: number;
+    merchantNetAmount: number;
+    refundAmountAdjusted: number;
+    reason: string;
+    calculatedAt: string;
+  }>;
+  settlement: {
+    _id: string;
+    settlementNumber: string;
+    status: string;
+    netSettlementAmount: number;
+    payoutReference: string;
+    providerPayoutId: string;
+    providerMode: string;
+    reconciliationStatus: string;
+    completedAt: string | null;
+    initiatedAt: string | null;
+  } | null;
+  webhookEvents: Array<{
+    _id: string;
+    eventId: string;
+    providerKey: string;
+    eventType: string;
+    normalizedStatus: string | null;
+    providerOrderId: string | null;
+    providerPaymentId: string | null;
+    amountPaise: number | null;
+    currency: string;
+    signatureVerified: boolean;
+    processingStatus: string;
+    deliveryCount: number;
+    errorCode: string | null;
+    errorMessage: string;
+    receivedAt: string;
+    processedAt: string | null;
+  }>;
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actor: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminCodReconciliationRecord {
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  deliveryType: string;
+  customerName: string;
+  businessId: string;
+  businessName: string;
+  merchantName: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderAmount: number;
+  collectedAmount: number;
+  outstandingAmount: number;
+  collectionStatus: string;
+  collectorName: string | null;
+  collectorRole: string | null;
+  collectionReference: string | null;
+  collectedAt: string | null;
+  issueReported: boolean;
+  issueReason: string;
+  settlementId: string | null;
+  settlementStatus: string;
+  reconciliationState: string;
+  createdAt: string;
+}
+
+export interface SuperAdminCodReconciliationResponse {
+  records: SuperAdminCodReconciliationRecord[];
+  summary: {
+    collectedCashTotal: number;
+    pendingCollectionTotal: number;
+    failedOrCancelledTotal: number;
+    collectedCount: number;
+    pendingCount: number;
+    issueReportedCount: number;
+    settledCashCount: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminWebhookEventRecord {
+  _id: string;
+  eventId: string;
+  providerKey: string;
+  sourceEndpoint: string;
+  eventType: string;
+  normalizedStatus: string | null;
+  providerOrderId: string | null;
+  providerPaymentId: string | null;
+  orderId: string | null;
+  orderNumber: string | null;
+  amountPaise: number | null;
+  currency: string;
+  method: string;
+  signatureVerified: boolean;
+  processingStatus: string;
+  retryable: boolean;
+  deliveryCount: number;
+  attemptCount: number;
+  errorCode: string | null;
+  errorMessage: string;
+  receivedAt: string;
+  lastReceivedAt: string;
+  processedAt: string | null;
+  failedAt: string | null;
+  history: Array<{
+    status: string;
+    note?: string;
+    errorCode?: string | null;
+    timestamp: string;
+  }>;
+}
+
+export interface SuperAdminWebhookListResponse {
+  events: SuperAdminWebhookEventRecord[];
+  summary: {
+    total: number;
+    processed: number;
+    duplicate: number;
+    failed: number;
+    unmatched: number;
+    ignoredOutOfOrder: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminBusinessModerationResponse {
+  business: SuperAdminBusinessApplicationItem;
+  transition: {
+    previousStatus: BusinessStatus;
+    newStatus: BusinessStatus;
+    isReinstatement: boolean;
+  };
+  notification: {
+    inAppCreated: boolean;
+    emailAttempted: boolean;
+    emailSent: boolean;
+    emailConfigured: boolean;
+    emailProvider: string | null;
+    emailError: string | null;
+  };
+}
+
+export type SuperAdminProductModerationAction =
+  | 'hide'
+  | 'restore'
+  | 'approve_review'
+  | 'flag_review'
+  | 'activate'
+  | 'deactivate';
+
+export interface SuperAdminManagedProduct {
+  _id: string;
+  name: string;
+  shortDescription?: string;
+  brand?: string;
+  sku: string;
+  category: string;
+  categoryId?: string | null;
+  categoryIsInactive: boolean;
+  images: string[];
+  price: number;
+  discountPrice?: number | null;
+  effectivePrice: number;
+  stock: number;
+  lowStockThreshold: number;
+  trackInventory: boolean;
+  stockStatus: 'in_stock' | 'low_stock' | 'out_of_stock' | 'untracked';
+  hasVariants: boolean;
+  variantsCount: number;
+  isAvailable: boolean;
+  isDeleted: boolean;
+  deletedAt?: string | null;
+  moderationStatus: 'approved' | 'pending_review' | 'hidden';
+  moderationReason: string;
+  moderatedBy?: string | null;
+  moderatedAt?: string | null;
+  lifecycleStatus: 'active' | 'inactive' | 'hidden' | 'pending_review' | 'archived';
+  rating: number;
+  reviewCount: number;
+  business: {
+    _id: string;
+    name: string;
+    slug: string;
+    status: string;
+    city: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    status: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminProductListResponse {
+  products: SuperAdminManagedProduct[];
+  pagination: PaginationMeta;
+  summary: {
+    total: number;
+    active: number;
+    inactive: number;
+    hidden: number;
+    pendingReview: number;
+    lowStock: number;
+    outOfStock: number;
+    archived: number;
+  };
+  filterOptions: {
+    categories: Array<{
+      _id: string;
+      name: string;
+      slug: string;
+      isActive: boolean;
+    }>;
+    merchants: Array<{
+      _id: string;
+      name: string;
+      email: string;
+    }>;
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+  };
+}
+
+export interface SuperAdminProductDetailResponse {
+  product: SuperAdminManagedProduct & {
+    description: string;
+    weight: string;
+    dimensions: string;
+    tags: string[];
+    attributes: Record<string, string>;
+    variantAttributes: string[];
+    variants: ProductVariant[];
+    moderationHistory: Array<{
+      action: string;
+      reason?: string;
+      actor: string;
+      actorEmail?: string;
+      actorRole: string;
+      createdAt: string;
+    }>;
+    referencedOrdersCount: number;
+  };
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminManagedOrderSummary extends Order {
+  itemLineCount: number;
+  itemCount: number;
+  effectivePaymentStatus: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  offlineCollectionStatus: string | null;
+  customerInfo: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+  };
+  businessInfo: {
+    _id: string;
+    name: string;
+    slug: string;
+    city: string;
+    status: string;
+  };
+  merchantInfo: {
+    _id: string;
+    name: string;
+    email: string;
+    status: string;
+  };
+}
+
+export interface SuperAdminOrderListResponse {
+  orders: SuperAdminManagedOrderSummary[];
+  pagination: PaginationMeta;
+  summary: {
+    totalOrders: number;
+    pendingOrders: number;
+    processingOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    awaitingPaymentOrders: number;
+    awaitingFulfilmentOrders: number;
+    escalatedOrders: number;
+    pendingCancellationRequests: number;
+    pendingRefundRequests: number;
+  };
+  filterOptions: {
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+    merchants: Array<{
+      _id: string;
+      name: string;
+      email: string;
+    }>;
+  };
+}
+
+export interface SuperAdminOrderDetailResponse {
+  order: SuperAdminManagedOrderSummary;
+  customer: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  };
+  business: {
+    _id: string;
+    name: string;
+    slug: string;
+    category: string;
+    city: string;
+    state: string;
+    phone: string;
+    status: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    role: string;
+    status: string;
+  } | null;
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actor: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+  refundRequestCreated?: boolean;
+}
+
+export interface SuperAdminPaymentsSummary {
+  totalCollectedPayments: number;
+  netCollectedRevenue: number;
+  pendingPayments: number;
+  failedPayments: number;
+  refundedAmount: number;
+  totalPlatformCommission: number;
+  totalMerchantEarnings: number;
+  merchantPayableBalance: number;
+  totalSettlementsCompleted: number;
+  settlementsAwaitingProcessing: number;
+  failedSettlementsAmount: number;
+  codCollectedAmount: number;
+  codPendingCollectionAmount: number;
+  counts: {
+    collectedTransactions: number;
+    pendingPayments: number;
+    failedPayments: number;
+    refundedOrders: number;
+    completedSettlements: number;
+    awaitingSettlements: number;
+    discrepancyCount: number;
+    webhookFailureCount: number;
+  };
+  providerStatus: {
+    paymentGateway: {
+      configured: boolean;
+      mode: string;
+      providerLabel: string;
+      isMockAdapter: boolean;
+      message: string;
+    };
+    payoutProvider: {
+      configured: boolean;
+      mode: string;
+      isMockAdapter: boolean;
+      routeApproved: boolean;
+      message: string;
+    };
+  };
+}
+
+export interface SuperAdminPaymentTransaction {
+  _id: string;
+  transactionId: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  businessId: string;
+  businessName: string;
+  merchantId: string;
+  merchantName: string;
+  merchantEmail: string;
+  paymentMethod: string;
+  amount: number;
+  collectedAmount: number;
+  refundedAmount: number;
+  paymentStatus: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  rawPaymentStatus: string;
+  orderStatus: string;
+  gatewayReference: string | null;
+  paymentReference: string | null;
+  gatewayProvider: string | null;
+  gatewayStatus: string | null;
+  reconciliationState: string;
+  offlineCollectionStatus: string | null;
+  collectorName: string | null;
+  collectorRole: string | null;
+  collectedAt: string | null;
+  issueReported: boolean;
+  settlementId: string | null;
+  settlementStatus: string;
+  transactionDate: string;
+  createdAt: string;
+}
+
+export interface SuperAdminPaymentListResponse {
+  transactions: SuperAdminPaymentTransaction[];
+  summary: SuperAdminPaymentsSummary;
+  pagination: PaginationMeta;
+  filterOptions: {
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+  };
+}
+
+export interface SuperAdminPaymentDetailResponse {
+  transaction: SuperAdminPaymentTransaction;
+  customer: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  };
+  business: {
+    _id: string;
+    name: string;
+    category: string;
+    city: string;
+    status: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  } | null;
+  financials: {
+    subtotal: number;
+    discount: number;
+    taxAmount: number;
+    deliveryFee: number;
+    totalAmount: number;
+    capturedAmount: number;
+    refundedAmount: number;
+    inFlightReservedRefundAmount: number;
+    remainingRefundableAmount: number;
+    currency: string;
+  };
+  paymentGateway: OrderPaymentGateway | null;
+  offlinePayment: Order['offlinePayment'] | null;
+  paymentHistory: OrderPaymentHistoryEntry[];
+  refundRequest: RefundRequestRecord | null;
+  refunds: RefundRequestRecord[];
+  commissionBreakdown: OrderEarningsBreakdownItem;
+  commissionRecords: Array<{
+    _id: string;
+    ledgerNumber: string;
+    entryType: string;
+    status: string;
+    commissionRatePercent: number | null;
+    commissionSource: string;
+    commissionBasis: string;
+    eligibleCommissionBaseAmount: number;
+    platformCommissionAmount: number;
+    merchantNetAmount: number;
+    refundAmountAdjusted: number;
+    reason: string;
+    calculatedAt: string;
+  }>;
+  settlement: {
+    _id: string;
+    settlementNumber: string;
+    status: string;
+    netSettlementAmount: number;
+    payoutReference: string;
+    providerPayoutId: string;
+    providerMode: string;
+    reconciliationStatus: string;
+    completedAt: string | null;
+    initiatedAt: string | null;
+  } | null;
+  webhookEvents: Array<{
+    _id: string;
+    eventId: string;
+    providerKey: string;
+    eventType: string;
+    normalizedStatus: string | null;
+    providerOrderId: string | null;
+    providerPaymentId: string | null;
+    amountPaise: number | null;
+    currency: string;
+    signatureVerified: boolean;
+    processingStatus: string;
+    deliveryCount: number;
+    errorCode: string | null;
+    errorMessage: string;
+    receivedAt: string;
+    processedAt: string | null;
+  }>;
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actor: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminCodReconciliationRecord {
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  deliveryType: string;
+  customerName: string;
+  businessId: string;
+  businessName: string;
+  merchantName: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderAmount: number;
+  collectedAmount: number;
+  outstandingAmount: number;
+  collectionStatus: string;
+  collectorName: string | null;
+  collectorRole: string | null;
+  collectionReference: string | null;
+  collectedAt: string | null;
+  issueReported: boolean;
+  issueReason: string;
+  settlementId: string | null;
+  settlementStatus: string;
+  reconciliationState: string;
+  createdAt: string;
+}
+
+export interface SuperAdminCodReconciliationResponse {
+  records: SuperAdminCodReconciliationRecord[];
+  summary: {
+    collectedCashTotal: number;
+    pendingCollectionTotal: number;
+    failedOrCancelledTotal: number;
+    collectedCount: number;
+    pendingCount: number;
+    issueReportedCount: number;
+    settledCashCount: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminWebhookEventRecord {
+  _id: string;
+  eventId: string;
+  providerKey: string;
+  sourceEndpoint: string;
+  eventType: string;
+  normalizedStatus: string | null;
+  providerOrderId: string | null;
+  providerPaymentId: string | null;
+  orderId: string | null;
+  orderNumber: string | null;
+  amountPaise: number | null;
+  currency: string;
+  method: string;
+  signatureVerified: boolean;
+  processingStatus: string;
+  retryable: boolean;
+  deliveryCount: number;
+  attemptCount: number;
+  errorCode: string | null;
+  errorMessage: string;
+  receivedAt: string;
+  lastReceivedAt: string;
+  processedAt: string | null;
+  failedAt: string | null;
+  history: Array<{
+    status: string;
+    note?: string;
+    errorCode?: string | null;
+    timestamp: string;
+  }>;
+}
+
+export interface SuperAdminWebhookListResponse {
+  events: SuperAdminWebhookEventRecord[];
+  summary: {
+    total: number;
+    processed: number;
+    duplicate: number;
+    failed: number;
+    unmatched: number;
+    ignoredOutOfOrder: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminCategoryItem {
+  _id: string;
+  name: string;
+  slug: string;
+  description: string;
+  icon: string;
+  image: string;
+  commissionRate?: number | null;
+  isActive: boolean;
+  productCount: number;
+  activeProductCount: number;
+  archivedProductCount: number;
+  totalReferencedProducts: number;
+  businessCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminCategoryListResponse {
+  categories: SuperAdminCategoryItem[];
+  summary: {
+    total: number;
+    active: number;
+    inactive: number;
+    totalProductsAssociated: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminCategoryDetailResponse {
+  category: SuperAdminCategoryItem;
+  products: {
+    items: Array<{
+      _id: string;
+      name: string;
+      sku: string;
+      price: number;
+      discountPrice?: number | null;
+      stock: number;
+      images: string[];
+      isAvailable: boolean;
+      moderationStatus: string;
+      lifecycleStatus: string;
+      businessName: string;
+      businessStatus: string;
+      createdAt: string;
+    }>;
+    pagination: PaginationMeta;
+  };
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminManagedOrderSummary extends Order {
+  itemLineCount: number;
+  itemCount: number;
+  effectivePaymentStatus: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  offlineCollectionStatus: string | null;
+  customerInfo: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+  };
+  businessInfo: {
+    _id: string;
+    name: string;
+    slug: string;
+    city: string;
+    status: string;
+  };
+  merchantInfo: {
+    _id: string;
+    name: string;
+    email: string;
+    status: string;
+  };
+}
+
+export interface SuperAdminOrderListResponse {
+  orders: SuperAdminManagedOrderSummary[];
+  pagination: PaginationMeta;
+  summary: {
+    totalOrders: number;
+    pendingOrders: number;
+    processingOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    awaitingPaymentOrders: number;
+    awaitingFulfilmentOrders: number;
+    escalatedOrders: number;
+    pendingCancellationRequests: number;
+    pendingRefundRequests: number;
+  };
+  filterOptions: {
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+    merchants: Array<{
+      _id: string;
+      name: string;
+      email: string;
+    }>;
+  };
+}
+
+export interface SuperAdminOrderDetailResponse {
+  order: SuperAdminManagedOrderSummary;
+  customer: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  };
+  business: {
+    _id: string;
+    name: string;
+    slug: string;
+    category: string;
+    city: string;
+    state: string;
+    phone: string;
+    status: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    role: string;
+    status: string;
+  } | null;
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actor: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+  refundRequestCreated?: boolean;
+}
+
+export interface SuperAdminPaymentsSummary {
+  totalCollectedPayments: number;
+  netCollectedRevenue: number;
+  pendingPayments: number;
+  failedPayments: number;
+  refundedAmount: number;
+  totalPlatformCommission: number;
+  totalMerchantEarnings: number;
+  merchantPayableBalance: number;
+  totalSettlementsCompleted: number;
+  settlementsAwaitingProcessing: number;
+  failedSettlementsAmount: number;
+  codCollectedAmount: number;
+  codPendingCollectionAmount: number;
+  counts: {
+    collectedTransactions: number;
+    pendingPayments: number;
+    failedPayments: number;
+    refundedOrders: number;
+    completedSettlements: number;
+    awaitingSettlements: number;
+    discrepancyCount: number;
+    webhookFailureCount: number;
+  };
+  providerStatus: {
+    paymentGateway: {
+      configured: boolean;
+      mode: string;
+      providerLabel: string;
+      isMockAdapter: boolean;
+      message: string;
+    };
+    payoutProvider: {
+      configured: boolean;
+      mode: string;
+      isMockAdapter: boolean;
+      routeApproved: boolean;
+      message: string;
+    };
+  };
+}
+
+export interface SuperAdminPaymentTransaction {
+  _id: string;
+  transactionId: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  businessId: string;
+  businessName: string;
+  merchantId: string;
+  merchantName: string;
+  merchantEmail: string;
+  paymentMethod: string;
+  amount: number;
+  collectedAmount: number;
+  refundedAmount: number;
+  paymentStatus: 'pending' | 'paid' | 'partially_refunded' | 'refunded' | 'failed';
+  rawPaymentStatus: string;
+  orderStatus: string;
+  gatewayReference: string | null;
+  paymentReference: string | null;
+  gatewayProvider: string | null;
+  gatewayStatus: string | null;
+  reconciliationState: string;
+  offlineCollectionStatus: string | null;
+  collectorName: string | null;
+  collectorRole: string | null;
+  collectedAt: string | null;
+  issueReported: boolean;
+  settlementId: string | null;
+  settlementStatus: string;
+  transactionDate: string;
+  createdAt: string;
+}
+
+export interface SuperAdminPaymentListResponse {
+  transactions: SuperAdminPaymentTransaction[];
+  summary: SuperAdminPaymentsSummary;
+  pagination: PaginationMeta;
+  filterOptions: {
+    businesses: Array<{
+      _id: string;
+      name: string;
+      status: string;
+    }>;
+  };
+}
+
+export interface SuperAdminPaymentDetailResponse {
+  transaction: SuperAdminPaymentTransaction;
+  customer: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  };
+  business: {
+    _id: string;
+    name: string;
+    category: string;
+    city: string;
+    status: string;
+  };
+  merchant: {
+    _id: string;
+    name: string;
+    email: string;
+    phone: string;
+    status: string;
+  } | null;
+  financials: {
+    subtotal: number;
+    discount: number;
+    taxAmount: number;
+    deliveryFee: number;
+    totalAmount: number;
+    capturedAmount: number;
+    refundedAmount: number;
+    inFlightReservedRefundAmount: number;
+    remainingRefundableAmount: number;
+    currency: string;
+  };
+  paymentGateway: OrderPaymentGateway | null;
+  offlinePayment: Order['offlinePayment'] | null;
+  paymentHistory: OrderPaymentHistoryEntry[];
+  refundRequest: RefundRequestRecord | null;
+  refunds: RefundRequestRecord[];
+  commissionBreakdown: OrderEarningsBreakdownItem;
+  commissionRecords: Array<{
+    _id: string;
+    ledgerNumber: string;
+    entryType: string;
+    status: string;
+    commissionRatePercent: number | null;
+    commissionSource: string;
+    commissionBasis: string;
+    eligibleCommissionBaseAmount: number;
+    platformCommissionAmount: number;
+    merchantNetAmount: number;
+    refundAmountAdjusted: number;
+    reason: string;
+    calculatedAt: string;
+  }>;
+  settlement: {
+    _id: string;
+    settlementNumber: string;
+    status: string;
+    netSettlementAmount: number;
+    payoutReference: string;
+    providerPayoutId: string;
+    providerMode: string;
+    reconciliationStatus: string;
+    completedAt: string | null;
+    initiatedAt: string | null;
+  } | null;
+  webhookEvents: Array<{
+    _id: string;
+    eventId: string;
+    providerKey: string;
+    eventType: string;
+    normalizedStatus: string | null;
+    providerOrderId: string | null;
+    providerPaymentId: string | null;
+    amountPaise: number | null;
+    currency: string;
+    signatureVerified: boolean;
+    processingStatus: string;
+    deliveryCount: number;
+    errorCode: string | null;
+    errorMessage: string;
+    receivedAt: string;
+    processedAt: string | null;
+  }>;
+  auditLogs: Array<{
+    _id: string;
+    action: string;
+    actor: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminCodReconciliationRecord {
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  deliveryType: string;
+  customerName: string;
+  businessId: string;
+  businessName: string;
+  merchantName: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderAmount: number;
+  collectedAmount: number;
+  outstandingAmount: number;
+  collectionStatus: string;
+  collectorName: string | null;
+  collectorRole: string | null;
+  collectionReference: string | null;
+  collectedAt: string | null;
+  issueReported: boolean;
+  issueReason: string;
+  settlementId: string | null;
+  settlementStatus: string;
+  reconciliationState: string;
+  createdAt: string;
+}
+
+export interface SuperAdminCodReconciliationResponse {
+  records: SuperAdminCodReconciliationRecord[];
+  summary: {
+    collectedCashTotal: number;
+    pendingCollectionTotal: number;
+    failedOrCancelledTotal: number;
+    collectedCount: number;
+    pendingCount: number;
+    issueReportedCount: number;
+    settledCashCount: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminWebhookEventRecord {
+  _id: string;
+  eventId: string;
+  providerKey: string;
+  sourceEndpoint: string;
+  eventType: string;
+  normalizedStatus: string | null;
+  providerOrderId: string | null;
+  providerPaymentId: string | null;
+  orderId: string | null;
+  orderNumber: string | null;
+  amountPaise: number | null;
+  currency: string;
+  method: string;
+  signatureVerified: boolean;
+  processingStatus: string;
+  retryable: boolean;
+  deliveryCount: number;
+  attemptCount: number;
+  errorCode: string | null;
+  errorMessage: string;
+  receivedAt: string;
+  lastReceivedAt: string;
+  processedAt: string | null;
+  failedAt: string | null;
+  history: Array<{
+    status: string;
+    note?: string;
+    errorCode?: string | null;
+    timestamp: string;
+  }>;
+}
+
+export interface SuperAdminWebhookListResponse {
+  events: SuperAdminWebhookEventRecord[];
+  summary: {
+    total: number;
+    processed: number;
+    duplicate: number;
+    failed: number;
+    unmatched: number;
+    ignoredOutOfOrder: number;
+  };
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminReviewItem {
+  _id: string;
+  reviewType: 'product' | 'business';
+  customer: string;
+  customerName: string;
+  customerEmail?: string;
+  business: string;
+  businessName: string;
+  businessStatus?: string;
+  merchantOwnerId?: string;
+  merchantName: string;
+  product?: string | null;
+  productName?: string | null;
+  order?: string | null;
+  verifiedPurchase: boolean;
+  rating: number;
+  customerServiceRating?: number;
+  deliveryRating?: number;
+  title?: string;
+  comment: string;
+  imagesCount: number;
+  status: 'published' | 'pending' | 'flagged' | 'rejected' | 'hidden';
+  reportCount: number;
+  moderationCategory?: string;
+  moderationReason?: string;
+  moderatedBy?: string;
+  moderatedAt?: string;
+  hasOwnerResponse?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminReviewsListResponse {
+  items: SuperAdminReviewItem[];
+  pagination: PaginationMeta;
+  summary: {
+    totalReviews: number;
+    publishedReviews: number;
+    flaggedOrReportedReviews: number;
+    hiddenOrRejectedReviews: number;
+    pendingReviews: number;
+    verifiedPurchaseReviews: number;
+    averagePublishedRating: number;
+  };
+  filterOptions: {
+    businesses: Array<{ _id: string; name: string; status: string }>;
+    moderationCategories: string[];
+  };
+}
+
+export interface SuperAdminReviewDetailResponse {
+  review: any;
+  customer: { _id: string; name: string; email?: string; phone?: string; accountStatus?: string; createdAt?: string } | null;
+  business: { _id: string; name: string; category?: string; status?: string; isVerified?: boolean; rating?: number; reviewCount?: number; owner?: string; email?: string; phone?: string } | null;
+  merchantOwner: { _id: string; name: string; email?: string; phone?: string; status?: string } | null;
+  product: { _id: string; name: string; sku?: string; price?: number; stock?: number; rating?: number; reviewCount?: number; isAvailable?: boolean; status?: string; images?: string[] } | null;
+  order: { _id: string; orderNumber: string; orderStatus: string; paymentStatus: string; totalAmount: number; createdAt: string } | null;
+  auditLogs: Array<{
+    _id: string;
+    actor: string;
+    actorRole: string;
+    actorEmail?: string;
+    action: string;
+    details?: Record<string, any>;
+    createdAt: string;
+  }>;
+  moderationCategories: string[];
+}
+
+export type DisputeCategory =
+  | 'product_not_received'
+  | 'incorrect_or_damaged'
+  | 'order_cancellation_issue'
+  | 'refund_not_received'
+  | 'payment_issue'
+  | 'merchant_customer_complaint'
+  | 'other';
+
+export type DisputeStatus =
+  | 'open'
+  | 'under_review'
+  | 'awaiting_customer'
+  | 'awaiting_merchant'
+  | 'resolved'
+  | 'rejected'
+  | 'closed';
+
+export type DisputePriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type DisputeResolutionOutcome =
+  | 'none'
+  | 'favor_customer'
+  | 'favor_merchant'
+  | 'mutual_resolution'
+  | 'refund_initiated'
+  | 'rejected'
+  | 'no_action_needed';
+
+export interface DisputeAttachmentInput {
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface DisputeAttachment {
+  attachmentId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  uploadedByName: string;
+  uploadedByRole: 'customer' | 'merchant' | 'superadmin' | 'admin';
+  createdAt: string;
+}
+
+export interface DisputeMessage {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'customer' | 'merchant' | 'superadmin' | 'admin';
+  body: string;
+  attachmentIds?: string[];
+  createdAt: string;
+}
+
+export interface DisputeInternalNote {
+  noteId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: 'superadmin' | 'admin';
+  note: string;
+  createdAt: string;
+}
+
+export interface DisputeFinding {
+  findingId: string;
+  authorId: string;
+  authorName: string;
+  summary: string;
+  visibility: 'internal' | 'participants';
+  createdAt: string;
+}
+
+export interface DisputeStatusHistoryEntry {
+  fromStatus: DisputeStatus | null;
+  toStatus: DisputeStatus;
+  changedBy: string;
+  changedByName: string;
+  changedByRole: string;
+  reason?: string;
+  notes?: string;
+  timestamp: string;
+}
+
+export interface DisputeRecord {
+  _id: string;
+  disputeNumber: string;
+  orderId: string;
+  orderNumber: string;
+  paymentReference?: string | null;
+  paymentMethod?: string | null;
+  paymentStatusAtFiling?: string | null;
+  orderTotalAtFiling?: number;
+  business: string;
+  businessName: string;
+  merchantOwner: string;
+  merchantName: string;
+  customer: string;
+  customerName: string;
+  customerEmail?: string;
+  openedBy: string;
+  openedByRole: 'customer' | 'superadmin' | 'admin';
+  category: DisputeCategory;
+  subject: string;
+  description: string;
+  status: DisputeStatus;
+  priority: DisputePriority;
+  assignedAdmin?: string | null;
+  assignedAdminName?: string | null;
+  assignedAt?: string | null;
+  infoRequestedFrom?: 'customer' | 'merchant' | null;
+  infoRequestMessage?: string | null;
+  resolutionOutcome?: DisputeResolutionOutcome;
+  resolutionReason?: string | null;
+  resolutionNotes?: string | null;
+  resolvedBy?: string | null;
+  resolvedByName?: string | null;
+  resolvedAt?: string | null;
+  closedBy?: string | null;
+  closedAt?: string | null;
+  reopenCount: number;
+  lastReopenedAt?: string | null;
+  lastReopenReason?: string | null;
+  linkedRefundId?: string | null;
+  linkedRefundReference?: string | null;
+  messages: DisputeMessage[];
+  internalNotes?: DisputeInternalNote[];
+  findings: DisputeFinding[];
+  attachments: DisputeAttachment[];
+  statusHistory: DisputeStatusHistoryEntry[];
+  lastActivityAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminDisputesListResponse {
+  items: DisputeRecord[];
+  pagination: PaginationMeta;
+  summary: {
+    totalDisputes: number;
+    openDisputes: number;
+    underReviewDisputes: number;
+    awaitingParticipantDisputes: number;
+    resolvedDisputes: number;
+    rejectedDisputes: number;
+    closedDisputes: number;
+    unassignedActiveDisputes: number;
+  };
+  filterOptions: {
+    admins: Array<{ _id: string; name: string; email?: string }>;
+    businesses: Array<{ _id: string; name: string; status: string }>;
+    categories: DisputeCategory[];
+    statuses: DisputeStatus[];
+    priorities: DisputePriority[];
+    resolutionOutcomes: DisputeResolutionOutcome[];
+  };
+}
+
+export interface ParticipantDisputesListResponse {
+  items: DisputeRecord[];
+  pagination: PaginationMeta;
+}
+
+export interface DisputeDetailResponse {
+  dispute: DisputeRecord;
+  orderSummary: {
+    _id: string;
+    orderNumber: string;
+    orderStatus: string;
+    fulfilmentMethod?: string;
+    paymentMethod?: string;
+    paymentStatus: string;
+    paymentReference?: string | null;
+    totalAmount: number;
+    commissionAmount?: number;
+    merchantEarnings?: number;
+    settlementStatus?: string;
+    items: any[];
+    refundBalance?: {
+      capturedAmount: number;
+      refundedAmount: number;
+      remainingRefundableAmount: number;
+      availableToRequestAmount: number;
+    };
+    refunds?: Array<{
+      refundId: string;
+      refundReference: string;
+      status: string;
+      requestedAmount: number;
+      approvedAmount?: number | null;
+      refundedAmount?: number;
+      reason: string;
+      requestedAt: string;
+      processedAt?: string | null;
+    }>;
+    createdAt: string;
+  } | null;
+  business?: { _id: string; name: string; status?: string; isVerified?: boolean; phone?: string; email?: string; owner?: string } | null;
+  customer?: { _id: string; name: string; email?: string; phone?: string; accountStatus?: string } | null;
+  merchantOwner?: { _id: string; name: string; email?: string; phone?: string; accountStatus?: string } | null;
+  auditLogs?: Array<{
+    _id: string;
+    actor: string;
+    actorRole: string;
+    actorEmail?: string;
+    action: string;
+    details?: Record<string, any>;
+    createdAt: string;
+  }>;
+  resolutionOutcomes?: DisputeResolutionOutcome[];
+}
+
+export interface PlatformDeliveryConfig {
+  platformDeliveryEnabled: boolean;
+  pickupEnabled: boolean;
+  merchantDeliveryEnabled: boolean;
+  thirdPartyDeliveryEnabled: boolean;
+  enforceGlobalServiceAreas: boolean;
+  defaultDeliveryCharge: number | null;
+  minOrderAmountForDelivery: number;
+  freeDeliveryThreshold: number | null;
+  defaultEstimatedTimeMin: number | null;
+  defaultEstimatedTimeMax: number | null;
+  maxDeliveryDistanceKm: number | null;
+  currency: 'INR';
+  updatedBy?: string;
+  updatedAt?: string | null;
+}
+
+export interface DeliveryProviderStatusInfo {
+  configured: boolean;
+  mode: 'disabled' | 'mock' | 'external';
+  environment: 'unconfigured' | 'sandbox' | 'production';
+  providerKey: string | null;
+  providerLabel: string;
+  isMockAdapter: boolean;
+  missingEnvVars: string[];
+  message: string;
+}
+
+export interface SuperAdminDeliveryOverviewResponse {
+  deliveryConfig: PlatformDeliveryConfig;
+  thirdPartyProvider: DeliveryProviderStatusInfo;
+  summary: {
+    totalPlatformZones: number;
+    activePlatformZones: number;
+    totalBusinessZones: number;
+    totalBusinesses: number;
+    deliveryEnabledBusinesses: number;
+    pickupEnabledBusinesses: number;
+    thirdPartyOptedInBusinesses: number;
+    zoneEnforcedBusinesses: number;
+  };
+  auditLogs: Array<{
+    _id: string;
+    actor: string;
+    actorRole: string;
+    actorEmail?: string;
+    action: string;
+    targetType: string;
+    targetId?: string;
+    details?: Record<string, any>;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminDeliveryZoneItem {
+  _id: string;
+  scope: 'platform' | 'business';
+  business: string | null;
+  businessName: string;
+  name: string;
+  description: string;
+  zoneType: 'pincode' | 'locality' | 'radius';
+  postalCodes: string[];
+  localities: string[];
+  minRadiusKm: number;
+  radiusKm: number | null;
+  centerLatitude: number | null;
+  centerLongitude: number | null;
+  maxDistanceKm: number | null;
+  priority: number;
+  pricingType: 'fixed' | 'distance_based';
+  deliveryFee: number;
+  baseFee: number;
+  baseDistanceKm: number;
+  perKmFee: number;
+  additionalFee: number;
+  minOrderAmount: number;
+  freeDeliveryThreshold: number | null;
+  estimatedTimeMin: number | null;
+  estimatedTimeMax: number | null;
+  isActive: boolean;
+  orderCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminDeliveryZonesResponse {
+  items: SuperAdminDeliveryZoneItem[];
+  pagination: PaginationMeta;
+  businesses: Array<{ _id: string; name: string; status: string }>;
+}
+
+export interface SuperAdminMerchantDeliveryItem {
+  _id: string;
+  name: string;
+  city: string;
+  state: string;
+  status: string;
+  isVerified: boolean;
+  owner: { _id: string; name: string; email?: string; phone?: string } | null;
+  deliveryAvailable: boolean;
+  pickupAvailable: boolean;
+  minOrderAmount: number;
+  deliveryConfig: {
+    enforceZones: boolean;
+    usePlatformDefaults: boolean;
+    defaultDeliveryFee: number;
+    freeDeliveryThreshold: number | null;
+    estimatedTimeMin: number | null;
+    estimatedTimeMax: number | null;
+    thirdPartyDeliveryEnabled: boolean;
+  };
+  zoneSummary: {
+    totalZones: number;
+    activeZones: number;
+    zoneNames: string[];
+  };
+  deliveryAdminControl: {
+    lastOverrideBy?: string;
+    lastOverrideEmail?: string;
+    lastOverrideReason?: string;
+    lastOverrideAt?: string | null;
+  } | null;
+}
+
+export interface SuperAdminMerchantDeliveryListResponse {
+  items: SuperAdminMerchantDeliveryItem[];
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminReportsOverviewResponse {
+  dateWindow: {
+    range: string;
+    timezone: string;
+    startYmd: string | null;
+    endInclusiveYmd: string | null;
+    granularity: 'daily' | 'weekly' | 'monthly';
+  };
+  marketplace: {
+    totalCustomersAllTime: number;
+    totalMerchantsAllTime: number;
+    newCustomersInRange: number;
+    newMerchantsInRange: number;
+    totalBusinesses: number;
+    approvedBusinesses: number;
+    totalProducts: number;
+    activeProducts: number;
+  };
+  sales: {
+    totalOrders: number;
+    completedOrders: number;
+    pendingOrders: number;
+    cancelledOrders: number;
+    paidOrdersCount: number;
+    grossPlacedOrderValue: number;
+    averageOrderValue: number;
+  };
+  financial: {
+    collectedRevenueGross: number;
+    refundedAmount: number;
+    collectedRevenueNet: number;
+    pendingPaymentsCount: number;
+    pendingPaymentsAmount: number;
+    failedPaymentsCount: number;
+    failedPaymentsAmount: number;
+    platformCommissionNet: number;
+    platformCommissionGross: number;
+    platformCommissionReversals: number;
+    completedSettlementsAmount: number;
+    completedSettlementsCount: number;
+    pendingSettlementBatchesAmount: number;
+    merchantPayableBalance: number;
+  };
+  charts: {
+    salesTrends: Array<{
+      dateKey: string;
+      totalOrders: number;
+      completedOrders: number;
+      cancelledOrders: number;
+      grossOrderValue: number;
+      collectedRevenue: number;
+      refundedAmount: number;
+    }>;
+    userGrowth: Array<{
+      dateKey: string;
+      newCustomers: number;
+      newMerchants: number;
+    }>;
+    orderStatusDistribution: Array<{ status: string; count: number; totalValue: number }>;
+    paymentStatusDistribution: Array<{ status: string; count: number; totalValue: number }>;
+    paymentMethodReconciliation: Array<{
+      paymentMethod: string;
+      totalOrders: number;
+      paidOrders: number;
+      collectedAmount: number;
+      pendingCount: number;
+      pendingAmount: number;
+      failedCount: number;
+      failedAmount: number;
+      refundedAmount: number;
+    }>;
+    categorySalesBreakdown: Array<{
+      category: string;
+      unitsSold: number;
+      grossSales: number;
+      collectedSales: number;
+      orderCount: number;
+    }>;
+    merchantComparison: Array<{
+      businessId: string;
+      businessName: string;
+      totalOrders: number;
+      completedOrders: number;
+      paidOrders: number;
+      collectedRevenue: number;
+      grossOrderValue: number;
+    }>;
+  };
+  filterOptions: {
+    businesses: Array<{ _id: string; name: string; category?: string; status: string }>;
+    categories: string[];
+  };
+}
+
+export interface SuperAdminSalesReportResponse {
+  items: Array<{
+    _id: string;
+    orderNumber: string;
+    businessId: string;
+    businessName: string;
+    customerDisplay: string;
+    orderStatus: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    deliveryType: string;
+    deliveryFee: number;
+    totalAmount: number;
+    refundedAmount: number;
+    platformCommission: number;
+    merchantNetEarnings: number;
+    createdAt: string;
+  }>;
+  byBusiness: Array<{
+    businessId: string;
+    businessName: string;
+    totalOrders: number;
+    completedOrders: number;
+    pendingOrders: number;
+    cancelledOrders: number;
+    collectedRevenue: number;
+    refundedAmount: number;
+  }>;
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminFinancialReportResponse {
+  paymentReconciliation: Array<{
+    paymentMethod: string;
+    totalOrders: number;
+    paidOrdersCount: number;
+    collectedAmount: number;
+    pendingCollectionCount: number;
+    pendingCollectionAmount: number;
+    failedCount: number;
+    failedAmount: number;
+    refundedAmount: number;
+  }>;
+  settlements: Array<{
+    _id: string;
+    settlementNumber: string;
+    businessName: string;
+    grossOrderAmount: number;
+    platformCommissionAmount: number;
+    netSettlementAmount: number;
+    status: string;
+    payoutMode: string;
+    createdAt: string;
+    completedAt: string | null;
+  }>;
+  commissionByBusiness: Array<{
+    businessId: string;
+    businessName: string;
+    entriesCount: number;
+    grossCommission: number;
+    reversals: number;
+    netCommission: number;
+  }>;
+  refundedOrders: Array<{
+    _id: string;
+    orderNumber: string;
+    businessName: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    totalAmount: number;
+    refundedAmount: number;
+    createdAt: string;
+  }>;
+}
+
+export interface SuperAdminProductsReportResponse {
+  bestSellingProducts: Array<{
+    productId: string;
+    productName: string;
+    sku?: string;
+    category: string;
+    businessName: string;
+    currentStock?: number;
+    unitsSold: number;
+    grossSales: number;
+    collectedSales: number;
+  }>;
+  lowStockProducts: Array<{
+    _id: string;
+    name: string;
+    sku?: string;
+    category?: string;
+    price: number;
+    stock: number;
+    businessName: string;
+  }>;
+  outOfStockProducts: Array<{
+    _id: string;
+    name: string;
+    sku?: string;
+    category?: string;
+    price: number;
+    stock: number;
+    businessName: string;
+  }>;
+  categoryInventorySummary: Array<{
+    category: string;
+    totalProducts: number;
+    activeProducts: number;
+    outOfStockCount: number;
+    lowStockCount: number;
+    avgPrice: number;
+  }>;
+  listingActivity: {
+    newlyListedCount: number;
+    availableNewlyListed: number;
+  };
+}
+
+export interface SuperAdminMerchantPerformanceReportResponse {
+  items: Array<{
+    _id: string;
+    businessName: string;
+    category?: string;
+    city?: string;
+    status: string;
+    isVerified: boolean;
+    ownerName: string;
+    rating: number;
+    reviewCount: number;
+    totalOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    paidOrders: number;
+    grossOrderValue: number;
+    collectedRevenue: number;
+    platformCommission: number;
+    averageOrderValue: number;
+    fulfilmentRatePercent: number | null;
+  }>;
+  pagination: PaginationMeta;
+}
+
+export interface SuperAdminAuditLogRecord {
+  _id: string;
+  eventId: string;
+  actor: string;
+  actorName: string;
+  actorRole: string;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  reason: string;
+  previousValue?: any;
+  newValue?: any;
+  details: Record<string, any>;
+  correlationId: string;
+  createdAt: string;
+}
+
+export interface SuperAdminAuditLogsListResponse {
+  items: SuperAdminAuditLogRecord[];
+  pagination: PaginationMeta;
+  dateWindow: {
+    range: string;
+    timezone: string;
+    startYmd: string | null;
+    endInclusiveYmd: string | null;
+  };
+  filterOptions: {
+    targetTypes: string[];
+    actions: string[];
+    admins: Array<{ _id: string; name: string; email?: string; role: string }>;
+  };
+}
+
+export interface SuperAdminAuditLogDetailResponse {
+  event: SuperAdminAuditLogRecord;
+  actorDetails: { _id: string; name: string; email?: string; role: string; status?: string } | null;
+}
+
+export type PlatformSettingsSectionKey =
+  | 'general'
+  | 'marketplace'
+  | 'commission_financial'
+  | 'notifications'
+  | 'security';
+
+export interface PublicPlatformSettings {
+  platformName: string;
+  platformDescription: string;
+  platformLogo: string;
+  supportEmail: string;
+  supportPhone: string;
+  publicWebsiteUrl: string;
+  defaultLanguage: string;
+  defaultTimezone: string;
+  defaultCurrency: 'INR';
+  currencySymbol: string;
+  dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY';
+  timeFormat: '12h' | '24h';
+  maintenanceMode: boolean;
+  allowNewRegistrations: boolean;
+  allowCustomerRegistrations: boolean;
+  allowMerchantRegistrations: boolean;
+  allowMerchantOnboarding: boolean;
+  allowNewBusinessListings: boolean;
+  requireManualBusinessApproval: boolean;
+  allowProductReviews: boolean;
+  allowCustomerReviews: boolean;
+  featuredListingEnabled: boolean;
+}
+
+export interface PlatformSettingsAuditEntry {
+  _id: string;
+  eventId: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  reason: string;
+  previousValue?: Record<string, any>;
+  newValue?: Record<string, any>;
+  details?: Record<string, any>;
+  correlationId: string;
+  createdAt: string;
+}
+
+export interface SuperAdminPlatformSettingsOverview {
+  settings: {
+    _id: string;
+    key: string;
+    maintenanceMode: boolean;
+    allowNewRegistrations: boolean;
+    allowMerchantOnboarding: boolean;
+    requireManualBusinessApproval: boolean;
+    supportEmail: string;
+    generalConfig: {
+      platformName: string;
+      platformDescription: string;
+      platformLogo: string;
+      supportEmail: string;
+      supportPhone: string;
+      publicWebsiteUrl: string;
+      defaultLanguage: string;
+      defaultTimezone: string;
+      defaultCurrency: 'INR';
+      dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY';
+      timeFormat: '12h' | '24h';
+    };
+    marketplaceConfig: {
+      allowCustomerRegistrations: boolean;
+      allowMerchantRegistrations: boolean;
+      allowNewBusinessListings: boolean;
+      allowProductReviews: boolean;
+      allowCustomerReviews: boolean;
+      reviewsAutoPublish: boolean;
+      featuredListingEnabled: boolean;
+    };
+    notificationConfig: {
+      inAppEnabled: boolean;
+      emailEnabled: boolean;
+      smsEnabled: boolean;
+      whatsappEnabled: boolean;
+      orderStatusEmailsEnabled: boolean;
+      disputeAlertEmailsEnabled: boolean;
+      businessApprovalEmailsEnabled: boolean;
+    };
+    securityConfig: {
+      minPasswordLength: number;
+      requireUppercaseInPassword: boolean;
+      requireNumberOrSymbolInPassword: boolean;
+      passwordResetExpiryMinutes: number;
+      sessionTimeoutWarningEnabled: boolean;
+      requireStrongAdminPasswords: boolean;
+    };
+    commissionDefaults: {
+      commissionEnabled: boolean;
+      defaultCommissionRate: number | null;
+      commissionBasis: 'order_total' | 'product_subtotal_after_discount' | 'subtotal_minus_discount_plus_tax';
+      commissionCurrency: 'INR';
+      commissionRoundingMode: 'half_up' | 'floor' | 'ceil';
+      commissionRefundPolicy: 'proportional_reversal' | 'full_refund_only' | 'no_reversal' | 'pending_decision';
+      commissionEffectiveFrom: string | null;
+      scheduledCommissionConfig: Record<string, any> | null;
+      razorpayRouteEnabled: boolean;
+      categoryOverrideCount: number;
+      businessOverrideCount: number;
+      taxConfiguration: {
+        taxConfigured: boolean;
+        defaultTaxRatePercent: number | null;
+        status: 'not_configured';
+        note: string;
+      };
+    };
+    deliveryDefaultsSummary: {
+      platformDeliveryEnabled: boolean;
+      pickupEnabled: boolean;
+      merchantDeliveryEnabled: boolean;
+      thirdPartyDeliveryEnabled: boolean;
+      enforceGlobalServiceAreas: boolean;
+      defaultDeliveryCharge: number | null;
+      minOrderAmountForDelivery: number;
+      freeDeliveryThreshold: number | null;
+      defaultEstimatedTimeMin: number | null;
+      defaultEstimatedTimeMax: number | null;
+      maxDeliveryDistanceKm: number | null;
+      currency: 'INR';
+      activePlatformZones: number;
+      totalPlatformZones: number;
+      thirdPartyProviderConfigured: boolean;
+      manageEndpoint: string;
+    };
+    settingsVersion: number;
+    updatedBy?: string;
+    updatedByEmail?: string;
+    updatedByRole?: string;
+    lastUpdatedAt?: string | null;
+  };
+  integrations: {
+    notifications: {
+      inApp: { configured: boolean; status: 'active'; provider: string; note: string };
+      email: { configured: boolean; status: 'configured' | 'not_configured'; provider: string; note: string };
+      sms: { configured: boolean; status: 'not_configured'; provider: string; note: string };
+      whatsapp: { configured: boolean; status: 'not_configured'; provider: string; note: string };
+    };
+    securityPosture: {
+      jwtAccessTokenTtl: string;
+      jwtRefreshTokenTtl: string;
+      jwtSecretConfigured: boolean;
+      refreshSecretConfigured: boolean;
+      paymentGatewayMode: string;
+      webhookSignatureVerificationConfigured: boolean;
+      rbacEnforcedOnBackend: boolean;
+      superAdminRouteIsolation: boolean;
+      immutableAuditLogs: boolean;
+      adminLockoutProtection: string;
+      secretsExposureNote: string;
+    };
+  };
+  recentChangeHistory: PlatformSettingsAuditEntry[];
 }

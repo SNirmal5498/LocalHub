@@ -6,6 +6,7 @@ import { escapeRegex } from '../utils/offerHelpers.js';
 import {
   doesCategoryMatch,
   hydrateAccessibleProductsByIds,
+  isProductInInactiveCategory,
   queryMarketplaceProducts,
   slugifyCategory,
 } from '../services/productQuery.js';
@@ -70,6 +71,9 @@ function formatProductPayload(doc: any, includeInactiveVariants: boolean) {
         : DEFAULT_LOW_STOCK_THRESHOLD,
     trackInventory: plain.trackInventory !== false,
     isDeleted: Boolean(plain.isDeleted),
+    moderationStatus: plain.moderationStatus || 'approved',
+    moderationReason: plain.moderationReason || '',
+    moderatedAt: plain.moderatedAt || null,
     hasVariants,
     variants: visibleVariants,
     variantAttributes: summary ? summary.variantAttributes : [],
@@ -470,10 +474,14 @@ router.get('/merchant', authenticateToken, requireRole('owner', 'admin'), async 
 
     const countsRow = summaryAgg[0] || {};
     const totalPages = Math.max(1, Math.ceil(total / parsedLimit));
+    const inactiveCategories = await Category.find({ isActive: false }).select('_id name slug').lean();
 
     return res.json({
       success: true,
-      data: items.map(p => formatProductPayload(p, true)),
+      data: items.map(p => ({
+        ...formatProductPayload(p, true),
+        categoryIsInactive: isProductInInactiveCategory(p, inactiveCategories),
+      })),
       counts: {
         total: Number(countsRow.total || 0),
         active: Number(countsRow.active || 0),
@@ -518,8 +526,13 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
 
     if (!isPrivilegedViewer) {
       queryFilter.isAvailable = true;
-      const inactiveCategories = await Category.find({ isActive: false }).select('name slug').lean();
+      queryFilter.moderationStatus = { $ne: 'hidden' };
+      const inactiveCategories = await Category.find({ isActive: false }).select('_id name slug').lean();
       if (inactiveCategories.length > 0) {
+        const inactiveCategoryIds = inactiveCategories.map(ic => String(ic._id)).filter(Boolean);
+        if (inactiveCategoryIds.length > 0) {
+          queryFilter.categoryId = { $nin: inactiveCategoryIds };
+        }
         const distinctCats = (await Product.distinct('category', queryFilter)) as string[];
         const blockedCats = distinctCats.filter(cat =>
           inactiveCategories.some(ic => doesCategoryMatch(cat, ic.name, ic.slug || slugifyCategory(ic.name)))
@@ -585,20 +598,16 @@ router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
       !business ||
       business.isDeleted ||
       (business.status !== 'active' && !isPrivilegedViewer) ||
-      (product.isDeleted && !isPrivilegedViewer)
+      (product.isDeleted && !isPrivilegedViewer) ||
+      (product.moderationStatus === 'hidden' && !isPrivilegedViewer)
     ) {
       return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
-    if (!isPrivilegedViewer) {
-      const inactiveCategories = await Category.find({ isActive: false }).select('name slug').lean();
-      if (
-        inactiveCategories.some(ic =>
-          doesCategoryMatch(product.category, ic.name, ic.slug || slugifyCategory(ic.name))
-        )
-      ) {
-        return res.status(404).json({ success: false, message: 'Product not found.' });
-      }
+    const inactiveCategories = await Category.find({ isActive: false }).select('_id name slug').lean();
+    const categoryIsInactive = isProductInInactiveCategory(product, inactiveCategories);
+    if (!isPrivilegedViewer && categoryIsInactive) {
+      return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
     const formatted = formatProductPayload(product, Boolean(isPrivilegedViewer));
@@ -606,6 +615,7 @@ router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
       success: true,
       data: {
         ...formatted,
+        ...(isPrivilegedViewer ? { categoryIsInactive } : {}),
         businessName: business.name,
         businessSlug: business.slug,
         businessCity: business.city,
@@ -651,10 +661,23 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       lowStockThreshold,
       trackInventory,
       isAvailable = true,
+      isReturnable,
+      returnWindowDays,
       sku,
       tags,
       variants,
     } = req.body || {};
+
+    if (!isAdminRole(req.user!.role)) {
+      const forbiddenModKeys = ['moderationStatus', 'moderationReason', 'moderatedBy', 'moderatedAt', 'moderationHistory'];
+      const touched = forbiddenModKeys.find(k => req.body?.[k] !== undefined);
+      if (touched) {
+        return res.status(403).json({
+          success: false,
+          message: `Forbidden. Moderation field "${touched}" cannot be set by merchants.`,
+        });
+      }
+    }
 
     const hasIncomingVariants = Array.isArray(variants) && variants.length > 0;
     if (!businessId || typeof businessId !== 'string' || !businessId.trim()) {
@@ -735,6 +758,25 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       }),
     });
 
+    let resolvedIsReturnable = true;
+    if (isReturnable !== undefined) {
+      if (typeof isReturnable !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'isReturnable must be a boolean.' });
+      }
+      resolvedIsReturnable = isReturnable;
+    }
+    let resolvedReturnWindowDays: number | null = null;
+    if (returnWindowDays !== undefined && returnWindowDays !== null && returnWindowDays !== '') {
+      const parsedDays = Number(returnWindowDays);
+      if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 90) {
+        return res.status(400).json({
+          success: false,
+          message: 'returnWindowDays must be an integer between 0 and 90 (or null).',
+        });
+      }
+      resolvedReturnWindowDays = parsedDays;
+    }
+
     const newProduct = await Product.create({
       business: businessId.trim(),
       name: cleanName,
@@ -753,6 +795,8 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       lowStockThreshold: resolvedThreshold,
       trackInventory: trackInventory !== undefined ? trackInventory : true,
       isAvailable,
+      isReturnable: resolvedIsReturnable,
+      returnWindowDays: resolvedReturnWindowDays,
       isDeleted: false,
       deletedAt: null,
       deletedBy: null,
@@ -846,6 +890,27 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       return res.status(403).json({ success: false, message: 'Forbidden. Cannot reassign product to another business.' });
     }
 
+    if (!authz.isAdmin) {
+      const forbiddenModKeys = ['moderationStatus', 'moderationReason', 'moderatedBy', 'moderatedAt', 'moderationHistory'];
+      const touchedModKey = forbiddenModKeys.find(k => req.body?.[k] !== undefined);
+      if (touchedModKey) {
+        return res.status(403).json({
+          success: false,
+          code: 'PRODUCT_MODERATION_FORBIDDEN',
+          message: `Forbidden. Administrative field "${touchedModKey}" cannot be modified by merchants.`,
+        });
+      }
+      if (product.moderationStatus === 'hidden' && req.body?.isAvailable === true) {
+        return res.status(403).json({
+          success: false,
+          code: 'PRODUCT_MODERATED_BY_ADMIN',
+          message: product.moderationReason
+            ? `This product was hidden by SuperAdmin moderation (${product.moderationReason}) and cannot be republished.`
+            : 'This product was hidden by SuperAdmin moderation and cannot be republished.',
+        });
+      }
+    }
+
     const {
       business: _b,
       businessId: _bId,
@@ -894,12 +959,19 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       product.dimensions = validateOptionalText(safeBody.dimensions, 'Dimensions', 80);
     }
     if (safeBody.category !== undefined || safeBody.categoryId !== undefined) {
-      const resolvedCategory = await resolveProductCategoryInput({
-        category: safeBody.category !== undefined ? safeBody.category : product.category,
-        categoryId: safeBody.categoryId !== undefined ? safeBody.categoryId : null,
-      });
-      product.category = resolvedCategory.category;
-      product.categoryId = resolvedCategory.categoryId;
+      const isKeepingSameCategory =
+        (safeBody.category === undefined ||
+          String(safeBody.category).trim().toLowerCase() === String(product.category || '').trim().toLowerCase()) &&
+        (safeBody.categoryId === undefined ||
+          String(safeBody.categoryId || '') === String(product.categoryId || ''));
+      if (!isKeepingSameCategory) {
+        const resolvedCategory = await resolveProductCategoryInput({
+          category: safeBody.category !== undefined ? safeBody.category : product.category,
+          categoryId: safeBody.categoryId !== undefined ? safeBody.categoryId : null,
+        });
+        product.category = resolvedCategory.category;
+        product.categoryId = resolvedCategory.categoryId;
+      }
     }
     if (safeBody.images !== undefined) {
       product.images = validateProductImages(safeBody.images);
@@ -927,6 +999,26 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
         return res.status(400).json({ success: false, message: 'isAvailable must be a boolean.' });
       }
       product.isAvailable = safeBody.isAvailable;
+    }
+    if (safeBody.isReturnable !== undefined) {
+      if (typeof safeBody.isReturnable !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'isReturnable must be a boolean.' });
+      }
+      product.isReturnable = safeBody.isReturnable;
+    }
+    if (safeBody.returnWindowDays !== undefined) {
+      if (safeBody.returnWindowDays === null || safeBody.returnWindowDays === '') {
+        product.returnWindowDays = null;
+      } else {
+        const parsedDays = Number(safeBody.returnWindowDays);
+        if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 90) {
+          return res.status(400).json({
+            success: false,
+            message: 'returnWindowDays must be an integer between 0 and 90 (or null).',
+          });
+        }
+        product.returnWindowDays = parsedDays;
+      }
     }
 
     if (incomingVariants !== undefined) {
@@ -1119,6 +1211,16 @@ router.patch('/:id/status', authenticateToken, requireRole('owner', 'admin'), as
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+
+    if (!authz.isAdmin && product.moderationStatus === 'hidden' && (wantsRestore || req.body?.isAvailable === true)) {
+      return res.status(403).json({
+        success: false,
+        code: 'PRODUCT_MODERATED_BY_ADMIN',
+        message: product.moderationReason
+          ? `This product was hidden by SuperAdmin moderation (${product.moderationReason}) and cannot be republished or restored by the merchant.`
+          : 'This product was hidden by SuperAdmin moderation and cannot be republished or restored by the merchant.',
+      });
+    }
 
     if (wantsRestore) {
       product.isDeleted = false;

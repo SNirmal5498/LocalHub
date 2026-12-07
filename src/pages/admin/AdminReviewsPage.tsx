@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.js';
+import { SuperAdminReviewsWorkspace } from '../../components/admin/SuperAdminReviewsWorkspace.js';
 import { Review } from '../../types/index.js';
 import { RatingStars } from '../../components/common/RatingStars.js';
 import {
@@ -36,7 +38,7 @@ const MODERATION_CRITERIA = [
   { id: 'other', label: 'Other Policy Violation' },
 ];
 
-export const AdminReviewsPage: React.FC = () => {
+const LegacyAdminReviewsView: React.FC = () => {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -566,4 +568,12 @@ export const AdminReviewsPage: React.FC = () => {
       )}
     </div>
   );
+};
+
+export const AdminReviewsPage: React.FC = () => {
+  const { user } = useAuth();
+  if (user?.role === 'superadmin') {
+    return <SuperAdminReviewsWorkspace />;
+  }
+  return <LegacyAdminReviewsView />;
 };

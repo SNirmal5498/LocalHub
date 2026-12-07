@@ -2,10 +2,12 @@ import mongoose, { Schema } from 'mongoose';
 
 export type DeliveryZoneType = 'pincode' | 'locality' | 'radius';
 export type DeliveryPricingType = 'fixed' | 'distance_based';
+export type DeliveryZoneScope = 'business' | 'platform';
 
 export interface IDeliveryZone {
   _id: string;
-  business: string;
+  scope?: DeliveryZoneScope;
+  business: string | null;
   name: string;
   description: string;
   zoneType: DeliveryZoneType;
@@ -36,7 +38,13 @@ export interface IDeliveryZone {
 const DeliveryZoneSchema = new Schema<IDeliveryZone>(
   {
     _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
-    business: { type: String, required: true, index: true },
+    scope: {
+      type: String,
+      enum: ['business', 'platform'],
+      default: 'business',
+      index: true,
+    },
+    business: { type: String, default: null, index: true },
     name: { type: String, required: true, trim: true },
     description: { type: String, default: '', trim: true },
     zoneType: {
@@ -79,6 +87,8 @@ const DeliveryZoneSchema = new Schema<IDeliveryZone>(
 
 DeliveryZoneSchema.index({ business: 1, isActive: 1, priority: -1 });
 DeliveryZoneSchema.index({ business: 1, name: 1 });
+DeliveryZoneSchema.index({ scope: 1, isActive: 1, priority: -1 });
+DeliveryZoneSchema.index({ scope: 1, name: 1 });
 
 export const DeliveryZone =
   mongoose.models.DeliveryZone ||

@@ -1,23 +1,48 @@
+import crypto from 'node:crypto';
+
 export class OfferValidationError extends Error {
   statusCode: number;
+  code: string;
 
-  constructor(message: string, statusCode = 400) {
+  constructor(message: string, statusCode = 400, code = 'OFFER_ERROR') {
     super(message);
     this.name = 'OfferValidationError';
     this.statusCode = statusCode;
+    this.code = code;
   }
 }
 
 const COUPON_CODE_REGEX = /^[A-Z0-9][A-Z0-9_-]{1,31}$/;
 
 /**
+ * Generates a cryptographically random, uppercase coupon code safely matching COUPON_CODE_REGEX.
+ */
+export function generateSafeCouponCodeCandidate(prefix = 'LH'): string {
+  const cleanPrefix = String(prefix || 'LH')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 10) || 'LH';
+  const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `${cleanPrefix}-${suffix}`;
+}
+
+/**
  * Consistent normalization rule for coupon codes:
  * Trim leading/trailing spaces, strip internal spaces, and convert to uppercase.
+ * Rejects comma/semicolon-separated stacking attempts cleanly.
  */
 export function normalizeCouponCode(raw: unknown): string {
   if (raw === undefined || raw === null) return '';
   if (typeof raw !== 'string') {
     throw new OfferValidationError('Coupon code must be text.');
+  }
+  if (/[,;+|]/.test(raw)) {
+    throw new OfferValidationError(
+      'Only one coupon code may be applied per order. Multiple stacked coupons are not permitted.',
+      400,
+      'COUPON_STACKING_NOT_ALLOWED'
+    );
   }
   const normalized = raw.trim().replace(/\s+/g, '').toUpperCase();
   if (!normalized) return '';
@@ -29,12 +54,18 @@ export function normalizeCouponCode(raw: unknown): string {
   return normalized;
 }
 
-export type OfferLifecycleStatus = 'active' | 'scheduled' | 'expired' | 'paused';
+export type OfferLifecycleStatus = 'active' | 'scheduled' | 'expired' | 'paused' | 'suspended';
 
 export function computeOfferLifecycleStatus(
-  offer: { isActive?: boolean; startDate?: string | Date | null; endDate?: string | Date | null },
+  offer: {
+    isActive?: boolean;
+    isSuspendedByAdmin?: boolean;
+    startDate?: string | Date | null;
+    endDate?: string | Date | null;
+  },
   now = new Date()
 ): OfferLifecycleStatus {
+  if (offer?.isSuspendedByAdmin) return 'suspended';
   if (!offer?.isActive) return 'paused';
   if (offer.endDate && new Date(offer.endDate) < now) return 'expired';
   if (offer.startDate && new Date(offer.startDate) > now) return 'scheduled';

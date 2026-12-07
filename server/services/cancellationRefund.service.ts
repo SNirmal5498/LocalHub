@@ -29,6 +29,10 @@ import {
 import { getActivePaymentProviderAdapter } from './paymentProvider/registry.js';
 import { serializeRefundForCaller } from './paymentProvider/helpers.js';
 import { fromPaise, toPaise } from './earnings.service.js';
+import {
+  notifyCancellationRequestedNotifications,
+  notifyCancellationReviewedNotifications,
+} from './orderNotifications.service.js';
 
 export const CANCELLATION_REASON_OPTIONS = [
   'Ordered by mistake',
@@ -272,16 +276,15 @@ export async function submitCustomerCancellationRequest(params: {
 
   try {
     const business = await Business.findById(updated.business).select('owner name').lean();
-    if (business?.owner) {
-      await Notification.create({
-        user: String(business.owner),
-        title: `Cancellation Request: Order #${updated.orderNumber}`,
-        message: `${updated.customerName} requested order cancellation (${cleanReason}). Please review cleanly.`,
-        type: 'order',
-        relatedId: String(updated._id),
-        isRead: false,
-      });
-    }
+    await notifyCancellationRequestedNotifications({
+      order: updated,
+      businessOwnerId: business?.owner ? String(business.owner) : undefined,
+      businessName: business?.name || updated.businessName,
+      reason: cleanReason,
+      requestSequence: Array.isArray(updated.cancellationRequest?.history)
+        ? updated.cancellationRequest.history.length
+        : 1,
+    });
   } catch {
     // Non-blocking notification
   }
@@ -386,13 +389,14 @@ export async function reviewCancellationRequest(params: {
     });
 
     try {
-      await Notification.create({
-        user: rejected.customer,
-        title: `Cancellation Request Declined: Order #${rejected.orderNumber}`,
-        message: `${business?.name || 'Store'} declined your cancellation request: ${rejectionReason}`,
-        type: 'order',
-        relatedId: String(rejected._id),
-        isRead: false,
+      await notifyCancellationReviewedNotifications({
+        order: rejected,
+        businessName: business?.name || rejected.businessName,
+        approved: false,
+        reason: rejectionReason,
+        reviewSequence: Array.isArray(rejected.cancellationRequest?.history)
+          ? rejected.cancellationRequest.history.length
+          : 1,
       });
     } catch {
       // Non-blocking notification
@@ -484,6 +488,19 @@ export async function reviewCancellationRequest(params: {
     reason: approvalNote,
   });
 
+  try {
+    const { restoreCouponForOrderIfPermitted } = await import('./offer.service.js');
+    await restoreCouponForOrderIfPermitted({
+      order: approved,
+      trigger: 'cancelled',
+      actorId: String(params.actorId),
+      actorRole: params.actorRole,
+      reason: approvalNote,
+    });
+  } catch (couponErr) {
+    console.warn('[Cancellation Approval Coupon Restore Warning]:', couponErr);
+  }
+
   await writeAuditTrail({
     actor: String(params.actorId),
     actorRole: params.actorRole,
@@ -497,13 +514,13 @@ export async function reviewCancellationRequest(params: {
   });
 
   try {
-    await Notification.create({
-      user: approved.customer,
-      title: `Order #${approved.orderNumber} Cancellation Approved`,
-      message: `${business?.name || 'Store'} approved your cancellation request.${approved.paymentStatus === 'paid' ? ' You may submit a refund request if needed.' : ''}`,
-      type: 'order',
-      relatedId: String(approved._id),
-      isRead: false,
+    await notifyCancellationReviewedNotifications({
+      order: approved,
+      businessName: business?.name || approved.businessName,
+      approved: true,
+      reviewSequence: Array.isArray(approved.cancellationRequest?.history)
+        ? approved.cancellationRequest.history.length
+        : 1,
     });
   } catch {
     // Non-blocking notification
@@ -2097,4 +2114,281 @@ export async function ensureRefundRequestForCancelledPaidOrderOnce(params: {
   });
 
   return { created: true, order: updated };
+}
+
+/**
+ * Allows an authorized SuperAdmin resolving a verified dispute to either link an existing
+ * refund on that order or initiate a new 'Requested' refund request without creating duplicates
+ * or auto-marking any refund or payment as completed.
+ */
+export async function submitDisputeRefundRequest(params: {
+  orderId: unknown;
+  disputeId: string;
+  disputeNumber: string;
+  actorId: string;
+  actorRole: string;
+  mode?: 'initiate' | 'link_existing';
+  existingRefundId?: unknown;
+  requestedAmount?: unknown;
+  reason?: unknown;
+  explanation?: unknown;
+}) {
+  const orderId = validateOrderId(params.orderId);
+  const mode = params.mode === 'link_existing' ? 'link_existing' : 'initiate';
+
+  if (mode === 'link_existing') {
+    const cleanExistingId =
+      typeof params.existingRefundId === 'string' ? params.existingRefundId.trim() : '';
+    const order = await Order.findById(orderId);
+    if (!order) {
+      throw new CancellationRefundError(404, 'Order not found.', 'ORDER_NOT_FOUND');
+    }
+    const existingList = getNormalizedRefundListForOrder(order);
+    if (existingList.length === 0) {
+      throw new CancellationRefundError(
+        400,
+        'No existing refund request found on this order to link.',
+        'NO_REFUND_REQUEST'
+      );
+    }
+    const target = cleanExistingId
+      ? existingList.find((r) => r.refundId === cleanExistingId || r.refundReference === cleanExistingId)
+      : selectPrimaryRefundSummary(existingList) || existingList[existingList.length - 1];
+    if (!target) {
+      throw new CancellationRefundError(404, 'Specified refund record not found on order.', 'REFUND_NOT_FOUND');
+    }
+
+    await writeAuditTrail({
+      actor: String(params.actorId),
+      actorRole: params.actorRole || 'superadmin',
+      action: 'order.refund_linked_to_dispute',
+      targetId: String(order._id),
+      details: {
+        orderNumber: order.orderNumber,
+        disputeId: params.disputeId,
+        disputeNumber: params.disputeNumber,
+        refundId: target.refundId,
+        refundReference: target.refundReference,
+        refundStatus: target.status,
+      },
+    });
+
+    return {
+      order,
+      refund: target,
+      linkedExisting: true,
+      balanceSummary: computeRefundBalanceSummary(order),
+    };
+  }
+
+  const cleanReason = normalizeRequiredReason(
+    params.reason || 'Approved return or dispute',
+    3,
+    'Refund reason'
+  );
+  const cleanExplanation = normalizeOptionalExplanation(
+    params.explanation || `Initiated via dispute ${params.disputeNumber}`
+  );
+  const idempotencyKey = `dispute_rfnd_${params.disputeId}`;
+
+  const MAX_CAS_ATTEMPTS = 4;
+  let finalUpdated: any = null;
+  let createdRefundRecord: IRefundRequest | null = null;
+  let idempotentReplay = false;
+
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const order = await Order.findById(orderId);
+    if (!order) {
+      throw new CancellationRefundError(404, 'Order not found.', 'ORDER_NOT_FOUND');
+    }
+
+    assertCapturedPaymentEligibleForRefund(order);
+
+    const existingList = getNormalizedRefundListForOrder(order);
+    const existingForDispute = existingList.find((r) => r.idempotencyKey === idempotencyKey);
+    if (existingForDispute) {
+      finalUpdated = order;
+      createdRefundRecord = existingForDispute;
+      idempotentReplay = true;
+      break;
+    }
+
+    const balance = computeRefundBalanceSummary(order);
+    if (balance.remainingRefundablePaise <= 0) {
+      throw new CancellationRefundError(
+        400,
+        'No refundable balance remains on this order.',
+        'NO_REFUNDABLE_BALANCE'
+      );
+    }
+
+    const activeRefunds = existingList.filter((r) => isRefundActiveStatus(r.status));
+    if (balance.availableToRequestPaise <= 0 && activeRefunds.length > 0) {
+      throw new CancellationRefundError(
+        409,
+        `An active refund request already covers the remaining refundable balance (status: ${activeRefunds[activeRefunds.length - 1].status}). Link the existing refund instead of creating a duplicate.`,
+        'DUPLICATE_REFUND_REQUEST'
+      );
+    }
+
+    let requestedPaise = balance.availableToRequestPaise;
+    if (
+      params.requestedAmount !== undefined &&
+      params.requestedAmount !== null &&
+      params.requestedAmount !== ''
+    ) {
+      const parsed = Number(params.requestedAmount);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new CancellationRefundError(
+          400,
+          'Requested refund amount must be a positive number.',
+          'INVALID_REFUND_AMOUNT'
+        );
+      }
+      requestedPaise = toPaise(parsed);
+      if (requestedPaise <= 0) {
+        throw new CancellationRefundError(
+          400,
+          'Requested refund amount must be greater than zero.',
+          'INVALID_REFUND_AMOUNT'
+        );
+      }
+      if (requestedPaise > balance.availableToRequestPaise) {
+        throw new CancellationRefundError(
+          400,
+          `Requested refund amount (₹${fromPaise(requestedPaise).toFixed(2)}) exceeds available refundable balance (₹${balance.availableToRequestAmount.toFixed(2)}).`,
+          'REFUND_EXCEEDS_PAID_AMOUNT'
+        );
+      }
+    }
+
+    const normalizedRequestedAmount = fromPaise(requestedPaise);
+    const now = new Date();
+    const seq = existingList.length + 1;
+    const refundId = `rfndreq_${new mongoose.Types.ObjectId().toString()}`;
+    const refundReference = `RFND-${order.orderNumber}-${String(seq).padStart(2, '0')}`;
+    const paymentRef = order.paymentGateway?.providerPaymentId || order.paymentReference || null;
+
+    const newRefund: IRefundRequest = {
+      refundId,
+      refundReference,
+      orderReference: order.orderNumber || String(order._id),
+      paymentReference: paymentRef,
+      idempotencyKey,
+      initiateIdempotencyKey: `rfnd_init_${refundId}`,
+      status: 'Requested',
+      reason: cleanReason,
+      explanation: cleanExplanation,
+      merchantNote: '',
+      merchantNoteBy: null,
+      merchantNoteAt: null,
+      requestedAmount: normalizedRequestedAmount,
+      approvedAmount: null,
+      refundedAmount: 0,
+      currency: 'INR',
+      refundType:
+        requestedPaise === balance.capturedPaise && balance.refundedPaise === 0 ? 'full' : 'partial',
+      isMockAdapter: Boolean(order.paymentGateway?.isMockAdapter),
+      providerKey: order.paymentGateway?.providerKey || null,
+      requestedBy: String(params.actorId),
+      requestedAt: now,
+      underReviewBy: null,
+      underReviewAt: null,
+      reviewedBy: null,
+      reviewedByRole: null,
+      reviewedAt: null,
+      reviewNotes: '',
+      rejectionReason: '',
+      initiatedBy: null,
+      initiatedAt: null,
+      processedBy: null,
+      processedAt: null,
+      failedAt: null,
+      failureReason: '',
+      cancelledBy: null,
+      cancelledAt: null,
+      cancellationReason: '',
+      providerRefundReference: null,
+      providerRefundStatus: null,
+      providerTransactionDetails: null,
+      processedWebhookEventIds: [],
+      history: [
+        {
+          previousStatus: null,
+          newStatus: 'Requested',
+          actor: String(params.actorId),
+          actorRole: params.actorRole || 'superadmin',
+          amount: normalizedRequestedAmount,
+          reason: `Dispute ${params.disputeNumber}: ${cleanExplanation ? `${cleanReason} — ${cleanExplanation}` : cleanReason}`,
+          reference: refundReference,
+          timestamp: now,
+        },
+      ],
+    };
+
+    const nextRefunds = [...existingList, newRefund];
+    const updated = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        paymentStatus: 'paid',
+        ...buildRefundVersionMatch(order),
+      },
+      {
+        $set: {
+          refunds: nextRefunds,
+          refundRequest: selectPrimaryRefundSummary(nextRefunds),
+        },
+        $inc: { refundVersion: 1 },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (updated) {
+      finalUpdated = updated;
+      createdRefundRecord = newRefund;
+      break;
+    }
+  }
+
+  if (!finalUpdated || !createdRefundRecord) {
+    throw new CancellationRefundError(
+      409,
+      'Order refund state changed concurrently. Please refresh and try again.',
+      'REFUND_STATE_CONFLICT'
+    );
+  }
+
+  if (!idempotentReplay) {
+    await writeAuditTrail({
+      actor: String(params.actorId),
+      actorRole: params.actorRole || 'superadmin',
+      action: 'order.refund_initiated_from_dispute',
+      targetId: String(finalUpdated._id),
+      details: {
+        orderNumber: finalUpdated.orderNumber,
+        disputeId: params.disputeId,
+        disputeNumber: params.disputeNumber,
+        refundId: createdRefundRecord.refundId,
+        refundReference: createdRefundRecord.refundReference,
+        requestedAmount: createdRefundRecord.requestedAmount,
+        reason: cleanReason,
+      },
+    });
+
+    await sendRefundLifecycleNotifications({
+      order: finalUpdated,
+      customerTitle: `Refund Initiated for Dispute ${params.disputeNumber}`,
+      customerMessage: `A ₹${createdRefundRecord.requestedAmount.toFixed(2)} refund request (${createdRefundRecord.refundReference}) on Order #${finalUpdated.orderNumber} was queued for verified payout processing.`,
+      notifyMerchant: true,
+      merchantTitle: `Dispute Refund Queued: Order #${finalUpdated.orderNumber}`,
+      merchantMessage: `SuperAdmin queued a ₹${createdRefundRecord.requestedAmount.toFixed(2)} refund request (${createdRefundRecord.refundReference}) from dispute ${params.disputeNumber}.`,
+    });
+  }
+
+  return {
+    order: finalUpdated,
+    refund: createdRefundRecord,
+    linkedExisting: idempotentReplay,
+    balanceSummary: computeRefundBalanceSummary(finalUpdated),
+  };
 }

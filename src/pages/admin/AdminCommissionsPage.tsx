@@ -19,6 +19,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.js';
 import {
   AdminCommissionDashboardData,
   CommissionBasisType,
@@ -64,6 +65,8 @@ function formatDateTime(iso?: string | null): string {
 }
 
 export const AdminCommissionsPage: React.FC = () => {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'superadmin';
   const [activeTab, setActiveTab] = useState<'overview' | 'ledger' | 'config'>('overview');
   const [dashboard, setDashboard] = useState<AdminCommissionDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,6 +107,7 @@ export const AdminCommissionsPage: React.FC = () => {
         businessId: businessId || undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
         search: search.trim() || undefined,
+        superAdmin: isSuperAdmin,
       });
 
       if (!res?.success || !res?.data) {
@@ -143,7 +147,7 @@ export const AdminCommissionsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [businessId, endDate, search, startDate, statusFilter]);
+  }, [businessId, endDate, isSuperAdmin, search, startDate, statusFilter]);
 
   useEffect(() => {
     loadDashboard();
@@ -170,7 +174,7 @@ export const AdminCommissionsPage: React.FC = () => {
         razorpayRouteEnabled,
         effectiveFrom: effectiveFromInput ? new Date(effectiveFromInput).toISOString() : null,
         reason: configReason.trim() || undefined,
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBannerMsg({ type: 'error', text: res?.message || 'Failed to update commission configuration.' });
         return;
@@ -193,7 +197,7 @@ export const AdminCommissionsPage: React.FC = () => {
       const res = await api.updateAdminCommissionConfig({
         clearScheduled: true,
         reason: 'Cancelled scheduled commission rule change',
-      });
+      }, isSuperAdmin);
       if (res?.success) {
         setBannerMsg({ type: 'success', text: 'Scheduled rule update cancelled.' });
         await loadDashboard();
@@ -218,7 +222,7 @@ export const AdminCommissionsPage: React.FC = () => {
       const res = await api.updateAdminCategoryCommission(categoryId, {
         commissionRate: parsed,
         reason: 'Updated from Admin Commission Management',
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBannerMsg({ type: 'error', text: res?.message || 'Failed to save category rate.' });
         return;
@@ -243,7 +247,7 @@ export const AdminCommissionsPage: React.FC = () => {
       const res = await api.updateAdminBusinessFinancialConfig(bizId, {
         commissionRate: parsed,
         reason: 'Updated from Admin Commission Management',
-      });
+      }, isSuperAdmin);
       if (!res?.success) {
         setBannerMsg({ type: 'error', text: res?.message || 'Failed to save merchant override.' });
         return;
@@ -475,8 +479,8 @@ export const AdminCommissionsPage: React.FC = () => {
       {/* TAB 1: Overview & Merchants */}
       {activeTab === 'overview' && summary && (
         <div className="space-y-6">
-          {/* 6 KPI Cards from Real DB Records */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+          {/* KPI Cards from Real DB Records */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
             <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
               <p className="text-[11px] font-semibold text-neutral-500 flex items-center gap-1">
                 <IndianRupee className="w-3.5 h-3.5 text-sky-500" />
@@ -499,7 +503,7 @@ export const AdminCommissionsPage: React.FC = () => {
             </div>
 
             <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-              <p className="text-[11px] font-semibold text-neutral-500">Refund Commission Reversals</p>
+              <p className="text-[11px] font-semibold text-neutral-500">Refund Reversals</p>
               <p className="text-xl font-black text-rose-600 dark:text-rose-400 mt-1">
                 −{formatCurrency(summary.commissionAdjustmentsReversals)}
               </p>
@@ -509,28 +513,36 @@ export const AdminCommissionsPage: React.FC = () => {
             </div>
 
             <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-              <p className="text-[11px] font-semibold text-neutral-500">Net Platform Commission</p>
+              <p className="text-[11px] font-semibold text-neutral-500">Net Commission Earned</p>
               <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
                 {formatCurrency(summary.netPlatformCommissionEarned)}
               </p>
-              <p className="text-[10px] text-neutral-400 mt-0.5">Earned & confirmed revenue</p>
+              <p className="text-[10px] text-neutral-400 mt-0.5">Total confirmed platform fee</p>
             </div>
 
             <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-              <p className="text-[11px] font-semibold text-neutral-500">Merchant Net Earnings</p>
-              <p className="text-xl font-black text-neutral-900 dark:text-white mt-1">
-                {formatCurrency(summary.totalMerchantNetEarnings)}
+              <p className="text-[11px] font-semibold text-neutral-500">Commission Settled</p>
+              <p className="text-xl font-black text-indigo-600 dark:text-indigo-400 mt-1">
+                {formatCurrency(summary.commissionSettled || 0)}
               </p>
-              <p className="text-[10px] text-neutral-400 mt-0.5">After refunds & commission deductions</p>
+              <p className="text-[10px] text-neutral-400 mt-0.5">Accounted in completed batches</p>
             </div>
 
             <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-              <p className="text-[11px] font-semibold text-neutral-500">Settled vs Unsettled Payable</p>
+              <p className="text-[11px] font-semibold text-neutral-500">Commission Pending Settlement</p>
               <p className="text-xl font-black text-amber-600 dark:text-amber-400 mt-1">
+                {formatCurrency(summary.commissionPendingSettlement || 0)}
+              </p>
+              <p className="text-[10px] text-neutral-400 mt-0.5">Awaiting batch completion</p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
+              <p className="text-[11px] font-semibold text-neutral-500">Merchant Payable</p>
+              <p className="text-xl font-black text-orange-600 dark:text-orange-400 mt-1">
                 {formatCurrency(summary.unsettledMerchantPayable)}
               </p>
               <p className="text-[10px] text-neutral-400 mt-0.5">
-                Paid out: {formatCurrency(summary.settledPayoutTotal)}
+                Net earned: {formatCurrency(summary.totalMerchantNetEarnings)}
               </p>
             </div>
           </div>
@@ -592,6 +604,12 @@ export const AdminCommissionsPage: React.FC = () => {
                         </td>
                         <td className="py-3 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
                           {formatCurrency(m.netCommission)}
+                          {(m.commissionSettled !== undefined || m.commissionPendingSettlement !== undefined) && (
+                            <span className="block text-[10px] font-normal text-neutral-400">
+                              Settled: {formatCurrency(m.commissionSettled || 0)} · Pending:{' '}
+                              {formatCurrency(m.commissionPendingSettlement || 0)}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-right font-semibold">{formatCurrency(m.merchantNetEarnings)}</td>
                         <td className="py-3 px-4 text-right">

@@ -237,9 +237,17 @@ export const CategoriesPage: React.FC = () => {
                   <div className="flex items-start justify-between gap-3">
                     <Link
                       to={`/categories/${cat.slug}`}
-                      className={`p-3.5 rounded-2xl ${colors.bg} ${colors.text} shrink-0`}
+                      className={cat.image ? 'shrink-0' : `p-3.5 rounded-2xl ${colors.bg} ${colors.text} shrink-0`}
                     >
-                      {renderCategoryIcon(cat.icon, cat.name, 'w-6 h-6')}
+                      {cat.image ? (
+                        <img
+                          src={cat.image}
+                          alt={cat.name}
+                          className="w-12 h-12 rounded-2xl object-cover border border-neutral-200 dark:border-neutral-700"
+                        />
+                      ) : (
+                        renderCategoryIcon(cat.icon, cat.name, 'w-6 h-6')
+                      )}
                     </Link>
                     <div className="flex flex-wrap justify-end gap-1.5">
                       <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full ${colors.badge}`}>

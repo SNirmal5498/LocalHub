@@ -1,6 +1,12 @@
 import { Notification, AuditLog } from '../db/db.js';
 import { IPickupSnapshot } from '../models/Order.js';
 import { verifyPickupOtpAndCompleteHandover } from './pickupOtp.service.js';
+import { createSafeOrderNotification } from './orderNotifications.service.js';
+import {
+  buildOrderStatusCustomerEmailContent,
+  dispatchTransactionalEmail,
+} from './email.service.js';
+import { dispatchOrderStatusMessaging } from './messagingNotifications.service.js';
 
 export class PickupError extends Error {
   statusCode: number;
@@ -91,13 +97,46 @@ export async function recordPickupReadySideEffects(params: {
   try {
     const locationPart = locationText ? ` at ${locationText}` : '';
     const instrPart = instructionsText ? ` Instructions: ${instructionsText}` : '';
-    await Notification.create({
-      user: String(order.customer),
+    await createSafeOrderNotification({
+      userId: String(order.customer),
+      recipientRole: 'customer',
       title: `Order #${order.orderNumber} Status: Ready for Pickup`,
       message: `${business?.name || order.businessName || 'The store'} marked your order #${order.orderNumber} as Ready for Pickup${locationPart}.${instrPart}`,
       type: 'order',
-      relatedId: String(order._id),
-      isRead: false,
+      eventType: 'order_ready_for_pickup',
+      orderId: String(order._id),
+      businessId: order.business ? String(order.business) : '',
+      eventKey: `pickup_ready_direct:customer:${String(order._id)}`,
+      metadata: { orderNumber: order.orderNumber, orderStatus: 'Ready' },
+    });
+
+    await dispatchTransactionalEmail({
+      eventKey: `email:pickup_ready_direct:customer:${String(order._id)}`,
+      eventType: 'order_ready_for_pickup',
+      recipientRole: 'customer',
+      recipientUserId: String(order.customer),
+      recipientNameFallback: order.customerName,
+      orderId: String(order._id),
+      settingToggleKey: 'orderStatusEmailsEnabled',
+      buildContent: ({ recipientName, brand }) =>
+        buildOrderStatusCustomerEmailContent({
+          brand,
+          recipientName,
+          orderId: String(order._id),
+          orderNumber: String(order.orderNumber),
+          businessName: business?.name || order.businessName || 'The store',
+          statusLabel: 'Ready for Pickup',
+          summaryText: `${business?.name || order.businessName || 'The store'} marked your order #${order.orderNumber} as Ready for Pickup${locationPart}.${instrPart}`,
+          nextStepText: 'Visit the store counter to collect your order.',
+          totalAmount: Number(order.totalAmount || 0),
+        }),
+    });
+
+    await dispatchOrderStatusMessaging({
+      order,
+      businessName: business?.name || order.businessName || 'The store',
+      targetStatus: 'Ready',
+      statusSequence: 'ready_pickup_direct',
     });
   } catch (notifyErr) {
     console.warn('[Pickup Ready Notification Warning]:', notifyErr);

@@ -570,6 +570,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
                   Category
                 </label>
+                {editingProduct?.categoryIsInactive && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400 mb-1">
+                    Current category "{editingProduct.category}" was deactivated. Select an active category to restore marketplace visibility.
+                  </p>
+                )}
                 {categories.length > 0 && !customCategoryMode ? (
                   <select
                     value={categoryId || '__custom__'}

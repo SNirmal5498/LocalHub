@@ -576,6 +576,39 @@ export interface IOrderDeliveryFailure {
   history?: IDeliveryFailureHistoryEntry[];
 }
 
+export interface IOrderAdminNote {
+  _id: string;
+  note: string;
+  actor: string;
+  actorName?: string;
+  actorEmail?: string;
+  actorRole: string;
+  createdAt: Date;
+}
+
+export interface IOrderInvestigationHistoryEntry {
+  action: 'escalated' | 'resolved' | 'reopened';
+  priority: 'normal' | 'high' | 'critical';
+  reason: string;
+  actor: string;
+  actorEmail?: string;
+  actorRole: string;
+  timestamp: Date;
+}
+
+export interface IOrderInvestigation {
+  isEscalated: boolean;
+  priority: 'normal' | 'high' | 'critical';
+  reason?: string;
+  flaggedBy?: string | null;
+  flaggedByEmail?: string;
+  flaggedAt?: Date | null;
+  resolvedBy?: string | null;
+  resolvedAt?: Date | null;
+  resolutionNote?: string;
+  history?: IOrderInvestigationHistoryEntry[];
+}
+
 export interface IOrder {
   _id: string;
   orderNumber: string;
@@ -618,6 +651,9 @@ export interface IOrder {
     offerId: string;
     title: string;
     couponCode: string;
+    ownershipType?: string;
+    campaignId?: string | null;
+    campaignTitle?: string;
     discountType: 'percentage' | 'fixed';
     discountValue: number;
     scope: string;
@@ -625,6 +661,9 @@ export interface IOrder {
     maximumDiscount: number | null;
     description: string;
   } | null;
+  couponRestored?: boolean;
+  couponRestoredAt?: Date | null;
+  couponRestoredReason?: string;
   totalAmount: number;
   deliveryType: 'delivery' | 'pickup';
   deliveryAddress?: {
@@ -664,6 +703,8 @@ export interface IOrder {
   cancellationRequest?: ICancellationRequest | null;
   refundRequest?: IRefundRequest | null;
   refunds?: IRefundRequest[];
+  adminNotes?: IOrderAdminNote[];
+  investigation?: IOrderInvestigation | null;
   idempotencyKey?: string | null;
   idempotencyRequestHash?: string | null;
   createdAt: Date;
@@ -992,6 +1033,9 @@ const OrderSchema = new Schema<IOrder>({
   appliedOfferId: { type: String, default: null },
   appliedOfferTitle: { type: String, default: '' },
   appliedOfferSnapshot: { type: Schema.Types.Mixed, default: null },
+  couponRestored: { type: Boolean, default: false },
+  couponRestoredAt: { type: Date, default: null },
+  couponRestoredReason: { type: String, default: '' },
   totalAmount: { type: Number, required: true, min: [0, 'Total amount cannot be negative'] },
   deliveryType: { type: String, enum: ['delivery', 'pickup'], default: 'pickup' },
   deliveryAddress: {
@@ -1342,6 +1386,57 @@ const OrderSchema = new Schema<IOrder>({
     type: [RefundRecordSchema],
     default: [],
   },
+  adminNotes: [
+    {
+      _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
+      note: { type: String, required: true, trim: true },
+      actor: { type: String, required: true },
+      actorName: { type: String, default: '' },
+      actorEmail: { type: String, default: '' },
+      actorRole: { type: String, required: true },
+      createdAt: { type: Date, default: Date.now },
+    },
+  ],
+  investigation: {
+    type: new Schema<IOrderInvestigation>(
+      {
+        isEscalated: { type: Boolean, default: false, index: true },
+        priority: {
+          type: String,
+          enum: ['normal', 'high', 'critical'],
+          default: 'normal',
+        },
+        reason: { type: String, default: '' },
+        flaggedBy: { type: String, default: null },
+        flaggedByEmail: { type: String, default: '' },
+        flaggedAt: { type: Date, default: null },
+        resolvedBy: { type: String, default: null },
+        resolvedAt: { type: Date, default: null },
+        resolutionNote: { type: String, default: '' },
+        history: [
+          {
+            action: {
+              type: String,
+              enum: ['escalated', 'resolved', 'reopened'],
+              required: true,
+            },
+            priority: {
+              type: String,
+              enum: ['normal', 'high', 'critical'],
+              default: 'normal',
+            },
+            reason: { type: String, required: true },
+            actor: { type: String, required: true },
+            actorEmail: { type: String, default: '' },
+            actorRole: { type: String, required: true },
+            timestamp: { type: Date, default: Date.now },
+          },
+        ],
+      },
+      { _id: false }
+    ),
+    default: null,
+  },
   idempotencyKey: { type: String, default: undefined },
   idempotencyRequestHash: { type: String, default: undefined },
 }, {
@@ -1359,6 +1454,9 @@ const OrderSchema = new Schema<IOrder>({
   toObject: { virtuals: true },
 });
 
+OrderSchema.index({ createdAt: -1 });
+OrderSchema.index({ paymentStatus: 1, orderStatus: 1, createdAt: -1 });
+OrderSchema.index({ paymentMethod: 1, paymentStatus: 1, createdAt: -1 });
 OrderSchema.index({ business: 1, createdAt: -1 });
 OrderSchema.index({ business: 1, lastStatusUpdateAt: -1 });
 OrderSchema.index({ business: 1, deliveryType: 1, orderStatus: 1, createdAt: -1 });

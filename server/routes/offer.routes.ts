@@ -3,12 +3,21 @@ import { Business, Offer, OfferRedemption, Product } from '../db/db.js';
 import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
 import { isAdminRole } from '../middleware/rbac.js';
 import {
+  getCustomerAvailableCouponsAndCampaigns,
+  getCustomerRedemptionHistory,
+  getMerchantApplicableCampaigns,
+  CampaignError,
+} from '../services/campaign.service.js';
+import {
+  enforceCouponValidationRateLimit,
   EvaluatedCartLine,
   evaluateOfferForCart,
+  generateUniqueCouponCode,
   OfferServiceError,
   serializeOfferWithStatus,
   validateAndNormalizeOfferPayload,
 } from '../services/offer.service.js';
+import { createSafeAuditLog } from '../services/auditLog.service.js';
 import { escapeRegex, isOfferCurrentlyValid } from '../utils/offerHelpers.js';
 import {
   normalizeAndAggregatePricingItems,
@@ -21,7 +30,18 @@ const router = Router();
 
 function handleOfferError(res: Response, error: any) {
   if (error instanceof OfferServiceError) {
-    return res.status(error.statusCode).json({ success: false, message: error.message });
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  if (error instanceof CampaignError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
   }
   if (error instanceof PricingError) {
     return res.status(error.statusCode).json({ success: false, message: error.message });
@@ -113,6 +133,80 @@ router.get('/', async (req, res) => {
       data: validOffers,
       count: validOffers.length,
     });
+  } catch (error: any) {
+    return handleOfferError(res, error);
+  }
+});
+
+// Public / Customer: Browse currently valid available coupons (platform, campaign & merchant) + active campaigns
+router.get('/available', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getCustomerAvailableCouponsAndCampaigns({
+      customerId: req.user?._id ? String(req.user._id) : null,
+      businessId: req.query.businessId,
+      ownership: req.query.ownership,
+      q: req.query.q,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleOfferError(res, error);
+  }
+});
+
+// Customer: View personal coupon redemption history
+router.get('/my-redemptions', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const data = await getCustomerRedemptionHistory({
+      customerId: String(req.user!._id),
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleOfferError(res, error);
+  }
+});
+
+// Merchant: View active/scheduled platform campaigns applicable to store
+router.get('/merchant/campaigns', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const businessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'businessId is required.' });
+    }
+    const campaigns = await getMerchantApplicableCampaigns({
+      actorId: String(req.user!._id),
+      actorRole: String(req.user!.role || ''),
+      businessId,
+    });
+    return res.json({ success: true, data: campaigns });
+  } catch (error: any) {
+    return handleOfferError(res, error);
+  }
+});
+
+// Merchant / Admin: Generate a safe, unique random coupon code
+router.post('/generate-code', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const ownershipType =
+      isAdminRole(req.user!.role) &&
+      ['platform', 'campaign', 'merchant'].includes(String(req.body?.ownershipType || ''))
+        ? (req.body.ownershipType as 'platform' | 'campaign' | 'merchant')
+        : 'merchant';
+    const businessId =
+      typeof req.body?.businessId === 'string' ? req.body.businessId.trim() : null;
+    if (ownershipType === 'merchant' && businessId && !isAdminRole(req.user!.role)) {
+      const biz = await Business.findById(businessId).select('owner isDeleted').lean();
+      if (!biz || biz.isDeleted || String(biz.owner) !== String(req.user!._id)) {
+        return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
+      }
+    }
+    const code = await generateUniqueCouponCode({
+      prefix: req.body?.prefix,
+      ownershipType,
+      businessId,
+    });
+    return res.json({ success: true, data: { couponCode: code } });
   } catch (error: any) {
     return handleOfferError(res, error);
   }
@@ -214,7 +308,7 @@ router.get('/merchant', authenticateToken, requireRole('owner', 'admin'), async 
     }
 
     const now = new Date();
-    const rawOffers = await Offer.find({ business: { $in: scopeIds } }).sort({ createdAt: -1 });
+    const rawOffers = await Offer.find({ business: { $in: scopeIds }, ownershipType: { $in: ['merchant', null] } }).sort({ createdAt: -1 });
     let serialized = rawOffers.map(o => serializeOfferWithStatus(o, now));
     const summary = summarizeOffersForMerchant(serialized, now);
 
@@ -303,6 +397,11 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
 // Validate coupon code (and calculate backend discount against real catalog items if provided)
 router.post('/validate', optionalAuth, async (req: AuthRequest, res) => {
   try {
+    const rateKey = req.user?._id
+      ? `cust:${String(req.user._id)}`
+      : `ip:${String(req.ip || 'unknown')}`;
+    enforceCouponValidationRateLimit(rateKey);
+
     const { businessId, couponCode, subtotal, items } = req.body || {};
 
     if (!businessId || typeof businessId !== 'string' || !businessId.trim()) {
@@ -359,6 +458,7 @@ router.post('/validate', optionalAuth, async (req: AuthRequest, res) => {
     }
 
     if (
+      !Array.isArray(couponCode) &&
       (typeof couponCode !== 'string' || !couponCode.trim()) &&
       cartLines.length === 0
     ) {
@@ -392,6 +492,9 @@ router.post('/validate', optionalAuth, async (req: AuthRequest, res) => {
         : `Promotional offer applied: ${evaluation.title}`,
       data: {
         couponCode: evaluation.couponCode,
+        ownershipType: evaluation.ownershipType,
+        campaignId: evaluation.campaignId,
+        campaignTitle: evaluation.campaignTitle,
         discount: evaluation.discount,
         discountType: evaluation.discountType,
         discountValue: evaluation.discountValue,
@@ -464,16 +567,56 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       return res.status(403).json({ success: false, message: 'Storefront must be approved and active before managing offers.' });
     }
 
+    if (!isAdminRole(req.user!.role)) {
+      for (const forbidden of [
+        'ownershipType',
+        'campaign',
+        'campaignId',
+        'applicableBusinesses',
+        'isSuspendedByAdmin',
+        'suspendedReason',
+      ]) {
+        if (
+          req.body?.[forbidden] !== undefined &&
+          !(forbidden === 'ownershipType' && req.body.ownershipType === 'merchant')
+        ) {
+          return res.status(403).json({
+            success: false,
+            code: 'FORBIDDEN_MERCHANT_COUPON_SCOPE',
+            message: `Merchants cannot set "${forbidden}" or create platform/campaign coupons.`,
+          });
+        }
+      }
+    }
+
     const sanitized = await validateAndNormalizeOfferPayload({
       businessId: String(business._id),
+      ownershipType: 'merchant',
       payload: req.body || {},
+      actorId: String(req.user!._id),
+      actorName: req.user?.name,
+      actorRole: req.user?.role,
     });
 
     const newOffer = await Offer.create({
-      business: String(business._id),
       ...sanitized,
+      business: String(business._id),
       usedCount: 0,
       totalDiscountGiven: 0,
+    });
+
+    await createSafeAuditLog({
+      actor: String(req.user!._id),
+      actorRole: String(req.user?.role || 'business_owner'),
+      actorEmail: String(req.user?.email || ''),
+      action: 'offer.created',
+      targetType: 'offer',
+      targetId: String(newOffer._id),
+      details: {
+        businessId: String(business._id),
+        couponCode: newOffer.couponCode,
+        title: newOffer.title,
+      },
     });
 
     return res.status(201).json({
@@ -492,6 +635,12 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
     const offer = await Offer.findById(req.params.id);
     if (!offer) {
       return res.status(404).json({ success: false, message: 'Offer not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && offer.ownershipType && offer.ownershipType !== 'merchant') {
+      return res.status(403).json({ success: false, message: 'Forbidden. Merchants cannot modify platform or campaign coupons.' });
+    }
+    if (!isAdminRole(req.user!.role) && offer.isSuspendedByAdmin) {
+      return res.status(403).json({ success: false, message: 'This promotion was suspended by SuperAdmin and cannot be edited or reactivated.' });
     }
 
     const business = await Business.findById(offer.business);
@@ -525,8 +674,12 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
 
     const sanitized = await validateAndNormalizeOfferPayload({
       businessId: String(offer.business),
+      ownershipType: 'merchant',
       payload: safeBody,
       existingOffer: offer,
+      actorId: String(req.user!._id),
+      actorName: req.user?.name,
+      actorRole: req.user?.role,
     });
 
     const updated = await Offer.findByIdAndUpdate(
@@ -534,6 +687,16 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       { $set: sanitized },
       { returnDocument: 'after' }
     );
+
+    await createSafeAuditLog({
+      actor: String(req.user!._id),
+      actorRole: String(req.user?.role || 'business_owner'),
+      actorEmail: String(req.user?.email || ''),
+      action: 'offer.updated',
+      targetType: 'offer',
+      targetId: String(offer._id),
+      details: { businessId: String(offer.business), couponCode: updated?.couponCode },
+    });
 
     return res.json({
       success: true,
@@ -551,6 +714,12 @@ router.patch('/:id/status', authenticateToken, requireRole('owner', 'admin'), as
     const offer = await Offer.findById(req.params.id);
     if (!offer) {
       return res.status(404).json({ success: false, message: 'Offer not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && offer.ownershipType && offer.ownershipType !== 'merchant') {
+      return res.status(403).json({ success: false, message: 'Forbidden. Merchants cannot alter platform or campaign coupons.' });
+    }
+    if (!isAdminRole(req.user!.role) && offer.isSuspendedByAdmin) {
+      return res.status(403).json({ success: false, message: 'Cannot reactivate a coupon suspended by SuperAdmin.' });
     }
 
     const business = await Business.findById(offer.business);
@@ -603,6 +772,9 @@ router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (r
     const offer = await Offer.findById(req.params.id);
     if (!offer) {
       return res.status(404).json({ success: false, message: 'Offer not found.' });
+    }
+    if (!isAdminRole(req.user!.role) && offer.ownershipType && offer.ownershipType !== 'merchant') {
+      return res.status(403).json({ success: false, message: 'Forbidden. Merchants cannot delete platform or campaign coupons.' });
     }
 
     const business = await Business.findById(offer.business);

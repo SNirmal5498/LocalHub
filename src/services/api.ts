@@ -682,6 +682,36 @@ export const api = {
     const qs = query.toString();
     return apiRequest(`/offers/merchant${qs ? `?${qs}` : ''}`);
   },
+  getAvailableCouponsAndCampaigns: (params?: {
+    businessId?: string;
+    ownership?: string;
+    q?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.ownership) query.set('ownership', params.ownership);
+    if (params?.q) query.set('q', params.q);
+    const qs = query.toString();
+    return apiRequest(`/offers/available${qs ? `?${qs}` : ''}`);
+  },
+  getMyCouponRedemptions: (params?: { page?: number; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/offers/my-redemptions${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantApplicableCampaigns: (businessId: string) =>
+    apiRequest(`/offers/merchant/campaigns?businessId=${encodeURIComponent(businessId)}`),
+  generateOfferCode: (body?: {
+    prefix?: string;
+    businessId?: string;
+    ownershipType?: string;
+  }) =>
+    apiRequest('/offers/generate-code', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
   getOfferRedemptions: (offerId: string) =>
     apiRequest(`/offers/${encodeURIComponent(offerId)}/redemptions`),
   createOffer: (body: any) => apiRequest('/offers', { method: 'POST', body: JSON.stringify(body) }),
@@ -1600,15 +1630,567 @@ export const api = {
   },
 
   // Notifications
-  getNotifications: () => apiRequest('/notifications'),
-  markNotificationRead: (id: string) => apiRequest(`/notifications/${id}/read`, { method: 'PUT' }),
+  getNotifications: (params?: { page?: number; limit?: number; filter?: 'all' | 'unread' | 'order'; type?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.filter && params.filter !== 'all') qs.set('filter', params.filter);
+    if (params?.type) qs.set('type', params.type);
+    const qStr = qs.toString();
+    return apiRequest(`/notifications${qStr ? `?${qStr}` : ''}`);
+  },
+  getUnreadNotificationCount: () => apiRequest('/notifications/unread-count'),
+  markNotificationRead: (id: string) => apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PUT' }),
   markAllNotificationsRead: () => apiRequest('/notifications/read-all', { method: 'PUT' }),
+  deleteNotification: (id: string) => apiRequest(`/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getAuthTokenForStream: () => getToken(),
+  getNotificationPreferences: (businessId?: string) => {
+    const qs = businessId ? `?businessId=${encodeURIComponent(businessId)}` : '';
+    return apiRequest(`/notifications/preferences${qs}`);
+  },
+  updateNotificationPreferences: (payload: {
+    phone?: string;
+    smsTransactionalEnabled?: boolean;
+    whatsappTransactionalEnabled?: boolean;
+    smsMarketingOptIn?: boolean;
+    whatsappMarketingOptIn?: boolean;
+    inAppMessageAlertsEnabled?: boolean;
+    promotionalCampaignOptIn?: boolean;
+    businessId?: string;
+    preferredPhone?: string;
+    smsOrderAlertsEnabled?: boolean;
+    whatsappOrderAlertsEnabled?: boolean;
+  }) =>
+    apiRequest('/notifications/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getMessagingDeliveryLogs: (params?: {
+    channel?: 'sms' | 'whatsapp';
+    orderId?: string;
+    scope?: 'mine' | 'all';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.channel) qs.set('channel', params.channel);
+    if (params?.orderId) qs.set('orderId', params.orderId);
+    if (params?.scope) qs.set('scope', params.scope);
+    const qStr = qs.toString();
+    return apiRequest(`/notifications/deliveries${qStr ? `?${qStr}` : ''}`);
+  },
 
   // Messages
   sendMessage: (body: any) => apiRequest('/messages', { method: 'POST', body: JSON.stringify(body) }),
   sendSupportMessage: (body: any) => apiRequest('/messages/support', { method: 'POST', body: JSON.stringify(body) }),
   getBusinessMessages: (businessId: string) => apiRequest(`/messages/business/${businessId}`),
   markMessageRead: (id: string) => apiRequest(`/messages/${id}/read`, { method: 'PUT' }),
+
+  // Customer-Merchant Order Messaging
+  getOrCreateOrderConversation: (orderId: string) =>
+    apiRequest(`/order-messages/conversations/order/${encodeURIComponent(orderId)}`, {
+      method: 'POST',
+    }),
+  getOrderConversations: (params?: {
+    scope?: 'customer' | 'merchant';
+    businessId?: string;
+    search?: string;
+    unreadOnly?: boolean;
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.businessId) qs.set('businessId', params.businessId);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiRequest(`/order-messages/conversations${qStr ? `?${qStr}` : ''}`);
+  },
+  getOrderConversationDetail: (conversationId: string) =>
+    apiRequest(`/order-messages/conversations/${encodeURIComponent(conversationId)}`),
+  getOrderConversationMessages: (
+    conversationId: string,
+    params?: { page?: number; limit?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiRequest(
+      `/order-messages/conversations/${encodeURIComponent(conversationId)}/messages${qStr ? `?${qStr}` : ''}`
+    );
+  },
+  sendOrderConversationMessage: (conversationId: string, content: string) =>
+    apiRequest(`/order-messages/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
+  markOrderConversationRead: (conversationId: string) =>
+    apiRequest(`/order-messages/conversations/${encodeURIComponent(conversationId)}/read`, {
+      method: 'PUT',
+    }),
+  getOrderMessagingUnreadCount: (params?: {
+    scope?: 'customer' | 'merchant';
+    businessId?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.businessId) qs.set('businessId', params.businessId);
+    const qStr = qs.toString();
+    return apiRequest(`/order-messages/unread-count${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminAuditedOrderConversation: (
+    orderId: string,
+    reason: string,
+    disputeId?: string
+  ) => {
+    const qs = new URLSearchParams({ reason });
+    if (disputeId) qs.set('disputeId', disputeId);
+    return apiRequest(
+      `/admin/superadmin/order-conversations/order/${encodeURIComponent(orderId)}?${qs.toString()}`
+    );
+  },
+
+  // Support Tickets (Customer & Merchant + SuperAdmin)
+  createSupportTicket: (payload: {
+    subject: string;
+    description: string;
+    category: string;
+    priority?: string;
+    relatedOrderId?: string;
+    relatedBusinessId?: string;
+    attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+  }) =>
+    apiRequest('/support-tickets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMySupportTickets: (params?: {
+    search?: string;
+    status?: string;
+    category?: string;
+    priority?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.priority && params.priority !== 'all') qs.set('priority', params.priority);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiRequest(`/support-tickets/my${qStr ? `?${qStr}` : ''}`);
+  },
+  getSupportTicketDetail: (ticketId: string) =>
+    apiRequest(`/support-tickets/${encodeURIComponent(ticketId)}`),
+  getSupportTicketMessages: (
+    ticketId: string,
+    params?: { page?: number; limit?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiRequest(
+      `/support-tickets/${encodeURIComponent(ticketId)}/messages${qStr ? `?${qStr}` : ''}`
+    );
+  },
+  replySupportTicket: (
+    ticketId: string,
+    payload: {
+      content: string;
+      attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+    }
+  ) =>
+    apiRequest(`/support-tickets/${encodeURIComponent(ticketId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSupportTicketPermitted: (
+    ticketId: string,
+    payload: { subject?: string; description?: string }
+  ) =>
+    apiRequest(`/support-tickets/${encodeURIComponent(ticketId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  closeSupportTicket: (ticketId: string, reason?: string) =>
+    apiRequest(`/support-tickets/${encodeURIComponent(ticketId)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  openSupportTicketAttachment: async (
+    ticketId: string,
+    attachmentId: string,
+    fileName = 'attachment',
+    asSuperAdmin = false
+  ) => {
+    const token = getToken();
+    const base = asSuperAdmin
+      ? `${API_BASE}/admin/superadmin/support-tickets`
+      : `${API_BASE}/support-tickets`;
+    const res = await fetch(
+      `${base}/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Failed to open attachment.' };
+    }
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    return { success: true, fileName };
+  },
+  getSuperAdminSupportTickets: (params?: {
+    q?: string;
+    status?: string;
+    category?: string;
+    priority?: string;
+    assignedAdmin?: string;
+    createdByRole?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.priority && params.priority !== 'all') qs.set('priority', params.priority);
+    if (params?.assignedAdmin && params.assignedAdmin !== 'all') {
+      qs.set('assignedAdmin', params.assignedAdmin);
+    }
+    if (params?.createdByRole && params.createdByRole !== 'all') {
+      qs.set('createdByRole', params.createdByRole);
+    }
+    if (params?.range && params.range !== 'all') qs.set('range', params.range);
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    if (params?.sort) qs.set('sort', params.sort);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/support-tickets${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminSupportTicketDetail: (ticketId: string) =>
+    apiRequest(`/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}`),
+  getSuperAdminSupportTicketMessages: (
+    ticketId: string,
+    params?: { page?: number; limit?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return apiRequest(
+      `/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}/messages${qStr ? `?${qStr}` : ''}`
+    );
+  },
+  assignSuperAdminSupportTicket: (ticketId: string, assignedAdminId: string | null) =>
+    apiRequest(`/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}/assign`, {
+      method: 'POST',
+      body: JSON.stringify({ assignedAdminId }),
+    }),
+  updateSuperAdminSupportTicketPriority: (ticketId: string, priority: string) =>
+    apiRequest(`/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}/priority`, {
+      method: 'PATCH',
+      body: JSON.stringify({ priority }),
+    }),
+  updateSuperAdminSupportTicketStatus: (
+    ticketId: string,
+    payload: { status: string; reason?: string; resolutionSummary?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  reopenSuperAdminSupportTicket: (ticketId: string, reason?: string) =>
+    apiRequest(`/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}/reopen`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  replySuperAdminSupportTicket: (
+    ticketId: string,
+    payload: {
+      content: string;
+      isInternal?: boolean;
+      nextStatus?: string;
+      attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/support-tickets/${encodeURIComponent(ticketId)}/replies`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Returns & Disputes Management
+  getReturnEligibleOrders: () => apiRequest('/returns/eligible-orders'),
+  createReturnRequest: (payload: {
+    orderId: string;
+    items: Array<{ product: string; variantId?: string | null; quantity: number }>;
+    reason: string;
+    description: string;
+    priority?: string;
+    attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+  }) =>
+    apiRequest('/returns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMyReturnRequests: (params?: {
+    status?: string;
+    reason?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.status) query.set('status', params.status);
+    if (params?.reason) query.set('reason', params.reason);
+    if (params?.q) query.set('q', params.q);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/returns/my${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantReturnRequests: (params?: {
+    businessId?: string;
+    status?: string;
+    reason?: string;
+    q?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.status) query.set('status', params.status);
+    if (params?.reason) query.set('reason', params.reason);
+    if (params?.q) query.set('q', params.q);
+    if (params?.range) query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/returns/merchant${qs ? `?${qs}` : ''}`);
+  },
+  getReturnRequestDetail: (returnId: string) =>
+    apiRequest(`/returns/${encodeURIComponent(returnId)}`),
+  submitReturnCustomerAction: (
+    returnId: string,
+    payload: {
+      action: 'respond_info' | 'mark_in_transit' | 'open_dispute' | 'add_message' | 'close';
+      message?: string;
+      trackingNote?: string;
+      reason?: string;
+      attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+    }
+  ) =>
+    apiRequest(`/returns/${encodeURIComponent(returnId)}/customer-action`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  submitReturnMerchantReview: (
+    returnId: string,
+    payload: {
+      action: 'start_review' | 'request_info' | 'approve' | 'reject' | 'confirm_received' | 'add_message';
+      reason?: string;
+      note?: string;
+      message?: string;
+      trackingNote?: string;
+      attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+    }
+  ) =>
+    apiRequest(`/returns/${encodeURIComponent(returnId)}/merchant-review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  openReturnAttachment: async (
+    returnId: string,
+    attachmentId: string,
+    fileName = 'evidence',
+    asSuperAdmin = false
+  ) => {
+    const token = getToken();
+    const base = asSuperAdmin ? `${API_BASE}/admin/superadmin/returns` : `${API_BASE}/returns`;
+    const res = await fetch(
+      `${base}/${encodeURIComponent(returnId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Failed to open attachment.' };
+    }
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    return { success: true, fileName };
+  },
+  getSuperAdminReturnRequests: (params?: {
+    q?: string;
+    status?: string;
+    reason?: string;
+    priority?: string;
+    disputeOnly?: boolean;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.status) query.set('status', params.status);
+    if (params?.reason) query.set('reason', params.reason);
+    if (params?.priority) query.set('priority', params.priority);
+    if (params?.disputeOnly) query.set('disputeOnly', 'true');
+    if (params?.range) query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/returns${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminReturnDetail: (returnId: string) =>
+    apiRequest(`/admin/superadmin/returns/${encodeURIComponent(returnId)}`),
+  interveneSuperAdminReturn: (
+    returnId: string,
+    payload: {
+      action:
+        | 'assign_admin'
+        | 'update_priority'
+        | 'add_internal_note'
+        | 'add_message'
+        | 'request_info'
+        | 'move_to_dispute_review'
+        | 'resolve'
+        | 'execute_refund'
+        | 'sync_refund'
+        | 'close';
+      priority?: string;
+      assignedAdminId?: string;
+      note?: string;
+      message?: string;
+      outcome?: string;
+      reason?: string;
+      approvedRefundAmount?: number;
+      executeRefund?: boolean;
+      manualOfflineConfirmed?: boolean;
+      manualRefundReference?: string;
+      retry?: boolean;
+      attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/returns/${encodeURIComponent(returnId)}/intervene`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // SuperAdmin Campaigns & Coupons Management
+  getSuperAdminCampaigns: (params?: {
+    q?: string;
+    status?: string;
+    campaignType?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.campaignType && params.campaignType !== 'all') query.set('campaignType', params.campaignType);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/campaigns${qs ? `?${qs}` : ''}`);
+  },
+  createSuperAdminCampaign: (payload: Record<string, any>) =>
+    apiRequest('/admin/superadmin/campaigns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSuperAdminCampaignDetail: (campaignId: string) =>
+    apiRequest(`/admin/superadmin/campaigns/${encodeURIComponent(campaignId)}`),
+  updateSuperAdminCampaign: (campaignId: string, payload: Record<string, any>) =>
+    apiRequest(`/admin/superadmin/campaigns/${encodeURIComponent(campaignId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  updateSuperAdminCampaignStatus: (
+    campaignId: string,
+    payload: { status: string; reason?: string; notifyOptedIn?: boolean }
+  ) =>
+    apiRequest(`/admin/superadmin/campaigns/${encodeURIComponent(campaignId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  sendSuperAdminCampaignAlert: (
+    campaignId: string,
+    trigger: 'campaign_launched' | 'campaign_ending_soon'
+  ) =>
+    apiRequest(`/admin/superadmin/campaigns/${encodeURIComponent(campaignId)}/notify`, {
+      method: 'POST',
+      body: JSON.stringify({ trigger }),
+    }),
+  getSuperAdminCoupons: (params?: {
+    q?: string;
+    ownershipType?: string;
+    status?: string;
+    campaignId?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.ownershipType && params.ownershipType !== 'all') query.set('ownershipType', params.ownershipType);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.campaignId) query.set('campaignId', params.campaignId);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/coupons${qs ? `?${qs}` : ''}`);
+  },
+  generateSuperAdminCouponCode: (payload?: { prefix?: string; ownershipType?: string }) =>
+    apiRequest('/admin/superadmin/coupons/generate-code', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  createSuperAdminCoupon: (payload: Record<string, any>) =>
+    apiRequest('/admin/superadmin/coupons', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSuperAdminCoupon: (couponId: string, payload: Record<string, any>) =>
+    apiRequest(`/admin/superadmin/coupons/${encodeURIComponent(couponId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  suspendOrToggleSuperAdminCoupon: (
+    couponId: string,
+    payload: { action: 'suspend' | 'unsuspend' | 'activate' | 'pause'; reason?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/coupons/${encodeURIComponent(couponId)}/suspend`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  getSuperAdminCouponRedemptions: (couponId: string) =>
+    apiRequest(`/admin/superadmin/coupons/${encodeURIComponent(couponId)}/redemptions`),
 
   // Categories
   getCategories: (params?: boolean | { all?: boolean; hasProducts?: boolean; limit?: number }) => {
@@ -1681,6 +2263,151 @@ export const api = {
   // Admin
   getAdminAnalytics: (range?: string) =>
     apiRequest(`/admin/analytics${range ? `?range=${encodeURIComponent(range)}` : ''}`),
+  getSuperAdminOverview: (params?: {
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    timezone?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.range) query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.timezone) query.set('timezone', params.timezone);
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/overview${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminTrends: (params?: {
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    granularity?: string;
+    timezone?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.range) query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.granularity) query.set('granularity', params.granularity);
+    if (params?.timezone) query.set('timezone', params.timezone);
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/trends${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminActivity: (params?: {
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    section?: string;
+    page?: number;
+    limit?: number;
+    timezone?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.range) query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.section) query.set('section', params.section);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    if (params?.timezone) query.set('timezone', params.timezone);
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/activity${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminUsers: (params?: {
+    q?: string;
+    role?: string;
+    status?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.role) query.set('role', params.role);
+    if (params?.status) query.set('status', params.status);
+    if (params?.sortBy) query.set('sortBy', params.sortBy);
+    if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/users${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminUserDetail: (id: string, params?: { ordersPage?: number; ordersLimit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.ordersPage) query.set('ordersPage', String(params.ordersPage));
+    if (params?.ordersLimit) query.set('ordersLimit', String(params.ordersLimit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/users/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
+  },
+  updateSuperAdminUser: (
+    id: string,
+    body: {
+      name?: string;
+      phone?: string;
+      role?: string;
+      confirmSuperAdminGrant?: boolean;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/users/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateSuperAdminUserStatus: (
+    id: string,
+    body: { status: 'active' | 'disabled' | 'suspended' | 'inactive'; reason?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/users/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getSuperAdminMerchants: (params?: {
+    q?: string;
+    accountStatus?: string;
+    approvalStatus?: string;
+    verificationStatus?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.accountStatus) query.set('accountStatus', params.accountStatus);
+    if (params?.approvalStatus) query.set('approvalStatus', params.approvalStatus);
+    if (params?.verificationStatus) query.set('verificationStatus', params.verificationStatus);
+    if (params?.sortBy) query.set('sortBy', params.sortBy);
+    if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/merchants${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminMerchantDetail: (
+    id: string,
+    params?: {
+      productsPage?: number;
+      productsLimit?: number;
+      ordersPage?: number;
+      ordersLimit?: number;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.productsPage) query.set('productsPage', String(params.productsPage));
+    if (params?.productsLimit) query.set('productsLimit', String(params.productsLimit));
+    if (params?.ordersPage) query.set('ordersPage', String(params.ordersPage));
+    if (params?.ordersLimit) query.set('ordersLimit', String(params.ordersLimit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/merchants/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
+  },
+  updateSuperAdminMerchantStatus: (
+    id: string,
+    body: { status: 'active' | 'disabled' | 'suspended' | 'inactive'; reason?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/merchants/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   getAdminUsers: (params?: { q?: string; role?: string }) => {
     const query = new URLSearchParams();
     if (params?.q) query.set('q', params.q);
@@ -1708,6 +2435,271 @@ export const api = {
     apiRequest(`/admin/businesses/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status, reason }),
+    }),
+  getSuperAdminBusinesses: (params?: {
+    q?: string;
+    status?: string;
+    category?: string;
+    verificationStatus?: string;
+    incompleteOnly?: boolean;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.status) query.set('status', params.status);
+    if (params?.category) query.set('category', params.category);
+    if (params?.verificationStatus) query.set('verificationStatus', params.verificationStatus);
+    if (params?.incompleteOnly) query.set('incompleteOnly', 'true');
+    if (params?.sortBy) query.set('sortBy', params.sortBy);
+    if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/businesses${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminBusinessDetail: (id: string) =>
+    apiRequest(`/admin/superadmin/businesses/${encodeURIComponent(id)}`),
+  approveSuperAdminBusiness: (id: string, body?: { remarks?: string }) =>
+    apiRequest(`/admin/superadmin/businesses/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  rejectSuperAdminBusiness: (id: string, body: { reason: string }) =>
+    apiRequest(`/admin/superadmin/businesses/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  suspendSuperAdminBusiness: (id: string, body: { reason: string }) =>
+    apiRequest(`/admin/superadmin/businesses/${encodeURIComponent(id)}/suspend`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reinstateSuperAdminBusiness: (id: string, body: { reason: string }) =>
+    apiRequest(`/admin/superadmin/businesses/${encodeURIComponent(id)}/reinstate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSuperAdminBusinessReviewState: (
+    id: string,
+    body: { action: 'mark_under_review' | 'request_changes' | 'reopen'; reason?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/businesses/${encodeURIComponent(id)}/review-state`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getSuperAdminProducts: (params?: {
+    q?: string;
+    category?: string;
+    merchantId?: string;
+    businessId?: string;
+    stockStatus?: string;
+    status?: string;
+    includeArchived?: boolean;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.category) query.set('category', params.category);
+    if (params?.merchantId) query.set('merchantId', params.merchantId);
+    if (params?.businessId) query.set('businessId', params.businessId);
+    if (params?.stockStatus) query.set('stockStatus', params.stockStatus);
+    if (params?.status) query.set('status', params.status);
+    if (params?.includeArchived) query.set('includeArchived', 'true');
+    if (params?.sortBy) query.set('sortBy', params.sortBy);
+    if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/products${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminProductDetail: (id: string) =>
+    apiRequest(`/admin/superadmin/products/${encodeURIComponent(id)}`),
+  updateSuperAdminProduct: (id: string, body: Record<string, any>) =>
+    apiRequest(`/admin/superadmin/products/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  moderateSuperAdminProduct: (
+    id: string,
+    body: {
+      action: 'hide' | 'restore' | 'approve_review' | 'flag_review' | 'activate' | 'deactivate';
+      reason?: string;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/products/${encodeURIComponent(id)}/moderate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteSuperAdminProduct: (
+    id: string,
+    params?: { mode?: 'archive' | 'permanent'; reason?: string }
+  ) =>
+    apiRequest(
+      `/admin/superadmin/products/${encodeURIComponent(id)}${params?.mode ? `?mode=${encodeURIComponent(params.mode)}` : ''}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ mode: params?.mode, reason: params?.reason }),
+      }
+    ),
+  uploadSuperAdminCategoryImage: (image: string) =>
+    apiRequest('/admin/superadmin/categories/upload-image', {
+      method: 'POST',
+      body: JSON.stringify({ image }),
+    }),
+  getSuperAdminCategories: (params?: {
+    q?: string;
+    status?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.status) query.set('status', params.status);
+    if (params?.sortBy) query.set('sortBy', params.sortBy);
+    if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/categories${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminCategoryDetail: (
+    id: string,
+    params?: { productsPage?: number; productsLimit?: number }
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.productsPage) query.set('productsPage', String(params.productsPage));
+    if (params?.productsLimit) query.set('productsLimit', String(params.productsLimit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/categories/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
+  },
+  createSuperAdminCategory: (body: {
+    name: string;
+    description?: string;
+    icon?: string;
+    image?: string;
+    isActive?: boolean;
+  }) =>
+    apiRequest('/admin/superadmin/categories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSuperAdminCategory: (
+    id: string,
+    body: {
+      name?: string;
+      description?: string;
+      icon?: string;
+      image?: string;
+      isActive?: boolean;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/categories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  toggleSuperAdminCategory: (id: string, body?: { isActive?: boolean; reason?: string }) =>
+    apiRequest(`/admin/superadmin/categories/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  deleteSuperAdminCategory: (id: string, params?: { reassignToCategoryId?: string }) =>
+    apiRequest(
+      `/admin/superadmin/categories/${encodeURIComponent(id)}${
+        params?.reassignToCategoryId
+          ? `?reassignToCategoryId=${encodeURIComponent(params.reassignToCategoryId)}`
+          : ''
+      }`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify(params || {}),
+      }
+    ),
+  getSuperAdminOrders: (params?: {
+    q?: string;
+    orderStatus?: string;
+    paymentStatus?: string;
+    paymentMethod?: string;
+    fulfilmentMethod?: string;
+    deliveryType?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    minAmount?: string | number;
+    maxAmount?: string | number;
+    businessId?: string;
+    merchantId?: string;
+    escalatedOnly?: boolean;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.orderStatus && params.orderStatus !== 'all') query.set('orderStatus', params.orderStatus);
+    if (params?.paymentStatus && params.paymentStatus !== 'all') query.set('paymentStatus', params.paymentStatus);
+    if (params?.paymentMethod && params.paymentMethod !== 'all') query.set('paymentMethod', params.paymentMethod);
+    if (params?.fulfilmentMethod && params.fulfilmentMethod !== 'all') {
+      query.set('fulfilmentMethod', params.fulfilmentMethod);
+    }
+    if (params?.deliveryType && params.deliveryType !== 'all') query.set('deliveryType', params.deliveryType);
+    if (params?.range && params.range !== 'all') query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.minAmount !== undefined && params.minAmount !== '') query.set('minAmount', String(params.minAmount));
+    if (params?.maxAmount !== undefined && params.maxAmount !== '') query.set('maxAmount', String(params.maxAmount));
+    if (params?.businessId && params.businessId !== 'all') query.set('businessId', params.businessId);
+    if (params?.merchantId && params.merchantId !== 'all') query.set('merchantId', params.merchantId);
+    if (params?.escalatedOnly) query.set('escalatedOnly', 'true');
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/orders${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminOrderDetail: (id: string) =>
+    apiRequest(`/admin/superadmin/orders/${encodeURIComponent(id)}`),
+  addSuperAdminOrderNote: (id: string, body: { note: string }) =>
+    apiRequest(`/admin/superadmin/orders/${encodeURIComponent(id)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSuperAdminOrderEscalation: (
+    id: string,
+    body: { action: 'escalate' | 'resolve'; priority?: 'normal' | 'high' | 'critical'; reason: string }
+  ) =>
+    apiRequest(`/admin/superadmin/orders/${encodeURIComponent(id)}/escalation`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelSuperAdminOrder: (id: string, body: { reason: string }) =>
+    apiRequest(`/admin/superadmin/orders/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewSuperAdminOrderCancellation: (
+    id: string,
+    body: { action: 'approve' | 'reject'; reason?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/orders/${encodeURIComponent(id)}/cancellation-request/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewSuperAdminOrderRefund: (
+    orderId: string,
+    refundId: string,
+    body: { action: 'approve' | 'reject'; reason?: string; approvedAmount?: number }
+  ) =>
+    apiRequest(`/admin/superadmin/orders/${encodeURIComponent(orderId)}/refunds/${encodeURIComponent(refundId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   getAdminOrders: (params?: {
     q?: string;
@@ -1833,44 +2825,150 @@ export const api = {
   updateAdminSettings: (body: any) =>
     apiRequest('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),
   getAdminAuditLogs: () => apiRequest('/admin/audit-logs'),
-  getAdminCommissionConfig: () => apiRequest('/admin/commissions/config'),
-  updateAdminCommissionConfig: (body: {
-    defaultCommissionRate?: number | null;
-    commissionEnabled?: boolean;
-    commissionBasis?: string;
-    commissionRoundingMode?: string;
-    commissionRefundPolicy?: string;
-    razorpayRouteEnabled?: boolean;
-    effectiveFrom?: string | null;
-    clearScheduled?: boolean;
-    reason?: string;
-  }) =>
-    apiRequest('/admin/commissions/config', {
+  getSuperAdminPayments: (params?: {
+    q?: string;
+    paymentStatus?: string;
+    paymentMethod?: string;
+    businessId?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.paymentStatus && params.paymentStatus !== 'all') query.set('paymentStatus', params.paymentStatus);
+    if (params?.paymentMethod && params.paymentMethod !== 'all') query.set('paymentMethod', params.paymentMethod);
+    if (params?.businessId && params.businessId !== 'all') query.set('businessId', params.businessId);
+    if (params?.range && params.range !== 'all') query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/payments${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminPaymentDetail: (orderId: string) =>
+    apiRequest(`/admin/superadmin/payments/${encodeURIComponent(orderId)}`),
+  getSuperAdminCodReconciliation: (params?: {
+    q?: string;
+    paymentMethod?: string;
+    collectionStatus?: string;
+    businessId?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.paymentMethod && params.paymentMethod !== 'all') query.set('paymentMethod', params.paymentMethod);
+    if (params?.collectionStatus && params.collectionStatus !== 'all') {
+      query.set('collectionStatus', params.collectionStatus);
+    }
+    if (params?.businessId && params.businessId !== 'all') query.set('businessId', params.businessId);
+    if (params?.range && params.range !== 'all') query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/payments/cod-reconciliation${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminWebhookEvents: (params?: {
+    q?: string;
+    processingStatus?: string;
+    signatureVerified?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.processingStatus && params.processingStatus !== 'all') {
+      query.set('processingStatus', params.processingStatus);
+    }
+    if (params?.signatureVerified && params.signatureVerified !== 'all') {
+      query.set('signatureVerified', params.signatureVerified);
+    }
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/payments/webhooks${qs ? `?${qs}` : ''}`);
+  },
+  reconcileSuperAdminPayment: (orderId: string, providerPaymentId?: string) =>
+    apiRequest(`/admin/superadmin/payments/${encodeURIComponent(orderId)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify(providerPaymentId ? { providerPaymentId } : {}),
+    }),
+  resolveSuperAdminPayment: (
+    orderId: string,
+    body: {
+      action:
+        | 'mark_verification_required'
+        | 'mark_failed_release_stock'
+        | 'acknowledge_refund_reconciliation';
+      reason: string;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/payments/${encodeURIComponent(orderId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getAdminCommissionConfig: (superAdmin = false) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/commissions/config`),
+  updateAdminCommissionConfig: (
+    body: {
+      defaultCommissionRate?: number | null;
+      commissionEnabled?: boolean;
+      commissionBasis?: string;
+      commissionRoundingMode?: string;
+      commissionRefundPolicy?: string;
+      razorpayRouteEnabled?: boolean;
+      effectiveFrom?: string | null;
+      clearScheduled?: boolean;
+      reason?: string;
+    },
+    superAdmin = false
+  ) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/commissions/config`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
   updateAdminCategoryCommission: (
     categoryId: string,
-    body: { commissionRate: number | null; reason?: string }
+    body: { commissionRate: number | null; reason?: string },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/categories/${encodeURIComponent(categoryId)}/commission`, {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    }),
+    apiRequest(
+      `${superAdmin ? '/admin/superadmin' : '/admin'}/categories/${encodeURIComponent(categoryId)}/commission`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
   updateAdminBusinessFinancialConfig: (
     businessId: string,
-    body: { commissionRate?: number | null; settlementConfig?: Record<string, any>; reason?: string }
+    body: { commissionRate?: number | null; settlementConfig?: Record<string, any>; reason?: string },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/businesses/${encodeURIComponent(businessId)}/financial-config`, {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    }),
+    apiRequest(
+      `${superAdmin ? '/admin/superadmin' : '/admin'}/businesses/${encodeURIComponent(businessId)}/financial-config`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
   getAdminCommissionDashboard: (params?: {
     startDate?: string;
     endDate?: string;
     businessId?: string;
     status?: string;
     search?: string;
+    superAdmin?: boolean;
   }) => {
     const query = new URLSearchParams();
     if (params?.startDate) query.set('startDate', params.startDate);
@@ -1879,22 +2977,27 @@ export const api = {
     if (params?.status) query.set('status', params.status);
     if (params?.search) query.set('search', params.search);
     const qs = query.toString();
-    return apiRequest(`/admin/commissions/dashboard${qs ? `?${qs}` : ''}`);
+    const base = params?.superAdmin ? '/admin/superadmin/commissions/dashboard' : '/admin/commissions/dashboard';
+    return apiRequest(`${base}${qs ? `?${qs}` : ''}`);
   },
-  getAdminSettlementConfig: () => apiRequest('/admin/settlements/config'),
-  updateAdminSettlementConfig: (body: {
-    configured?: boolean;
-    minSettlementAmount?: number | null;
-    settlementFrequency?: string | null;
-    requireOrderCompleted?: boolean;
-    refundHoldDays?: number | null;
-    requireMerchantVerified?: boolean;
-    requireSettlementAccountVerified?: boolean;
-    settlementProviderMode?: string;
-    razorpayRouteApproved?: boolean;
-    reason?: string;
-  }) =>
-    apiRequest('/admin/settlements/config', {
+  getAdminSettlementConfig: (superAdmin = false) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/config`),
+  updateAdminSettlementConfig: (
+    body: {
+      configured?: boolean;
+      minSettlementAmount?: number | null;
+      settlementFrequency?: string | null;
+      requireOrderCompleted?: boolean;
+      refundHoldDays?: number | null;
+      requireMerchantVerified?: boolean;
+      requireSettlementAccountVerified?: boolean;
+      settlementProviderMode?: string;
+      razorpayRouteApproved?: boolean;
+      reason?: string;
+    },
+    superAdmin = false
+  ) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/config`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
@@ -1907,6 +3010,7 @@ export const api = {
     q?: string;
     page?: number;
     limit?: number;
+    superAdmin?: boolean;
   }) => {
     const query = new URLSearchParams();
     if (params?.businessId) query.set('businessId', params.businessId);
@@ -1918,42 +3022,51 @@ export const api = {
     if (params?.page) query.set('page', String(params.page));
     if (params?.limit) query.set('limit', String(params.limit));
     const qs = query.toString();
-    return apiRequest(`/admin/settlements${qs ? `?${qs}` : ''}`);
+    const base = params?.superAdmin ? '/admin/superadmin/settlements' : '/admin/settlements';
+    return apiRequest(`${base}${qs ? `?${qs}` : ''}`);
   },
-  getAdminSettlementDetail: (settlementId: string) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}`),
-  createAdminSettlement: (body: {
-    businessId: string;
-    orderIds?: string[];
-    startDate?: string;
-    endDate?: string;
-    deductions?: Array<{ label: string; amount: number; reason?: string }>;
-    notes?: string;
-    initialStatus?: string;
-    idempotencyKey?: string;
-  }) =>
-    apiRequest('/admin/settlements', {
+  getAdminSettlementDetail: (settlementId: string, superAdmin = false) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}`),
+  createAdminSettlement: (
+    body: {
+      businessId: string;
+      orderIds?: string[];
+      startDate?: string;
+      endDate?: string;
+      deductions?: Array<{ label: string; amount: number; reason?: string }>;
+      notes?: string;
+      initialStatus?: string;
+      idempotencyKey?: string;
+    },
+    superAdmin = false
+  ) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   reviewAdminSettlement: (
     settlementId: string,
-    body: { action: 'under_review' | 'approve' | 'reject' | 'on_hold' | 'eligible'; reason?: string }
+    body: { action: 'under_review' | 'approve' | 'reject' | 'on_hold' | 'eligible'; reason?: string },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/review`, {
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}/review`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   initiateAdminSettlementPayout: (
     settlementId: string,
-    body?: { idempotencyKey?: string; reason?: string; simulatedOutcome?: string }
+    body?: { idempotencyKey?: string; reason?: string; simulatedOutcome?: string },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/initiate-payout`, {
-      method: 'POST',
-      body: JSON.stringify(body || {}),
-    }),
-  syncAdminSettlement: (settlementId: string) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/sync`, {
+    apiRequest(
+      `${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}/initiate-payout`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      }
+    ),
+  syncAdminSettlement: (settlementId: string, superAdmin = false) =>
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}/sync`, {
       method: 'POST',
     }),
   reconcileAdminSettlement: (
@@ -1963,17 +3076,22 @@ export const api = {
       providerAmount?: number;
       providerOutcome?: string;
       note?: string;
-    }
+    },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/reconcile`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    apiRequest(
+      `${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}/reconcile`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   retryAdminSettlement: (
     settlementId: string,
-    body?: { notes?: string; initialStatus?: string }
+    body?: { notes?: string; initialStatus?: string },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/retry`, {
+    apiRequest(`${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}/retry`, {
       method: 'POST',
       body: JSON.stringify(body || {}),
     }),
@@ -1983,18 +3101,23 @@ export const api = {
       outcome: 'processed' | 'failed' | 'reversed' | 'amount_mismatch';
       amount?: number;
       reason?: string;
-    }
+    },
+    superAdmin = false
   ) =>
-    apiRequest(`/admin/settlements/${encodeURIComponent(settlementId)}/mock-settle`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    apiRequest(
+      `${superAdmin ? '/admin/superadmin' : '/admin'}/settlements/${encodeURIComponent(settlementId)}/mock-settle`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   downloadAdminSettlementsCsv: async (params?: {
     businessId?: string;
     status?: string;
     startDate?: string;
     endDate?: string;
     q?: string;
+    superAdmin?: boolean;
   }): Promise<{ success: boolean; message?: string }> => {
     const query = new URLSearchParams();
     if (params?.businessId) query.set('businessId', params.businessId);
@@ -2004,7 +3127,8 @@ export const api = {
     if (params?.q) query.set('q', params.q);
     const token = getToken();
     const qs = query.toString();
-    const res = await fetch(`${API_BASE}/admin/settlements/export${qs ? `?${qs}` : ''}`, {
+    const base = params?.superAdmin ? '/admin/superadmin/settlements/export' : '/admin/settlements/export';
+    const res = await fetch(`${API_BASE}${base}${qs ? `?${qs}` : ''}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
@@ -2072,4 +3196,463 @@ export const api = {
     apiRequest(`/admin/documents/${encodeURIComponent(docId)}/retry`, {
       method: 'POST',
     }),
+
+  // SuperAdmin Reviews Management
+  getSuperAdminReviews: (params?: {
+    q?: string;
+    rating?: string;
+    businessId?: string;
+    status?: string;
+    reviewType?: string;
+    verifiedPurchase?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.rating && params.rating !== 'all') query.set('rating', params.rating);
+    if (params?.businessId && params.businessId !== 'all') query.set('businessId', params.businessId);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.reviewType && params.reviewType !== 'all') query.set('reviewType', params.reviewType);
+    if (params?.verifiedPurchase && params.verifiedPurchase !== 'all') {
+      query.set('verifiedPurchase', params.verifiedPurchase);
+    }
+    if (params?.range && params.range !== 'all') query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/reviews${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminReviewDetail: (reviewId: string) =>
+    apiRequest(`/admin/superadmin/reviews/${encodeURIComponent(reviewId)}`),
+  moderateSuperAdminReview: (
+    reviewId: string,
+    body: { status: 'published' | 'hidden' | 'rejected' | 'flagged'; moderationCategory?: string; reason: string }
+  ) =>
+    apiRequest(`/admin/superadmin/reviews/${encodeURIComponent(reviewId)}/moderate`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  // SuperAdmin Disputes Management
+  getSuperAdminDisputes: (params?: {
+    q?: string;
+    status?: string;
+    category?: string;
+    priority?: string;
+    assignedAdmin?: string;
+    businessId?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.category && params.category !== 'all') query.set('category', params.category);
+    if (params?.priority && params.priority !== 'all') query.set('priority', params.priority);
+    if (params?.assignedAdmin && params.assignedAdmin !== 'all') {
+      query.set('assignedAdmin', params.assignedAdmin);
+    }
+    if (params?.businessId && params.businessId !== 'all') query.set('businessId', params.businessId);
+    if (params?.range && params.range !== 'all') query.set('range', params.range);
+    if (params?.startDate) query.set('startDate', params.startDate);
+    if (params?.endDate) query.set('endDate', params.endDate);
+    if (params?.sort) query.set('sort', params.sort);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/disputes${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminDisputeDetail: (disputeId: string) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}`),
+  assignSuperAdminDispute: (disputeId: string, assignedAdminId: string | null) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}/assign`, {
+      method: 'POST',
+      body: JSON.stringify({ assignedAdminId }),
+    }),
+  addSuperAdminDisputeNote: (disputeId: string, note: string) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  addSuperAdminDisputeFinding: (
+    disputeId: string,
+    body: { summary: string; visibility?: 'internal' | 'participants' }
+  ) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}/findings`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  postSuperAdminDisputeMessage: (disputeId: string, body: { body: string }) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSuperAdminDisputeStatus: (
+    disputeId: string,
+    body: {
+      status: string;
+      reason?: string;
+      notes?: string;
+      priority?: string;
+      resolutionOutcome?: string;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}/status`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  initiateSuperAdminDisputeRefund: (
+    disputeId: string,
+    body: {
+      mode?: 'initiate' | 'link_existing';
+      existingRefundId?: string;
+      requestedAmount?: number;
+      reason?: string;
+      explanation?: string;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/disputes/${encodeURIComponent(disputeId)}/refund`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Customer & Merchant Dispute Participation
+  createCustomerDispute: (body: {
+    orderId: string;
+    category: string;
+    subject: string;
+    description: string;
+    priority?: string;
+    attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+  }) =>
+    apiRequest('/disputes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getMyDisputes: (params?: { orderId?: string; status?: string; page?: number; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.orderId) query.set('orderId', params.orderId);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/disputes/my${qs ? `?${qs}` : ''}`);
+  },
+  getMerchantDisputes: (params?: { orderId?: string; status?: string; page?: number; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.orderId) query.set('orderId', params.orderId);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/disputes/merchant${qs ? `?${qs}` : ''}`);
+  },
+  getDisputeDetail: (disputeId: string) =>
+    apiRequest(`/disputes/${encodeURIComponent(disputeId)}`),
+  postDisputeMessage: (
+    disputeId: string,
+    body: {
+      body: string;
+      attachments?: Array<{ fileName: string; mimeType: string; dataUrl: string }>;
+    }
+  ) =>
+    apiRequest(`/disputes/${encodeURIComponent(disputeId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  openDisputeAttachment: async (
+    disputeId: string,
+    attachmentId: string,
+    fileName = 'evidence',
+    asSuperAdmin = false
+  ) => {
+    const token = getToken();
+    const base = asSuperAdmin
+      ? `${API_BASE}/admin/superadmin/disputes`
+      : `${API_BASE}/disputes`;
+    const res = await fetch(
+      `${base}/${encodeURIComponent(disputeId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Failed to open attachment.' };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    return { success: true };
+  },
+
+  // SuperAdmin Delivery Settings Management
+  getSuperAdminDeliverySettings: () =>
+    apiRequest('/admin/superadmin/delivery/settings'),
+  updateSuperAdminDeliverySettings: (body: {
+    platformDeliveryEnabled?: boolean;
+    pickupEnabled?: boolean;
+    merchantDeliveryEnabled?: boolean;
+    thirdPartyDeliveryEnabled?: boolean;
+    enforceGlobalServiceAreas?: boolean;
+    defaultDeliveryCharge?: number | null;
+    minOrderAmountForDelivery?: number;
+    freeDeliveryThreshold?: number | null;
+    defaultEstimatedTimeMin?: number | null;
+    defaultEstimatedTimeMax?: number | null;
+    maxDeliveryDistanceKm?: number | null;
+    reason?: string;
+  }) =>
+    apiRequest('/admin/superadmin/delivery/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getSuperAdminDeliveryZones: (params?: {
+    q?: string;
+    scope?: string;
+    businessId?: string;
+    zoneType?: string;
+    status?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.scope && params.scope !== 'all') query.set('scope', params.scope);
+    if (params?.businessId && params.businessId !== 'all') query.set('businessId', params.businessId);
+    if (params?.zoneType && params.zoneType !== 'all') query.set('zoneType', params.zoneType);
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/delivery/zones${qs ? `?${qs}` : ''}`);
+  },
+  createSuperAdminDeliveryZone: (body: Record<string, any>) =>
+    apiRequest('/admin/superadmin/delivery/zones', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSuperAdminDeliveryZone: (zoneId: string, body: Record<string, any>) =>
+    apiRequest(`/admin/superadmin/delivery/zones/${encodeURIComponent(zoneId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  toggleSuperAdminDeliveryZone: (
+    zoneId: string,
+    body?: { isActive?: boolean; reason?: string }
+  ) =>
+    apiRequest(`/admin/superadmin/delivery/zones/${encodeURIComponent(zoneId)}/toggle`, {
+      method: 'PATCH',
+      body: JSON.stringify(body || {}),
+    }),
+  deleteSuperAdminDeliveryZone: (zoneId: string) =>
+    apiRequest(`/admin/superadmin/delivery/zones/${encodeURIComponent(zoneId)}`, {
+      method: 'DELETE',
+    }),
+  getSuperAdminMerchantDeliveryConfigs: (params?: {
+    q?: string;
+    deliveryAvailable?: string;
+    pickupAvailable?: string;
+    thirdPartyEnabled?: string;
+    status?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.deliveryAvailable && params.deliveryAvailable !== 'all') {
+      query.set('deliveryAvailable', params.deliveryAvailable);
+    }
+    if (params?.pickupAvailable && params.pickupAvailable !== 'all') {
+      query.set('pickupAvailable', params.pickupAvailable);
+    }
+    if (params?.thirdPartyEnabled && params.thirdPartyEnabled !== 'all') {
+      query.set('thirdPartyEnabled', params.thirdPartyEnabled);
+    }
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/delivery/merchants${qs ? `?${qs}` : ''}`);
+  },
+  updateSuperAdminMerchantDeliveryConfig: (
+    businessId: string,
+    body: {
+      deliveryAvailable?: boolean;
+      pickupAvailable?: boolean;
+      enforceZones?: boolean;
+      usePlatformDefaults?: boolean;
+      defaultDeliveryFee?: number;
+      freeDeliveryThreshold?: number | null;
+      minOrderAmount?: number;
+      estimatedTimeMin?: number | null;
+      estimatedTimeMax?: number | null;
+      thirdPartyDeliveryEnabled?: boolean;
+      reason: string;
+    }
+  ) =>
+    apiRequest(`/admin/superadmin/delivery/merchants/${encodeURIComponent(businessId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  // SuperAdmin Reports & Audit Logs
+  getSuperAdminReportsOverview: (params?: Record<string, any>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/reports/overview${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminSalesReport: (params?: Record<string, any>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/reports/sales${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminFinancialReport: (params?: Record<string, any>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/reports/financial${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminProductsReport: (params?: Record<string, any>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/reports/products${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminMerchantsReport: (params?: Record<string, any>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/reports/merchants${qStr ? `?${qStr}` : ''}`);
+  },
+  exportSuperAdminReportCsv: async (params?: Record<string, any>) => {
+    const token = getToken();
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    const res = await fetch(
+      `${API_BASE}/admin/superadmin/reports/export${qStr ? `?${qStr}` : ''}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Report CSV export failed.' };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `localhub-report-${params?.section || 'sales'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  },
+  getSuperAdminAuditLogs: (params?: {
+    q?: string;
+    action?: string;
+    targetType?: string;
+    actorId?: string;
+    correlationId?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    return apiRequest(`/admin/superadmin/audit-logs${qStr ? `?${qStr}` : ''}`);
+  },
+  getSuperAdminAuditLogDetail: (id: string) =>
+    apiRequest(`/admin/superadmin/audit-logs/${encodeURIComponent(id)}`),
+  exportSuperAdminAuditLogsCsv: async (params?: Record<string, any>) => {
+    const token = getToken();
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'all') qs.set(k, String(v));
+    });
+    const qStr = qs.toString();
+    const res = await fetch(
+      `${API_BASE}/admin/superadmin/audit-logs/export${qStr ? `?${qStr}` : ''}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      return { success: false, message: errJson?.message || 'Audit logs export failed.' };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `localhub-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  },
+  getSuperAdminPlatformSettings: () => apiRequest('/admin/superadmin/settings'),
+  updateSuperAdminPlatformSettingsSection: (section: string, data: Record<string, any>) =>
+    apiRequest(`/admin/superadmin/settings/${encodeURIComponent(section)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  resetSuperAdminPlatformSettingsSection: (section: string, reason?: string) =>
+    apiRequest('/admin/superadmin/settings/reset', {
+      method: 'POST',
+      body: JSON.stringify({ section, reason }),
+    }),
+  sendSuperAdminTestEmail: (recipientEmail?: string) =>
+    apiRequest('/admin/superadmin/settings/test-email', {
+      method: 'POST',
+      body: JSON.stringify({ recipientEmail }),
+    }),
+};
+
+export const platformApi = {
+  getPublicSettings: () => apiRequest('/platform/public-settings'),
 };

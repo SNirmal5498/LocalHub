@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.js';
+import { usePlatformSettings } from '../context/PlatformSettingsContext.js';
 import {
   Mail,
   Store,
@@ -21,6 +23,7 @@ interface FormErrors {
 
 export const ContactPage: React.FC = () => {
   const { user } = useAuth();
+  const { publicSettings } = usePlatformSettings();
 
   // Form states
   const [name, setName] = useState(user?.name || '');
@@ -126,7 +129,7 @@ export const ContactPage: React.FC = () => {
       {/* Page Header */}
       <div className="text-center space-y-2 max-w-xl mx-auto">
         <h1 className="text-3xl sm:text-4xl font-black text-neutral-900 dark:text-white tracking-tight">
-          Contact LocalHub Platform Support
+          Contact {publicSettings.platformName || 'LocalHub'} Platform Support
         </h1>
         <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
           Have questions about onboarding your business, category listings, or platform features? Reach out to our community support team.
@@ -149,7 +152,10 @@ export const ContactPage: React.FC = () => {
                 </div>
                 <div>
                   <span className="font-bold text-neutral-900 dark:text-white block">Email Inquiries</span>
-                  <p className="mt-0.5 text-neutral-700 dark:text-neutral-300">support@localhub.platform</p>
+                  <p className="mt-0.5 text-neutral-700 dark:text-neutral-300">{publicSettings.supportEmail}</p>
+                  {publicSettings.supportPhone && (
+                    <p className="mt-0.5 text-neutral-700 dark:text-neutral-300">{publicSettings.supportPhone}</p>
+                  )}
                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
                     For general customer and merchant inquiries
                   </p>
@@ -185,6 +191,29 @@ export const ContactPage: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {user && (
+            <div className="rounded-3xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 p-6 space-y-2.5">
+              <h3 className="text-xs font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                Tracked Support Tickets Portal
+              </h3>
+              <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                Signed in as <strong>{user.name}</strong>? Open a tracked Support Ticket to link an order, attach receipts, and follow status updates.
+              </p>
+              <Link
+                to={
+                  user.role === 'owner' || user.role === 'business_owner'
+                    ? '/business/support'
+                    : user.role === 'superadmin' || user.role === 'admin'
+                      ? '/admin/support'
+                      : '/customer/support'
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 text-xs font-black transition-colors"
+              >
+                Open Support Tickets →
+              </Link>
+            </div>
+          )}
         </div>
 
         {/* Contact Form Card (7 cols on desktop) */}

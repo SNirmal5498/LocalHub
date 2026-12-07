@@ -160,15 +160,23 @@ export const CheckoutPage: React.FC = () => {
         return;
       }
       setBusinessLoading(true);
-      const [res, offRes] = await Promise.all([
+      const [res, offRes, availRes] = await Promise.all([
         api.getBusinessById(businessId),
         api.getOffersByBusiness(businessId),
+        api.getAvailableCouponsAndCampaigns({ businessId }),
       ]);
       if (!active) return;
       setBusinessLoading(false);
+      const mergedMap = new Map<string, Offer>();
       if (offRes.success && Array.isArray(offRes.data)) {
-        setStoreOffers(offRes.data);
+        for (const o of offRes.data) mergedMap.set(String(o._id), o);
       }
+      if (availRes.success && Array.isArray(availRes.data?.coupons)) {
+        for (const o of availRes.data.coupons) {
+          if (!mergedMap.has(String(o._id))) mergedMap.set(String(o._id), o);
+        }
+      }
+      setStoreOffers(Array.from(mergedMap.values()));
       if (res.success && res.data) {
         const fetched = res.data as Business;
         setBusiness(fetched);

@@ -4,8 +4,10 @@ import { useAuth } from '../../context/AuthContext.js';
 import { useCart } from '../../context/CartContext.js';
 import { useTheme } from '../../context/ThemeContext.js';
 import { useNotifications } from '../../context/NotificationContext.js';
+import { resolveNotificationsCenterPath, resolveNotificationTargetRoute } from '../../utils/notificationLinks.js';
 import { useWishlist } from '../../context/WishlistContext.js';
 import { useRecentlyViewed } from '../../context/RecentlyViewedContext.js';
+import { usePlatformSettings } from '../../context/PlatformSettingsContext.js';
 import {
   ShoppingBag,
   Bell,
@@ -23,15 +25,23 @@ import {
   ChevronDown,
   CheckCheck,
   Truck,
+  Trash2,
+  Loader2,
+  AlertCircle,
+  MessageSquare,
+  LifeBuoy,
+  RotateCcw,
+  Tag,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const { user, logout } = useAuth();
   const { itemCount, setIsCartOpen } = useCart();
   const { theme, toggleTheme } = useTheme();
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+  const { notifications, unreadCount, loading: notifLoading, error: notifError, refreshNotifications, markAsRead, markAllAsRead, deleteNotification } = useNotifications();
   const { count: wishlistCount } = useWishlist();
   const { count: recentCount } = useRecentlyViewed();
+  const { publicSettings } = usePlatformSettings();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -100,10 +110,18 @@ export const Navbar: React.FC = () => {
           to="/"
           className="text-xl sm:text-2xl font-black tracking-tight text-neutral-900 dark:text-neutral-50 hover:opacity-90 transition-opacity flex items-center gap-1.5 shrink-0"
         >
-          <span className="w-8 h-8 rounded-lg bg-amber-500 text-neutral-950 font-black flex items-center justify-center text-lg shadow-xs">
-            L
-          </span>
-          <span>LocalHub</span>
+          {publicSettings.platformLogo ? (
+            <img
+              src={publicSettings.platformLogo}
+              alt={publicSettings.platformName}
+              className="w-8 h-8 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700"
+            />
+          ) : (
+            <span className="w-8 h-8 rounded-lg bg-amber-500 text-neutral-950 font-black flex items-center justify-center text-lg shadow-xs">
+              {(publicSettings.platformName || 'L').charAt(0).toUpperCase()}
+            </span>
+          )}
+          <span>{publicSettings.platformName || 'LocalHub'}</span>
         </Link>
 
         {/* Zone 2: 4-6 Clean Text Navigation Links */}
@@ -232,39 +250,79 @@ export const Navbar: React.FC = () => {
                   </div>
 
                   <div className="max-h-72 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800">
-                    {notifications.length === 0 ? (
+                    {notifLoading && notifications.length === 0 ? (
+                      <div className="p-5 flex items-center justify-center gap-2 text-xs text-neutral-500">
+                        <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+                        Loading notifications...
+                      </div>
+                    ) : notifError && notifications.length === 0 ? (
+                      <div className="p-4 text-center space-y-1.5">
+                        <AlertCircle className="w-4 h-4 text-rose-500 mx-auto" />
+                        <p className="text-xs text-neutral-500">{notifError}</p>
+                        <button
+                          type="button"
+                          onClick={() => void refreshNotifications()}
+                          className="text-xs font-semibold text-amber-500 hover:underline"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : notifications.length === 0 ? (
                       <div className="p-4 text-center text-xs text-neutral-500">
                         No notifications yet.
                       </div>
                     ) : (
-                      notifications.map(n => (
-                        <div
-                          key={n._id}
-                          onClick={() => {
-                            if (!n.isRead) markAsRead(n._id);
-                            if (n.type === 'order' && n.relatedId) {
-                              if (user.role === 'owner' || user.role === 'business_owner') navigate('/business/orders');
-                              else navigate(`/customer/orders/${n.relatedId}`);
-                            }
-                            setNotifDropdownOpen(false);
-                          }}
-                          className={`p-3 text-xs cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors ${!n.isRead ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
-                            }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="font-semibold text-neutral-900 dark:text-neutral-100">
-                              {n.title}
-                            </span>
-                            <span className="text-[10px] text-neutral-400 shrink-0">
-                              {new Date(n.createdAt).toLocaleDateString()}
-                            </span>
+                      notifications.slice(0, 10).map(n => {
+                        const target = resolveNotificationTargetRoute(n, user.role);
+                        return (
+                          <div
+                            key={n._id}
+                            className={`p-3 text-xs flex items-start gap-2 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors ${!n.isRead ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
+                              }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!n.isRead) await markAsRead(n._id);
+                                setNotifDropdownOpen(false);
+                                if (target) navigate(target);
+                              }}
+                              className="flex-1 text-left min-w-0 cursor-pointer"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-semibold text-neutral-900 dark:text-neutral-100">
+                                  {n.title}
+                                </span>
+                                <span className="text-[10px] text-neutral-400 shrink-0">
+                                  {new Date(n.createdAt).toLocaleDateString('en-IN')}
+                                </span>
+                              </div>
+                              <p className="text-neutral-600 dark:text-neutral-400 mt-1 line-clamp-2">
+                                {n.message}
+                              </p>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteNotification(n._id)}
+                              title="Delete notification"
+                              aria-label="Delete notification"
+                              className="p-1 rounded-md text-neutral-400 hover:text-rose-500 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                          <p className="text-neutral-600 dark:text-neutral-400 mt-1 line-clamp-2">
-                            {n.message}
-                          </p>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
+                  </div>
+                  <div className="px-4 py-2 border-t border-neutral-100 dark:border-neutral-800 text-center">
+                    <Link
+                      to={resolveNotificationsCenterPath(user.role)}
+                      onClick={() => setNotifDropdownOpen(false)}
+                      className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+                    >
+                      View all notifications →
+                    </Link>
                   </div>
                 </div>
               )}
@@ -321,6 +379,53 @@ export const Navbar: React.FC = () => {
                     className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                   >
                     <ShoppingBag className="w-3.5 h-3.5 text-amber-500" /> My Orders
+                  </Link>
+
+                  <Link
+                    to="/notifications"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center justify-between px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Bell className="w-3.5 h-3.5 text-amber-500" /> Notifications
+                    </span>
+                    {unreadCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400 text-[10px] font-bold tabular-nums">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </Link>
+
+                  <Link
+                    to="/customer/messages"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-amber-500" /> Messages
+                  </Link>
+
+                  <Link
+                    to="/customer/support"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <LifeBuoy className="w-3.5 h-3.5 text-amber-500" /> My Support Tickets
+                  </Link>
+
+                  <Link
+                    to="/customer/returns"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-500" /> My Returns & Refunds
+                  </Link>
+
+                  <Link
+                    to="/customer/coupons"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <Tag className="w-3.5 h-3.5 text-amber-500" /> Coupons & Offers
                   </Link>
 
                   <Link
@@ -511,6 +616,18 @@ export const Navbar: React.FC = () => {
               <>
                 <Link to="/customer/orders" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                   My Orders
+                </Link>
+                <Link to="/customer/messages" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  Messages
+                </Link>
+                <Link to="/customer/support" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  My Support Tickets
+                </Link>
+                <Link to="/customer/returns" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  My Returns & Refunds
+                </Link>
+                <Link to="/customer/coupons" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  Coupons & Offers
                 </Link>
                 <Link to="/customer/wishlist" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between">
                   <span>My Wishlist</span>

@@ -85,11 +85,18 @@ export interface IBusiness {
   minOrderAmountPaise?: number;
   deliveryConfig?: {
     enforceZones?: boolean;
+    usePlatformDefaults?: boolean;
     defaultDeliveryFee?: number;
     freeDeliveryThreshold?: number | null;
     estimatedTimeMin?: number | null;
     estimatedTimeMax?: number | null;
     thirdPartyDeliveryEnabled?: boolean;
+  };
+  deliveryAdminControl?: {
+    lastOverrideBy?: string;
+    lastOverrideEmail?: string;
+    lastOverrideReason?: string;
+    lastOverrideAt?: Date | null;
   };
   commissionRate?: number | null;
   paymentSettings?: {
@@ -123,6 +130,16 @@ export interface IBusiness {
     returnPolicy?: string;
     cancellationPolicy?: string;
     deliveryInfo?: string;
+    returnsEnabled?: boolean;
+    returnWindowDays?: number | null;
+  };
+  messagingPreferences?: {
+    smsOrderAlertsEnabled: boolean;
+    whatsappOrderAlertsEnabled: boolean;
+    preferredPhone?: string;
+    consentRecordedAt?: Date | null;
+    optedOutAt?: Date | null;
+    updatedAt?: Date | null;
   };
   isDeleted?: boolean;
   deletedAt?: Date | null;
@@ -212,11 +229,18 @@ const BusinessSchema = new Schema<IBusiness>({
   minOrderAmountPaise: { type: Number, default: 0, min: 0 },
   deliveryConfig: {
     enforceZones: { type: Boolean, default: false },
+    usePlatformDefaults: { type: Boolean, default: false },
     defaultDeliveryFee: { type: Number, default: 0, min: 0 },
     freeDeliveryThreshold: { type: Number, default: null },
     estimatedTimeMin: { type: Number, default: null, min: 5, max: 1440 },
     estimatedTimeMax: { type: Number, default: null, min: 5, max: 1440 },
     thirdPartyDeliveryEnabled: { type: Boolean, default: false },
+  },
+  deliveryAdminControl: {
+    lastOverrideBy: { type: String, default: '' },
+    lastOverrideEmail: { type: String, default: '' },
+    lastOverrideReason: { type: String, default: '' },
+    lastOverrideAt: { type: Date, default: null },
   },
   commissionRate: { type: Number, default: null, min: 0, max: 100 },
   paymentSettings: {
@@ -262,6 +286,16 @@ const BusinessSchema = new Schema<IBusiness>({
     returnPolicy: { type: String, default: '' },
     cancellationPolicy: { type: String, default: '' },
     deliveryInfo: { type: String, default: '' },
+    returnsEnabled: { type: Boolean, default: true },
+    returnWindowDays: { type: Number, default: null, min: 0, max: 90 },
+  },
+  messagingPreferences: {
+    smsOrderAlertsEnabled: { type: Boolean, default: false },
+    whatsappOrderAlertsEnabled: { type: Boolean, default: false },
+    preferredPhone: { type: String, default: '', trim: true },
+    consentRecordedAt: { type: Date, default: null },
+    optedOutAt: { type: Date, default: null },
+    updatedAt: { type: Date, default: null },
   },
   isDeleted: { type: Boolean, default: false, index: true },
   deletedAt: { type: Date, default: null },

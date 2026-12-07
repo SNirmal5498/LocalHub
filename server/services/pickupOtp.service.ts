@@ -9,6 +9,8 @@ import {
 } from '../models/Order.js';
 import {
   buildPickupOtpEmailContent,
+  buildOrderStatusCustomerEmailContent,
+  dispatchTransactionalEmail,
   EmailDeliveryResult,
   sendEmail,
 } from './email.service.js';
@@ -19,6 +21,8 @@ import {
   serializePaymentGatewayForCaller,
   serializeRefundForCaller,
 } from './paymentProvider/helpers.js';
+import { createSafeOrderNotification } from './orderNotifications.service.js';
+import { dispatchOrderStatusMessaging } from './messagingNotifications.service.js';
 
 export class PickupOtpError extends Error {
   statusCode: number;
@@ -291,6 +295,10 @@ export function sanitizeOrderForCaller(
 ) {
   if (!order) return order;
   const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+  if (viewer !== 'admin') {
+    delete obj.adminNotes;
+    delete obj.investigation;
+  }
   if (viewer === 'customer') {
     delete obj.financialSnapshot;
     delete obj.settlementId;
@@ -514,16 +522,28 @@ async function deliverPickupOtpNotification(params: {
         ? ` Your pickup verification OTP was sent to ${destinationHint || 'your registered email'}.`
         : ' Pickup verification OTP is required at counter handover (external OTP delivery is not configured on this server).';
 
-    await Notification.create({
-      user: String(order.customer),
+    await createSafeOrderNotification({
+      userId: String(order.customer),
+      recipientRole: 'customer',
       title: isResend
         ? `Pickup OTP Re-issued: Order #${order.orderNumber}`
         : `Order #${order.orderNumber} Status: Ready for Pickup`,
       message: `${business?.name || order.businessName || 'The store'} marked your order #${order.orderNumber} Ready for Pickup${locationPart}.${deliveryNote}${instrPart}`,
       type: 'order',
-      relatedId: String(order._id),
-      isRead: false,
+      eventType: isResend ? 'pickup_otp_reissued' : 'order_ready_for_pickup',
+      orderId: String(order._id),
+      businessId: order.business ? String(order.business) : '',
+      metadata: { orderNumber: order.orderNumber, orderStatus: 'Ready', isResend },
     });
+
+    if (!isResend) {
+      await dispatchOrderStatusMessaging({
+        order: updatedOrder || order,
+        businessName: business?.name || order.businessName || 'The store',
+        targetStatus: 'Ready',
+        statusSequence: 'ready_pickup_otp',
+      });
+    }
   } catch {
     // Non-blocking notification fallback
   }
@@ -1050,13 +1070,46 @@ export async function verifyPickupOtpAndCompleteHandover(
   }
 
   try {
-    await Notification.create({
-      user: String(completed.customer),
+    await createSafeOrderNotification({
+      userId: String(completed.customer),
+      recipientRole: 'customer',
       title: `Order #${completed.orderNumber} Status: Picked Up`,
       message: `${business?.name || completed.businessName || 'Store'} verified your Pickup OTP and completed counter handover for order #${completed.orderNumber}.`,
       type: 'order',
-      relatedId: String(completed._id),
-      isRead: false,
+      eventType: 'order_completed',
+      orderId: String(completed._id),
+      businessId: completed.business ? String(completed.business) : '',
+      eventKey: `pickup_completed:customer:${String(completed._id)}`,
+      metadata: { orderNumber: completed.orderNumber, orderStatus: 'Completed' },
+    });
+
+    await dispatchTransactionalEmail({
+      eventKey: `email:pickup_completed:customer:${String(completed._id)}`,
+      eventType: 'order_completed',
+      recipientRole: 'customer',
+      recipientUserId: String(completed.customer),
+      recipientNameFallback: completed.customerName,
+      orderId: String(completed._id),
+      settingToggleKey: 'orderStatusEmailsEnabled',
+      buildContent: ({ recipientName, brand }) =>
+        buildOrderStatusCustomerEmailContent({
+          brand,
+          recipientName,
+          orderId: String(completed._id),
+          orderNumber: String(completed.orderNumber),
+          businessName: business?.name || completed.businessName || 'Store',
+          statusLabel: 'Picked Up (Completed)',
+          summaryText: `${business?.name || completed.businessName || 'Store'} verified your Pickup OTP and completed counter handover for order #${completed.orderNumber}.`,
+          nextStepText: 'Thank you for supporting local stores on LocalHub!',
+          totalAmount: Number(completed.totalAmount || 0),
+        }),
+    });
+
+    await dispatchOrderStatusMessaging({
+      order: completed,
+      businessName: business?.name || completed.businessName || 'Store',
+      targetStatus: 'Completed',
+      statusSequence: 'pickup_completed',
     });
   } catch {
     // Non-blocking notification

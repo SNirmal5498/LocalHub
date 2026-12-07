@@ -237,6 +237,12 @@ export const BusinessProductsPage: React.FC = () => {
         className: 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300',
       };
     }
+    if (prod.moderationStatus === 'hidden') {
+      return {
+        label: 'Hidden by Admin',
+        className: 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300 border border-red-200 dark:border-red-800',
+      };
+    }
     if (!prod.isAvailable) {
       return {
         label: 'Inactive',
@@ -521,7 +527,12 @@ export const BusinessProductsPage: React.FC = () => {
                           </div>
                         </td>
                         <td className="py-3 px-4 text-neutral-600 dark:text-neutral-400">
-                          {prod.category}
+                          <span>{prod.category}</span>
+                          {prod.categoryIsInactive && (
+                            <span className="block text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                              Inactive Category
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 tabular-nums">
                           <span className="font-bold text-neutral-900 dark:text-white block">
@@ -543,10 +554,17 @@ export const BusinessProductsPage: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3 px-4">
-                          {prod.isDeleted ? (
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${badge.className}`}>
-                              {badge.label}
-                            </span>
+                          {prod.isDeleted || prod.moderationStatus === 'hidden' ? (
+                            <div className="space-y-1">
+                              <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${badge.className}`}>
+                                {badge.label}
+                              </span>
+                              {prod.moderationStatus === 'hidden' && prod.moderationReason && (
+                                <p className="text-[10px] text-red-600 dark:text-red-400 max-w-[170px]">
+                                  {prod.moderationReason}
+                                </p>
+                              )}
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -601,7 +619,7 @@ export const BusinessProductsPage: React.FC = () => {
                             </>
                           )}
 
-                          {prod.isDeleted && (
+                          {prod.isDeleted && prod.moderationStatus !== 'hidden' && (
                             <button
                               type="button"
                               onClick={() => handleRestoreProduct(prod)}
@@ -647,8 +665,14 @@ export const BusinessProductsPage: React.FC = () => {
                       </div>
                       <p className="text-[11px] text-neutral-500 mt-0.5">
                         {prod.category}
+                        {prod.categoryIsInactive ? ' (Inactive)' : ''}
                         {prod.sku ? ` · SKU: ${prod.sku}` : ''}
                       </p>
+                      {prod.moderationStatus === 'hidden' && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 font-medium">
+                          Hidden by SuperAdmin{prod.moderationReason ? `: ${prod.moderationReason}` : ''}
+                        </p>
+                      )}
                       <div className="flex items-center gap-3 mt-1.5 text-xs">
                         <span className="font-black text-neutral-900 dark:text-white">
                           {renderPrice(prod)}
@@ -679,13 +703,15 @@ export const BusinessProductsPage: React.FC = () => {
                     </button>
                     {!prod.isDeleted ? (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleAvailability(prod)}
-                          className="px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200"
-                        >
-                          {prod.isAvailable ? 'Deactivate' : 'Publish'}
-                        </button>
+                        {prod.moderationStatus !== 'hidden' && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAvailability(prod)}
+                            className="px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200"
+                          >
+                            {prod.isAvailable ? 'Deactivate' : 'Publish'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setVariantModalProduct(prod)}
@@ -708,7 +734,7 @@ export const BusinessProductsPage: React.FC = () => {
                           Delete
                         </button>
                       </>
-                    ) : (
+                    ) : prod.moderationStatus !== 'hidden' ? (
                       <button
                         type="button"
                         onClick={() => handleRestoreProduct(prod)}
@@ -716,6 +742,10 @@ export const BusinessProductsPage: React.FC = () => {
                       >
                         Restore Product
                       </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                        Restricted by SuperAdmin
+                      </span>
                     )}
                   </div>
                 </div>

@@ -6,6 +6,7 @@ export interface ICategory {
   slug: string;
   description?: string;
   icon?: string;
+  image?: string;
   commissionRate?: number | null;
   isActive: boolean;
   createdAt: Date;
@@ -18,6 +19,7 @@ const CategorySchema = new Schema<ICategory>({
   slug: { type: String, required: true, unique: true },
   description: { type: String, default: '' },
   icon: { type: String, default: 'Tag' },
+  image: { type: String, default: '' },
   commissionRate: { type: Number, default: null, min: 0, max: 100 },
   isActive: { type: Boolean, default: true },
 }, {

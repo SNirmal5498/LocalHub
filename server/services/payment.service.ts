@@ -45,6 +45,16 @@ import {
 } from './paymentProvider/razorpayWebhookParser.js';
 import { serializePaymentGatewayForCaller, serializeRefundForCaller } from './paymentProvider/helpers.js';
 import { MockPaymentProviderAdapter } from './paymentProvider/adapters/mock.adapter.js';
+import {
+  createSafeOrderNotification,
+  notifySuperAdminsPlatformOrderAlert,
+} from './orderNotifications.service.js';
+import {
+  buildPaymentStatusEmailContent,
+  buildSuperAdminPlatformEmailAlertContent,
+  dispatchTransactionalEmail,
+} from './email.service.js';
+import { dispatchPaymentMessaging } from './messagingNotifications.service.js';
 
 export class PaymentError extends Error {
   statusCode: number;
@@ -337,29 +347,71 @@ async function sendPaymentNotifications(params: {
   merchantTitle?: string;
   merchantMessage?: string;
 }) {
-  const dedupeCutoff = new Date(Date.now() - 2 * 60 * 1000);
+  const dedupeWindowMs = 2 * 60 * 1000;
+  const orderId = String(params.order?._id || '');
+  const businessId = params.business?._id
+    ? String(params.business._id)
+    : params.order?.business
+      ? String(params.order.business)
+      : '';
   const ops: Promise<any>[] = [];
+
+  const paymentStatusLabel = String(params.order?.paymentStatus || 'pending');
+  const businessName = String(params.business?.name || params.order?.businessName || 'LocalHub Store');
+  const orderNumber = String(params.order?.orderNumber || orderId);
+  const amount = Number(params.order?.totalAmount || 0);
+  const isTerminalPaymentEvent =
+    paymentStatusLabel === 'paid' ||
+    paymentStatusLabel === 'refunded' ||
+    params.customerTitle.startsWith('Payment Failed:');
 
   if (params.order?.customer) {
     ops.push(
       (async () => {
-        const exists = await Notification.findOne({
-          user: String(params.order.customer),
-          relatedId: String(params.order._id),
+        await createSafeOrderNotification({
+          userId: String(params.order.customer),
+          recipientRole: 'customer',
           title: params.customerTitle,
           message: params.customerMessage,
-          createdAt: { $gte: dedupeCutoff },
-        }).lean();
-        if (!exists) {
-          await Notification.create({
-            user: String(params.order.customer),
-            title: params.customerTitle,
-            message: params.customerMessage,
-            type: 'order',
-            relatedId: String(params.order._id),
-            isRead: false,
-          });
-        }
+          type: 'order',
+          eventType: 'payment_updated',
+          orderId,
+          businessId,
+          dedupeWindowMs,
+          metadata: {
+            orderNumber: params.order.orderNumber,
+            paymentStatus: params.order.paymentStatus,
+          },
+        });
+
+        await dispatchTransactionalEmail({
+          eventKey: isTerminalPaymentEvent
+            ? `email:payment:cust:${orderId}:${paymentStatusLabel}:${params.customerTitle.replace(/\W+/g, '_').slice(0, 40)}`
+            : undefined,
+          eventType: 'payment_updated',
+          recipientRole: 'customer',
+          recipientUserId: String(params.order.customer),
+          recipientNameFallback: params.order.customerName,
+          orderId,
+          buildContent: ({ recipientName, brand }) =>
+            buildPaymentStatusEmailContent({
+              brand,
+              recipientName,
+              recipientRole: 'customer',
+              orderId,
+              orderNumber,
+              businessName,
+              paymentStatusLabel,
+              subject: `[${brand.platformName}] ${params.customerTitle}`,
+              headline: params.customerTitle,
+              summaryText: params.customerMessage,
+              nextStepText:
+                paymentStatusLabel === 'paid'
+                  ? 'Your verified payment is confirmed. Track order fulfillment and download receipts from your order page.'
+                  : 'Visit your order page to inspect updated payment instructions.',
+              amount,
+            }),
+        });
       })()
     );
   }
@@ -367,24 +419,60 @@ async function sendPaymentNotifications(params: {
   if (params.merchantTitle && params.merchantMessage && params.business?.owner) {
     ops.push(
       (async () => {
-        const exists = await Notification.findOne({
-          user: String(params.business.owner),
-          relatedId: String(params.order._id),
-          title: params.merchantTitle,
-          message: params.merchantMessage,
-          createdAt: { $gte: dedupeCutoff },
-        }).lean();
-        if (!exists) {
-          await Notification.create({
-            user: String(params.business.owner),
-            title: params.merchantTitle,
-            message: params.merchantMessage,
-            type: 'order',
-            relatedId: String(params.order._id),
-            isRead: false,
-          });
-        }
+        await createSafeOrderNotification({
+          userId: String(params.business.owner),
+          recipientRole: 'merchant',
+          title: params.merchantTitle!,
+          message: params.merchantMessage!,
+          type: 'order',
+          eventType: 'payment_updated',
+          orderId,
+          businessId,
+          dedupeWindowMs,
+          metadata: {
+            orderNumber: params.order.orderNumber,
+            paymentStatus: params.order.paymentStatus,
+          },
+        });
+
+        await dispatchTransactionalEmail({
+          eventKey: isTerminalPaymentEvent
+            ? `email:payment:merch:${orderId}:${paymentStatusLabel}:${params.merchantTitle!.replace(/\W+/g, '_').slice(0, 40)}`
+            : undefined,
+          eventType: 'merchant_payment_updated',
+          recipientRole: 'merchant',
+          recipientUserId: String(params.business.owner),
+          recipientNameFallback: businessName,
+          orderId,
+          buildContent: ({ recipientName, brand }) =>
+            buildPaymentStatusEmailContent({
+              brand,
+              recipientName,
+              recipientRole: 'merchant',
+              orderId,
+              orderNumber,
+              businessName,
+              paymentStatusLabel,
+              subject: `[${brand.platformName}] ${params.merchantTitle!}`,
+              headline: params.merchantTitle!,
+              summaryText: params.merchantMessage!,
+              amount,
+            }),
+        });
       })()
+    );
+  }
+
+  if (isTerminalPaymentEvent || paymentStatusLabel === 'failed') {
+    ops.push(
+      dispatchPaymentMessaging({
+        order: params.order,
+        businessOwnerId: params.business?.owner ? String(params.business.owner) : undefined,
+        businessName,
+        customerLabel: params.customerTitle,
+        merchantLabel: params.merchantTitle,
+        isTerminalEvent: isTerminalPaymentEvent,
+      })
     );
   }
 
@@ -894,18 +982,17 @@ export async function reportOfflinePaymentIssue(params: {
   });
 
   if (isDeliveryStaff && business?.owner) {
-    try {
-      await Notification.create({
-        user: String(business.owner),
-        title: `COD Collection Issue: #${updated.orderNumber}`,
-        message: `${reporterName || 'Assigned courier'} reported a COD collection issue (${issueCode}): ${cleanReason}`,
-        type: 'order',
-        relatedId: String(updated._id),
-        isRead: false,
-      });
-    } catch {
-      // Non-blocking notification
-    }
+    await createSafeOrderNotification({
+      userId: String(business.owner),
+      recipientRole: 'merchant',
+      title: `COD Collection Issue: #${updated.orderNumber}`,
+      message: `${reporterName || 'Assigned courier'} reported a COD collection issue (${issueCode}): ${cleanReason}`,
+      type: 'order',
+      eventType: 'cod_collection_issue',
+      orderId: String(updated._id),
+      businessId: updated.business ? String(updated.business) : '',
+      metadata: { orderNumber: updated.orderNumber, issueCode },
+    });
   }
 
   if (params.markFailed === true && !isDeliveryStaff && (isAdmin || business)) {
@@ -2163,6 +2250,15 @@ export async function recordOnlinePaymentAttemptOutcome(params: {
       customerTitle: `Payment Failed: Order #${order.orderNumber}`,
       customerMessage: `Payment for order #${order.orderNumber} could not be completed after ${attempts.length} attempt(s). Reserved items have been released.`,
     });
+    await notifySuperAdminsPlatformOrderAlert({
+      orderId: String(order._id),
+      businessId: String(order.business || ''),
+      orderNumber: String(order.orderNumber),
+      title: `Platform Alert: Payment Failed for Order #${order.orderNumber}`,
+      message: `Online payment for order #${order.orderNumber} failed permanently after ${attempts.length} attempt(s).`,
+      eventSubKey: `payment_failed_exhausted_${attempts.length}`,
+      metadata: { paymentStatus: 'failed' },
+    });
   } else if (normalizedAttemptStatus === 'failed' || normalizedAttemptStatus === 'expired') {
     await sendPaymentNotifications({
       order: updated || order,
@@ -2395,33 +2491,123 @@ export async function sendRefundLifecycleNotifications(params: {
   const { order } = params;
   if (!order) return;
   const orderId = String(order._id);
+  const businessId = order.business ? String(order.business) : '';
   const ops: Promise<any>[] = [];
+
+  const orderNumber = String(order.orderNumber || orderId);
+  const businessName = String(order.businessName || 'LocalHub Store');
+  const amount = Number(order.totalAmount || 0);
+  const paymentStatusLabel = String(order.paymentStatus || 'paid');
 
   if (params.customerTitle && params.customerMessage && order.customer) {
     ops.push(
-      Notification.create({
-        user: String(order.customer),
-        title: params.customerTitle,
-        message: params.customerMessage,
-        type: 'order',
-        relatedId: orderId,
-        isRead: false,
-      })
+      (async () => {
+        await createSafeOrderNotification({
+          userId: String(order.customer),
+          recipientRole: 'customer',
+          title: params.customerTitle!,
+          message: params.customerMessage!,
+          type: 'order',
+          eventType: 'refund_updated',
+          orderId,
+          businessId,
+          metadata: { orderNumber: order.orderNumber, paymentStatus: order.paymentStatus },
+        });
+
+        await dispatchTransactionalEmail({
+          eventType: 'refund_updated',
+          recipientRole: 'customer',
+          recipientUserId: String(order.customer),
+          recipientNameFallback: order.customerName,
+          orderId,
+          buildContent: ({ recipientName, brand }) =>
+            buildPaymentStatusEmailContent({
+              brand,
+              recipientName,
+              recipientRole: 'customer',
+              orderId,
+              orderNumber,
+              businessName,
+              paymentStatusLabel,
+              subject: `[${brand.platformName}] ${params.customerTitle!}`,
+              headline: params.customerTitle!,
+              summaryText: params.customerMessage!,
+              amount,
+            }),
+        });
+
+        await dispatchPaymentMessaging({
+          order: {
+            _id: order._id,
+            orderNumber: order.orderNumber,
+            business: order.business,
+            totalAmount: order.totalAmount,
+            paymentStatus: order.paymentStatus,
+            customerName: order.customerName,
+            customer: order.customer,
+          },
+          businessName,
+          customerLabel: params.customerTitle!,
+          isTerminalEvent: true,
+        });
+      })()
     );
   }
 
   if (params.notifyMerchant && params.merchantTitle && params.merchantMessage && order.business) {
     ops.push(
       (async () => {
-        const business = await Business.findById(String(order.business)).select('owner').lean();
+        const business = await Business.findById(String(order.business)).select('owner name').lean();
         if (business?.owner) {
-          await Notification.create({
-            user: String(business.owner),
-            title: params.merchantTitle,
-            message: params.merchantMessage,
+          await createSafeOrderNotification({
+            userId: String(business.owner),
+            recipientRole: 'merchant',
+            title: params.merchantTitle!,
+            message: params.merchantMessage!,
             type: 'order',
-            relatedId: orderId,
-            isRead: false,
+            eventType: 'refund_updated',
+            orderId,
+            businessId,
+            metadata: { orderNumber: order.orderNumber, paymentStatus: order.paymentStatus },
+          });
+
+          await dispatchTransactionalEmail({
+            eventType: 'merchant_refund_updated',
+            recipientRole: 'merchant',
+            recipientUserId: String(business.owner),
+            recipientNameFallback: business.name || businessName,
+            orderId,
+            buildContent: ({ recipientName, brand }) =>
+              buildPaymentStatusEmailContent({
+                brand,
+                recipientName,
+                recipientRole: 'merchant',
+                orderId,
+                orderNumber,
+                businessName: business.name || businessName,
+                paymentStatusLabel,
+                subject: `[${brand.platformName}] ${params.merchantTitle!}`,
+                headline: params.merchantTitle!,
+                summaryText: params.merchantMessage!,
+                amount,
+              }),
+          });
+
+          await dispatchPaymentMessaging({
+            order: {
+              _id: order._id,
+              orderNumber: order.orderNumber,
+              business: order.business,
+              totalAmount: order.totalAmount,
+              paymentStatus: order.paymentStatus,
+              customerName: order.customerName,
+              customer: null,
+            },
+            businessOwnerId: String(business.owner),
+            businessName: business.name || businessName,
+            customerLabel: params.merchantTitle!,
+            merchantLabel: params.merchantTitle!,
+            isTerminalEvent: true,
           });
         }
       })()
@@ -2435,18 +2621,44 @@ export async function sendRefundLifecycleNotifications(params: {
           role: { $in: ['admin', 'superadmin'] },
           status: { $ne: 'suspended' },
         })
-          .select('_id')
+          .select('_id role')
           .limit(20)
           .lean();
         for (const admin of admins) {
-          await Notification.create({
-            user: String(admin._id),
+          await createSafeOrderNotification({
+            userId: String(admin._id),
+            recipientRole: admin.role === 'superadmin' ? 'superadmin' : 'admin',
             title: params.adminTitle!,
             message: params.adminMessage!,
             type: 'order',
-            relatedId: orderId,
-            isRead: false,
+            eventType: 'refund_updated',
+            orderId,
+            businessId,
+            metadata: { orderNumber: order.orderNumber, paymentStatus: order.paymentStatus },
           });
+
+          if (admin.role === 'superadmin') {
+            await dispatchTransactionalEmail({
+              eventType: 'platform_refund_alert',
+              recipientRole: 'superadmin',
+              recipientUserId: String(admin._id),
+              orderId,
+              settingToggleKey: 'disputeAlertEmailsEnabled',
+              buildContent: ({ recipientName, brand }) =>
+                buildSuperAdminPlatformEmailAlertContent({
+                  brand,
+                  adminName: recipientName,
+                  orderId,
+                  orderNumber,
+                  businessName,
+                  subject: `[${brand.platformName}] ${params.adminTitle!}`,
+                  headline: params.adminTitle!,
+                  summaryText: params.adminMessage!,
+                  statusLabel: paymentStatusLabel,
+                  totalAmount: amount,
+                }),
+            });
+          }
         }
       })()
     );
@@ -2794,6 +3006,19 @@ export async function applyGatewayRefundProgressAtomic(params: {
     });
   }
 
+  try {
+    const { syncLinkedReturnRequestsForOrderRefund } = await import('./returnsDisputes.service.js');
+    await syncLinkedReturnRequestsForOrderRefund({
+      order: saved,
+      refund: target,
+      actorId: params.actorId,
+      actorRole: params.actorRole,
+      eventSource: params.source || 'gateway_progress',
+    });
+  } catch (retErr) {
+    console.warn('[Return Sync Warning] Unable to sync return status on refund progress:', retErr);
+  }
+
   return { order: saved, refund: target, updated: true, ignoredOutOfOrder: false };
 }
 
@@ -2916,6 +3141,19 @@ export async function applyGatewayRefundFailureAtomic(params: {
       adminTitle: `Gateway Refund Failed: Order #${saved.orderNumber}`,
       adminMessage: `Refund ${target.refundReference} (₹${Number(target.approvedAmount ?? target.requestedAmount).toFixed(2)}) failed via ${params.source}: ${safeReason}.`,
     });
+  }
+
+  try {
+    const { syncLinkedReturnRequestsForOrderRefund } = await import('./returnsDisputes.service.js');
+    await syncLinkedReturnRequestsForOrderRefund({
+      order: saved,
+      refund: target,
+      actorId: params.actorId,
+      actorRole: params.actorRole,
+      eventSource: params.source || 'gateway_failure',
+    });
+  } catch (retErr) {
+    console.warn('[Return Sync Warning] Unable to sync return status on refund failure:', retErr);
   }
 
   return { order: saved, refund: target, updated: true, ignoredOutOfOrder: false };
@@ -3213,6 +3451,34 @@ export async function applyVerifiedGatewayRefundSettlement(params: {
     merchantTitle: `Refund Completed: Order #${saved.orderNumber}`,
     merchantMessage: `Verified ${nextPaymentStatus === 'paid' ? 'partial ' : ''}refund of ₹${trancheRupees.toFixed(2)} confirmed for Order #${saved.orderNumber} (Ref: ${cleanRef}).`,
   });
+
+  try {
+    const { syncLinkedReturnRequestsForOrderRefund } = await import('./returnsDisputes.service.js');
+    await syncLinkedReturnRequestsForOrderRefund({
+      order: saved,
+      refund: updatedRecord,
+      actorId: params.actorId,
+      actorRole: params.actorRole,
+      eventSource: params.source || 'gateway_settlement',
+    });
+  } catch (retErr) {
+    console.warn('[Return Sync Warning] Unable to sync return status on refund settlement:', retErr);
+  }
+
+  if (nextPaymentStatus === 'refunded') {
+    try {
+      const { restoreCouponForOrderIfPermitted } = await import('./offer.service.js');
+      await restoreCouponForOrderIfPermitted({
+        order: saved,
+        trigger: 'full_refund',
+        actorId: params.actorId,
+        actorRole: params.actorRole,
+        reason: cleanReason || 'Full verified refund settled',
+      });
+    } catch (couponErr) {
+      console.warn('[Coupon Restore Warning] Full refund coupon restoration check failed:', couponErr);
+    }
+  }
 
   return { order: saved, refund: updatedRecord, duplicate: false, ignoredOutOfOrder: false };
 }
@@ -5433,6 +5699,15 @@ export async function handleOnlinePaymentWebhook(
           business,
           customerTitle: `Payment Failed: Order #${updated.orderNumber}`,
           customerMessage: `${failReason} Reserved items for order #${updated.orderNumber} have been released.`,
+        });
+        await notifySuperAdminsPlatformOrderAlert({
+          orderId: String(updated._id),
+          businessId: String(updated.business || ''),
+          orderNumber: String(updated.orderNumber),
+          title: `Platform Alert: Webhook Payment Failure #${updated.orderNumber}`,
+          message: `Verified gateway webhook reported terminal failure for order #${updated.orderNumber}: ${failReason}`,
+          eventSubKey: `webhook_payment_failed_${normalizedEventId}`,
+          metadata: { paymentStatus: 'failed' },
         });
       } else if (status === 'failed' && updated) {
         await sendPaymentNotifications({

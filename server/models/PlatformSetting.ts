@@ -66,6 +66,67 @@ export interface IPlatformDocumentConfig {
   platformSupportEmail: string;
 }
 
+export interface IPlatformGeneralConfig {
+  platformName: string;
+  platformDescription: string;
+  platformLogo: string;
+  supportPhone: string;
+  publicWebsiteUrl: string;
+  defaultLanguage: string;
+  defaultTimezone: string;
+  defaultCurrency: 'INR';
+  dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY';
+  timeFormat: '12h' | '24h';
+}
+
+export interface IPlatformMarketplaceConfig {
+  allowCustomerRegistrations: boolean;
+  allowMerchantRegistrations: boolean;
+  allowNewBusinessListings: boolean;
+  allowProductReviews: boolean;
+  allowCustomerReviews: boolean;
+  reviewsAutoPublish: boolean;
+  featuredListingEnabled: boolean;
+  returnsEnabled?: boolean;
+  defaultReturnWindowDays?: number;
+}
+
+export interface IPlatformNotificationConfig {
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  smsEnabled: boolean;
+  whatsappEnabled: boolean;
+  orderStatusEmailsEnabled: boolean;
+  disputeAlertEmailsEnabled: boolean;
+  businessApprovalEmailsEnabled: boolean;
+}
+
+export interface IPlatformSecurityConfig {
+  minPasswordLength: number;
+  requireUppercaseInPassword: boolean;
+  requireNumberOrSymbolInPassword: boolean;
+  passwordResetExpiryMinutes: number;
+  sessionTimeoutWarningEnabled: boolean;
+  requireStrongAdminPasswords: boolean;
+}
+
+export interface IPlatformDeliveryConfig {
+  platformDeliveryEnabled: boolean;
+  pickupEnabled: boolean;
+  merchantDeliveryEnabled: boolean;
+  thirdPartyDeliveryEnabled: boolean;
+  enforceGlobalServiceAreas: boolean;
+  defaultDeliveryCharge: number | null;
+  minOrderAmountForDelivery: number;
+  freeDeliveryThreshold: number | null;
+  defaultEstimatedTimeMin: number | null;
+  defaultEstimatedTimeMax: number | null;
+  maxDeliveryDistanceKm: number | null;
+  currency: 'INR';
+  updatedBy?: string;
+  updatedAt?: Date | null;
+}
+
 export interface IPlatformSetting {
   _id: string;
   key: string;
@@ -88,7 +149,16 @@ export interface IPlatformSetting {
   payoutProviderName?: string;
   settlementConfig?: IPlatformSettlementConfig;
   documentConfig?: IPlatformDocumentConfig;
+  deliveryConfig?: IPlatformDeliveryConfig;
+  generalConfig?: IPlatformGeneralConfig;
+  marketplaceConfig?: IPlatformMarketplaceConfig;
+  notificationConfig?: IPlatformNotificationConfig;
+  securityConfig?: IPlatformSecurityConfig;
+  settingsVersion: number;
   updatedBy?: string;
+  updatedByEmail?: string;
+  updatedByRole?: string;
+  lastUpdatedAt?: Date | null;
   updatedAt: Date;
   createdAt: Date;
 }
@@ -179,7 +249,72 @@ const PlatformSettingSchema = new Schema<IPlatformSetting>(
       platformBrandName: { type: String, default: 'LocalHub Marketplace', trim: true },
       platformSupportEmail: { type: String, default: 'support@localhub.platform', trim: true },
     },
+    deliveryConfig: {
+      platformDeliveryEnabled: { type: Boolean, default: true },
+      pickupEnabled: { type: Boolean, default: true },
+      merchantDeliveryEnabled: { type: Boolean, default: true },
+      thirdPartyDeliveryEnabled: { type: Boolean, default: true },
+      enforceGlobalServiceAreas: { type: Boolean, default: false },
+      defaultDeliveryCharge: { type: Number, default: null, min: 0 },
+      minOrderAmountForDelivery: { type: Number, default: 0, min: 0 },
+      freeDeliveryThreshold: { type: Number, default: null, min: 0 },
+      defaultEstimatedTimeMin: { type: Number, default: null, min: 5, max: 1440 },
+      defaultEstimatedTimeMax: { type: Number, default: null, min: 5, max: 1440 },
+      maxDeliveryDistanceKm: { type: Number, default: null, min: 0 },
+      currency: { type: String, default: 'INR', trim: true },
+      updatedBy: { type: String, default: '' },
+      updatedAt: { type: Date, default: null },
+    },
+    generalConfig: {
+      platformName: { type: String, default: 'LocalHub', trim: true },
+      platformDescription: {
+        type: String,
+        default:
+          'Empowering local bakeries, independent repair workshops, apparel boutiques, and neighbourhood artisans with turnkey digital storefronts.',
+        trim: true,
+      },
+      platformLogo: { type: String, default: '', trim: true },
+      supportPhone: { type: String, default: '', trim: true },
+      publicWebsiteUrl: { type: String, default: '', trim: true },
+      defaultLanguage: { type: String, default: 'en-IN', trim: true },
+      defaultTimezone: { type: String, default: 'Asia/Kolkata', trim: true },
+      defaultCurrency: { type: String, enum: ['INR'], default: 'INR', trim: true },
+      dateFormat: { type: String, enum: ['DD/MM/YYYY', 'YYYY-MM-DD', 'MMM D, YYYY'], default: 'DD/MM/YYYY' },
+      timeFormat: { type: String, enum: ['12h', '24h'], default: '12h' },
+    },
+    marketplaceConfig: {
+      allowCustomerRegistrations: { type: Boolean, default: true },
+      allowMerchantRegistrations: { type: Boolean, default: true },
+      allowNewBusinessListings: { type: Boolean, default: true },
+      allowProductReviews: { type: Boolean, default: true },
+      allowCustomerReviews: { type: Boolean, default: true },
+      reviewsAutoPublish: { type: Boolean, default: true },
+      featuredListingEnabled: { type: Boolean, default: true },
+      returnsEnabled: { type: Boolean, default: true },
+      defaultReturnWindowDays: { type: Number, default: 7, min: 1, max: 90 },
+    },
+    notificationConfig: {
+      inAppEnabled: { type: Boolean, default: true },
+      emailEnabled: { type: Boolean, default: true },
+      smsEnabled: { type: Boolean, default: false },
+      whatsappEnabled: { type: Boolean, default: false },
+      orderStatusEmailsEnabled: { type: Boolean, default: true },
+      disputeAlertEmailsEnabled: { type: Boolean, default: true },
+      businessApprovalEmailsEnabled: { type: Boolean, default: true },
+    },
+    securityConfig: {
+      minPasswordLength: { type: Number, default: 8, min: 8, max: 64 },
+      requireUppercaseInPassword: { type: Boolean, default: false },
+      requireNumberOrSymbolInPassword: { type: Boolean, default: true },
+      passwordResetExpiryMinutes: { type: Number, default: 20, min: 5, max: 120 },
+      sessionTimeoutWarningEnabled: { type: Boolean, default: true },
+      requireStrongAdminPasswords: { type: Boolean, default: true },
+    },
+    settingsVersion: { type: Number, default: 1, min: 1 },
     updatedBy: { type: String, default: '' },
+    updatedByEmail: { type: String, default: '' },
+    updatedByRole: { type: String, default: '' },
+    lastUpdatedAt: { type: Date, default: null },
   },
   {
     timestamps: true,

@@ -10,11 +10,18 @@ import {
   getRefreshTokenSecret,
 } from '../middleware/auth.js';
 import { isMerchantRole } from '../middleware/rbac.js';
+import { EmailLog } from '../db/db.js';
 import {
   buildPasswordResetEmailContent,
+  buildRegistrationWelcomeEmailContent,
+  dispatchTransactionalEmail,
   getConfiguredFrontendUrl,
+  getVerifiedEmailBrandContext,
+  hashEmailForLog,
+  maskEmailForLog,
   sendEmail,
 } from '../services/email.service.js';
+import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
 import {
   buildAddressDuplicateKey,
   enforceSingleDefaultAddress,
@@ -58,10 +65,14 @@ export function clearPasswordResetRateLimitsForTesting() {
   resetIpBuckets.clear();
 }
 
-function getResetExpiryMinutes(): number {
-  const raw = parseInt(process.env.PASSWORD_RESET_EXPIRES_MINUTES || '20', 10);
-  if (Number.isNaN(raw)) return 20;
-  return Math.min(30, Math.max(15, raw));
+function getResetExpiryMinutes(configuredMinutes?: number): number {
+  if (process.env.PASSWORD_RESET_EXPIRES_MINUTES) {
+    const envRaw = parseInt(process.env.PASSWORD_RESET_EXPIRES_MINUTES, 10);
+    if (!Number.isNaN(envRaw)) return Math.min(120, Math.max(5, envRaw));
+  }
+  const raw = Number(configuredMinutes ?? 20);
+  if (!Number.isFinite(raw)) return 20;
+  return Math.min(120, Math.max(5, Math.floor(raw)));
 }
 
 function hashToken(rawToken: string): string {
@@ -143,18 +154,28 @@ async function buildAuthUserPayload(user: any) {
   };
 }
 
-function validatePasswordStrength(password: unknown): string | null {
+function validatePasswordStrength(
+  password: unknown,
+  policy?: { minPasswordLength?: number; requireUppercaseInPassword?: boolean }
+): string | null {
   if (typeof password !== 'string' || !password) {
     return 'Password is required.';
   }
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+  const minLength = Math.max(
+    MIN_PASSWORD_LENGTH,
+    Math.min(64, Math.floor(Number(policy?.minPasswordLength || MIN_PASSWORD_LENGTH)))
+  );
+  if (password.length < minLength) {
+    return `Password must be at least ${minLength} characters long.`;
   }
   if (password.length > MAX_PASSWORD_LENGTH) {
     return `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.`;
   }
   if (!/[A-Za-z]/.test(password) || !/[0-9!@#$%^&*(),.?":{}|<>_\-\\[\]/~`+=;']/.test(password)) {
     return 'Password must include at least one letter and one number or special character.';
+  }
+  if (policy?.requireUppercaseInPassword && !/[A-Z]/.test(password)) {
+    return 'Password must include at least one uppercase letter.';
   }
   return null;
 }
@@ -202,10 +223,11 @@ async function revokeTokenFamily(familyId: string, reason: string) {
 // Register
 router.post('/register', async (req: Request, res: Response) => {
   try {
-    const settings = await PlatformSetting.findOne({ key: 'global' });
-    if (settings && settings.allowNewRegistrations === false) {
+    const effectiveSettings = await getEffectivePlatformSettings();
+    if (!effectiveSettings.allowNewRegistrations) {
       return res.status(403).json({
         success: false,
+        code: 'REGISTRATIONS_DISABLED',
         message: 'New account registrations are currently paused by the platform administrator.',
       });
     }
@@ -223,7 +245,7 @@ router.post('/register', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
     }
 
-    const passwordError = validatePasswordStrength(password);
+    const passwordError = validatePasswordStrength(password, effectiveSettings.securityConfig);
     if (passwordError) {
       return res.status(400).json({ success: false, message: passwordError });
     }
@@ -238,6 +260,21 @@ router.post('/register', async (req: Request, res: Response) => {
         });
       }
       assignedRole = role;
+    }
+
+    if (assignedRole === 'customer' && !effectiveSettings.marketplaceConfig.allowCustomerRegistrations) {
+      return res.status(403).json({
+        success: false,
+        code: 'CUSTOMER_REGISTRATIONS_DISABLED',
+        message: 'Customer account registrations are currently paused by the platform administrator.',
+      });
+    }
+    if (assignedRole === 'business_owner' && !effectiveSettings.marketplaceConfig.allowMerchantRegistrations) {
+      return res.status(403).json({
+        success: false,
+        code: 'MERCHANT_REGISTRATIONS_DISABLED',
+        message: 'Merchant account registrations are currently paused by the platform administrator.',
+      });
     }
 
     if (phone !== undefined && phone !== null && typeof phone !== 'string') {
@@ -279,9 +316,31 @@ router.post('/register', async (req: Request, res: Response) => {
       password: hashedPassword,
       role: assignedRole,
       status: 'active',
+      lastLoginAt: new Date(),
       profileImage: typeof profileImage === 'string' ? profileImage : '',
       favorites: [],
     });
+
+    const now = new Date();
+    await User.updateOne({ _id: String(user._id) }, { $set: { lastLoginAt: now } }).catch(() => {});
+
+    try {
+      await dispatchTransactionalEmail({
+        eventKey: `email:registration:${String(user._id)}`,
+        eventType: 'registration',
+        recipientRole: assignedRole === 'business_owner' ? 'merchant' : 'customer',
+        recipientUserId: String(user._id),
+        recipientNameFallback: user.name,
+        buildContent: ({ recipientName, brand }) =>
+          buildRegistrationWelcomeEmailContent({
+            brand,
+            recipientName,
+            role: assignedRole,
+          }),
+      });
+    } catch {
+      // Non-blocking welcome email failure must never roll back registration
+    }
 
     const { accessToken, refreshToken } = await issueTokenPair(
       String(user._id),
@@ -349,6 +408,9 @@ router.post('/login', async (req: Request, res: Response) => {
         message: 'Your account has been suspended or disabled. Please contact support.',
       });
     }
+
+    const now = new Date();
+    await User.updateOne({ _id: String(user._id) }, { $set: { lastLoginAt: now } }).catch(() => {});
 
     const { accessToken, refreshToken } = await issueTokenPair(
       String(user._id),
@@ -569,7 +631,10 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
 
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(rawToken);
-    const expiresMinutes = getResetExpiryMinutes();
+    const effectiveSettings = await getEffectivePlatformSettings();
+    const expiresMinutes = getResetExpiryMinutes(
+      effectiveSettings.securityConfig.passwordResetExpiryMinutes
+    );
     const expiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
 
     await User.findByIdAndUpdate(String(user._id), {
@@ -580,10 +645,12 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
     });
 
     const resetUrl = `${getConfiguredFrontendUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    const resetBrand = await getVerifiedEmailBrandContext();
     const emailContent = buildPasswordResetEmailContent({
       recipientName: user.name,
       resetUrl,
       expiresMinutes,
+      brand: resetBrand,
     });
 
     try {
@@ -591,6 +658,27 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
         to: user.email,
         ...emailContent,
       });
+      await EmailLog.create({
+        eventType: 'password_reset',
+        recipientRole:
+          user.role === 'superadmin'
+            ? 'superadmin'
+            : user.role === 'owner' || user.role === 'business_owner'
+              ? 'merchant'
+              : 'customer',
+        recipientEmailMasked: maskEmailForLog(user.email),
+        recipientHash: hashEmailForLog(user.email),
+        subject: emailContent.subject,
+        provider: delivery.provider || 'none',
+        status: delivery.sent
+          ? 'sent'
+          : delivery.configured
+            ? 'failed'
+            : 'unconfigured_preview',
+        attempts: 1,
+        error: delivery.sent ? '' : delivery.error || '',
+        sentAt: delivery.sent ? new Date() : null,
+      }).catch(() => {});
       if (!delivery.sent && delivery.configured) {
         console.warn('[Auth] Password reset email delivery failed:', delivery.error || 'Unknown error');
       }
@@ -634,7 +722,8 @@ router.post('/reset-password', async (req: Request, res: Response) => {
       });
     }
 
-    const passwordError = validatePasswordStrength(password);
+    const effectiveResetSettings = await getEffectivePlatformSettings();
+    const passwordError = validatePasswordStrength(password, effectiveResetSettings.securityConfig);
     if (passwordError) {
       return res.status(400).json({
         success: false,

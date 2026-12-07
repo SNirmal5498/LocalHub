@@ -29,6 +29,33 @@ import { AuditLog, IAuditLog } from '../models/AuditLog.js';
 import { PlatformSetting, IPlatformSetting } from '../models/PlatformSetting.js';
 import { DocumentSequence, IDocumentSequence } from '../models/DocumentSequence.js';
 import { FinancialDocument, IFinancialDocument } from '../models/FinancialDocument.js';
+import { Dispute, IDispute } from '../models/Dispute.js';
+import { EmailLog, IEmailLog } from '../models/EmailLog.js';
+import {
+  MessagingDeliveryLog,
+  IMessagingDeliveryLog,
+} from '../models/MessagingDeliveryLog.js';
+import {
+  OrderConversation,
+  IOrderConversation,
+} from '../models/OrderConversation.js';
+import {
+  OrderConversationMessage,
+  IOrderConversationMessage,
+} from '../models/OrderConversationMessage.js';
+import {
+  SupportTicket,
+  ISupportTicket,
+} from '../models/SupportTicket.js';
+import {
+  SupportTicketMessage,
+  ISupportTicketMessage,
+} from '../models/SupportTicketMessage.js';
+import {
+  ReturnRequest,
+  IReturnRequest,
+} from '../models/ReturnRequest.js';
+import { Campaign, ICampaign } from '../models/Campaign.js';
 
 export {
   connectMongo,
@@ -63,6 +90,15 @@ export {
   PlatformSetting,
   DocumentSequence,
   FinancialDocument,
+  Dispute,
+  EmailLog,
+  MessagingDeliveryLog,
+  OrderConversation,
+  OrderConversationMessage,
+  SupportTicket,
+  SupportTicketMessage,
+  ReturnRequest,
+  Campaign,
 };
 
 export type {
@@ -93,4 +129,13 @@ export type {
   IPlatformSetting,
   IDocumentSequence,
   IFinancialDocument,
+  IDispute,
+  IEmailLog,
+  IMessagingDeliveryLog,
+  IOrderConversation,
+  IOrderConversationMessage,
+  ISupportTicket,
+  ISupportTicketMessage,
+  IReturnRequest,
+  ICampaign,
 };

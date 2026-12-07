@@ -234,7 +234,7 @@ export function validateImageAssetInput(rawImage: unknown):
   }
 }
 
-async function processImageUpload(safeImage: string, folder: string) {
+export async function processImageUpload(safeImage: string, folder: string) {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
   const apiKey = process.env.CLOUDINARY_API_KEY;
   const apiSecret = process.env.CLOUDINARY_API_SECRET;

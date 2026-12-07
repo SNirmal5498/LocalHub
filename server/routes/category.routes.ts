@@ -4,9 +4,11 @@ import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.
 import {
   doesCategoryMatch,
   doesProductMatchCategory,
+  normalizeCategoryName,
   queryMarketplaceProducts,
   slugifyCategory,
 } from '../services/productQuery.js';
+import { validateImageAssetInput } from './upload.routes.js';
 
 const router = Router();
 const VALID_CATEGORY_IDENTIFIER = /^[a-zA-Z0-9_-]{1,100}$/;
@@ -38,12 +40,13 @@ async function loadActiveCatalogForCounts() {
           business: { $in: activeBizIds },
           isDeleted: { $ne: true },
           isAvailable: true,
+          moderationStatus: { $ne: 'hidden' },
           $or: [
             { stock: { $gt: 0 } },
             { hasVariants: { $ne: true }, trackInventory: false },
           ],
         })
-          .select('_id category business')
+          .select('_id category categoryId business')
           .lean()
       : [];
 
@@ -215,30 +218,47 @@ router.get('/:identifier/products', async (req, res) => {
 // Admin creates category
 router.post('/', authenticateToken, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
-    const { name, description, icon } = req.body;
+    const { name, description, icon, image } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ success: false, message: 'Category name is required.' });
     }
 
-    const trimmedName = name.trim();
+    const trimmedName = name.trim().replace(/\s+/g, ' ');
     if (trimmedName.length < 2) {
       return res.status(400).json({ success: false, message: 'Category name must be at least 2 characters.' });
     }
 
-    // Check duplicate name
-    const existing = await Category.findOne({
-      name: { $regex: new RegExp(`^${trimmedName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, 'i') },
-    });
-    if (existing) {
+    const slug = slugifyCategory(trimmedName);
+    if (!slug) {
+      return res.status(400).json({ success: false, message: 'Category name must contain valid alphanumeric characters.' });
+    }
+
+    const normalizedTarget = normalizeCategoryName(trimmedName);
+    const existingCats = await Category.find().select('_id name slug').lean();
+    const duplicate = existingCats.find(
+      c =>
+        normalizeCategoryName(c.name) === normalizedTarget ||
+        (c.slug && c.slug.toLowerCase() === slug)
+    );
+    if (duplicate) {
       return res.status(400).json({ success: false, message: `Category "${trimmedName}" already exists.` });
     }
 
-    const slug = slugifyCategory(trimmedName);
+    let safeImage = '';
+    if (image !== undefined && String(image).trim() !== '') {
+      const checkedImg = validateImageAssetInput(image);
+      if (!checkedImg.valid) {
+        return res.status(400).json({ success: false, message: checkedImg.message });
+      }
+      safeImage = checkedImg.url;
+    }
+
     const newCat = await Category.create({
       name: trimmedName,
       slug,
       description: description?.trim() || '',
       icon: icon?.trim() || 'Tag',
+      image: safeImage,
       isActive: true,
     });
 
@@ -260,28 +280,46 @@ router.put('/:id', authenticateToken, requireRole('admin'), async (req: AuthRequ
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
 
-    const { name, description, icon, isActive } = req.body;
-    if (name) {
-      const trimmedName = name.trim();
+    const { name, description, icon, image, isActive } = req.body;
+    if (name !== undefined) {
+      const trimmedName = String(name).trim().replace(/\s+/g, ' ');
       if (trimmedName.length < 2) {
         return res.status(400).json({ success: false, message: 'Category name must be at least 2 characters.' });
       }
 
-      // Check duplicate among other categories
-      const existing = await Category.findOne({
-        _id: { $ne: req.params.id },
-        name: { $regex: new RegExp(`^${trimmedName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, 'i') },
-      });
-      if (existing) {
+      const nextSlug = slugifyCategory(trimmedName);
+      if (!nextSlug) {
+        return res.status(400).json({ success: false, message: 'Category name must contain valid alphanumeric characters.' });
+      }
+
+      const normalizedTarget = normalizeCategoryName(trimmedName);
+      const otherCats = await Category.find({ _id: { $ne: req.params.id } }).select('_id name slug').lean();
+      const duplicate = otherCats.find(
+        c =>
+          normalizeCategoryName(c.name) === normalizedTarget ||
+          (c.slug && c.slug.toLowerCase() === nextSlug)
+      );
+      if (duplicate) {
         return res.status(400).json({ success: false, message: `Category "${trimmedName}" already exists.` });
       }
 
       category.name = trimmedName;
-      category.slug = slugifyCategory(trimmedName);
+      category.slug = nextSlug;
     }
 
-    if (description !== undefined) category.description = description.trim();
-    if (icon !== undefined) category.icon = icon.trim();
+    if (description !== undefined) category.description = String(description).trim();
+    if (icon !== undefined) category.icon = String(icon).trim();
+    if (image !== undefined) {
+      if (String(image).trim() === '') {
+        category.image = '';
+      } else {
+        const checkedImg = validateImageAssetInput(image);
+        if (!checkedImg.valid) {
+          return res.status(400).json({ success: false, message: checkedImg.message });
+        }
+        category.image = checkedImg.url;
+      }
+    }
     if (isActive !== undefined) category.isActive = Boolean(isActive);
 
     await category.save();
@@ -325,19 +363,28 @@ router.delete('/:id', authenticateToken, requireRole('admin'), async (req: AuthR
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
 
-    const { Business } = await import('../db/db.js');
     const safeRegex = new RegExp(`^${category.name.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, 'i');
-    const inUseCount = await Business.countDocuments({
-      $or: [
-        { category: category.name },
-        { category: { $regex: safeRegex } },
-      ],
-    });
+    const [inUseBusinessCount, inUseProductCount] = await Promise.all([
+      Business.countDocuments({
+        isDeleted: { $ne: true },
+        $or: [
+          { category: category.name },
+          { category: { $regex: safeRegex } },
+        ],
+      }),
+      Product.countDocuments({
+        $or: [
+          { categoryId: String(category._id) },
+          { category: category.name },
+          { category: { $regex: safeRegex } },
+        ],
+      }),
+    ]);
 
-    if (inUseCount > 0) {
+    if (inUseBusinessCount > 0 || inUseProductCount > 0) {
       return res.status(400).json({
         success: false,
-        message: `Cannot delete category "${category.name}" because ${inUseCount} store(s) are currently registered under it. Please reassign the businesses or deactivate the category instead.`,
+        message: `Cannot delete category "${category.name}" because ${inUseProductCount} product(s) and ${inUseBusinessCount} store(s) reference it. Please reassign them or deactivate the category instead.`,
       });
     }
 

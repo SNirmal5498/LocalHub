@@ -26,11 +26,20 @@ import analyticsRoutes from './server/routes/analytics.routes.js';
 import earningsRoutes from './server/routes/earnings.routes.js';
 import adminRoutes from './server/routes/admin.routes.js';
 import notificationRoutes from './server/routes/notification.routes.js';
+import orderMessagingRoutes from './server/routes/orderMessaging.routes.js';
+import supportTicketRoutes from './server/routes/supportTicket.routes.js';
 import messageRoutes from './server/routes/message.routes.js';
 import categoryRoutes from './server/routes/category.routes.js';
 import uploadRoutes from './server/routes/upload.routes.js';
+import disputeRoutes from './server/routes/dispute.routes.js';
+import returnRoutes from './server/routes/return.routes.js';
 import { connectMongo } from './server/db/mongo.js';
 import { getJwtSecret } from './server/middleware/auth.js';
+import { getPublicPlatformSettings } from './server/services/superAdminPlatformSettings.service.js';
+import {
+  auditRequestContextStorage,
+  generateCorrelationId,
+} from './server/utils/auditContext.js';
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
@@ -39,6 +48,7 @@ app.use(cors());
 // Preserve raw wire payload before JSON parsing for cryptographic payment webhook signature verification
 app.use('/api/payments/webhook', express.raw({ type: '*/*', limit: '2mb' }));
 app.use('/api/orders/webhook/payment', express.raw({ type: '*/*', limit: '2mb' }));
+app.use('/api/notifications/webhooks', express.raw({ type: '*/*', limit: '1mb' }));
 app.use(
   express.json({
     limit: '10mb',
@@ -49,9 +59,33 @@ app.use(
 );
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+// Attach trusted request correlation ID for audit logging across all backend handlers
+app.use((req: any, res, next) => {
+  const incoming =
+    (typeof req.headers['x-correlation-id'] === 'string' && req.headers['x-correlation-id'].trim()) ||
+    (typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()) ||
+    '';
+  const correlationId = /^[a-zA-Z0-9._:-]{6,100}$/.test(incoming)
+    ? incoming
+    : generateCorrelationId();
+  req.correlationId = correlationId;
+  res.setHeader('X-Correlation-Id', correlationId);
+  auditRequestContextStorage.run({ correlationId }, () => next());
+});
+
 // Health check
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// Public non-sensitive platform configuration for consistent portal display
+app.get('/api/platform/public-settings', async (_req, res) => {
+  try {
+    const publicSettings = await getPublicPlatformSettings();
+    res.json({ success: true, data: publicSettings });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error?.message || 'Failed to load public platform settings.' });
+  }
 });
 
 // API Routes
@@ -75,9 +109,13 @@ app.use('/api/analytics', analyticsRoutes);
 app.use('/api/earnings', earningsRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/order-messages', orderMessagingRoutes);
+app.use('/api/support-tickets', supportTicketRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/upload', uploadRoutes);
+app.use('/api/disputes', disputeRoutes);
+app.use('/api/returns', returnRoutes);
 
 // Global Error Handler
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

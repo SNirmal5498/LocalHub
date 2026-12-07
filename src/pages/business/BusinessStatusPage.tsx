@@ -99,12 +99,19 @@ export const BusinessStatusPage: React.FC = () => {
             >
               <Store className="w-3.5 h-3.5" /> Open Merchant Dashboard
             </Link>
+          ) : isRejected ? (
+            <Link
+              to={`/merchant/apply?edit=${business._id}`}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs inline-flex items-center gap-1.5"
+            >
+              <Store className="w-3.5 h-3.5" /> Revise & Resubmit Application
+            </Link>
           ) : (
             <Link
-              to="/business/profile"
+              to="/merchant/status"
               className="px-4 py-2.5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 font-bold text-xs inline-flex items-center gap-1.5"
             >
-              <Store className="w-3.5 h-3.5" /> Review Submitted Store Details
+              <Store className="w-3.5 h-3.5" /> View Application Status
             </Link>
           )}
           <Link

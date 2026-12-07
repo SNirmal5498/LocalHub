@@ -144,7 +144,8 @@ export const MerchantApplicationStatusPage: React.FC = () => {
         <div className="space-y-5">
           {applications.map(app => {
             const meta = STATUS_META[app.status] || STATUS_META.pending;
-            const canEditResubmit = app.status === 'draft' || app.status === 'changes_requested';
+            const canEditResubmit =
+              app.status === 'draft' || app.status === 'changes_requested' || app.status === 'rejected';
 
             return (
               <div
@@ -190,7 +191,11 @@ export const MerchantApplicationStatusPage: React.FC = () => {
                       className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs inline-flex items-center gap-1.5 shadow-xs shrink-0"
                     >
                       <Pencil className="w-3.5 h-3.5" />
-                      {app.status === 'draft' ? 'Continue Draft' : 'Update & Resubmit'}
+                      {app.status === 'draft'
+                        ? 'Continue Draft'
+                        : app.status === 'rejected'
+                          ? 'Revise & Resubmit'
+                          : 'Update & Resubmit'}
                     </Link>
                   )}
                 </div>

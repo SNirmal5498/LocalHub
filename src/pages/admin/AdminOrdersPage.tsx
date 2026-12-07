@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.js';
 import { Order } from '../../types/index.js';
+import { SuperAdminOrdersWorkspace } from '../../components/admin/SuperAdminOrdersWorkspace.js';
 import {
   ShoppingBag,
   Store,
@@ -37,7 +39,7 @@ import {
   getDeliveryFailureStatusLabel,
 } from '../../components/orders/DeliveryFailurePanel.js';
 
-export const AdminOrdersPage: React.FC = () => {
+const LegacyAdminOrdersPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -872,4 +874,12 @@ export const AdminOrdersPage: React.FC = () => {
       )}
     </div>
   );
+};
+
+export const AdminOrdersPage: React.FC = () => {
+  const { user } = useAuth();
+  if (user?.role === 'superadmin') {
+    return <SuperAdminOrdersWorkspace />;
+  }
+  return <LegacyAdminOrdersPage />;
 };

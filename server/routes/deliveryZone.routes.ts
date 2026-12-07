@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import { Business, DeliveryZone, Order, Product, User } from '../db/db.js';
+import { Business, DeliveryZone, Order, PlatformSetting, Product, User } from '../db/db.js';
 import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
 import { isAdminRole } from '../middleware/rbac.js';
 import {
@@ -7,6 +7,7 @@ import {
   DeliveryZoneError,
   ensureNoZoneConflicts,
   evaluateBusinessDelivery,
+  resolveEffectivePlatformDeliveryConfig,
   resolveValidBusinessCoordinates,
   validateAndNormalizeDeliveryZonePayload,
 } from '../services/deliveryZone.service.js';
@@ -93,15 +94,24 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
       return res.status(404).json({ success: false, message: 'Business storefront not found.' });
     }
 
-    const zones = await DeliveryZone.find({
-      business: String(business._id),
-      isActive: true,
-    })
-      .sort({ priority: -1, createdAt: 1 })
-      .lean();
+    const [zones, platformSettingDoc, activePlatformZonesCount] = await Promise.all([
+      DeliveryZone.find({
+        business: String(business._id),
+        scope: { $ne: 'platform' },
+        isActive: true,
+      })
+        .sort({ priority: -1, createdAt: 1 })
+        .lean(),
+      PlatformSetting.findOne({ key: 'global' }).lean(),
+      DeliveryZone.countDocuments({ scope: 'platform', isActive: true }),
+    ]);
 
+    const platformDeliveryCfg = resolveEffectivePlatformDeliveryConfig(platformSettingDoc);
     const coords = resolveValidBusinessCoordinates(business);
-    const totalZonesCount = await DeliveryZone.countDocuments({ business: String(business._id) });
+    const totalZonesCount = await DeliveryZone.countDocuments({
+      business: String(business._id),
+      scope: { $ne: 'platform' },
+    });
     const isStoreOpenNow = business.openingHours
       ? calculateIsOpenNow(business.openingHours, business.timezone)
       : true;
@@ -136,8 +146,21 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
       data: {
         businessId: String(business._id),
         businessName: business.name,
-        deliveryAvailable: business.deliveryAvailable === true,
-        pickupAvailable: business.pickupAvailable === true,
+        deliveryAvailable:
+          platformDeliveryCfg.platformDeliveryEnabled &&
+          platformDeliveryCfg.merchantDeliveryEnabled &&
+          business.deliveryAvailable === true,
+        pickupAvailable:
+          platformDeliveryCfg.pickupEnabled && business.pickupAvailable === true,
+        platformDeliveryConfig: {
+          platformDeliveryEnabled: platformDeliveryCfg.platformDeliveryEnabled,
+          pickupEnabled: platformDeliveryCfg.pickupEnabled,
+          merchantDeliveryEnabled: platformDeliveryCfg.merchantDeliveryEnabled,
+          thirdPartyDeliveryEnabled: platformDeliveryCfg.thirdPartyDeliveryEnabled,
+          enforceGlobalServiceAreas: platformDeliveryCfg.enforceGlobalServiceAreas,
+          maxDeliveryDistanceKm: platformDeliveryCfg.maxDeliveryDistanceKm,
+          activePlatformZonesCount,
+        },
         isStoreOpenNow,
         nextOperatingWindow,
         minOrderAmount: fromPaise(resolveBusinessMinOrderPaise(business)),
@@ -313,13 +336,20 @@ async function evaluateDeliveryAvailabilityFromPayload(
     evaluatedSubtotal = fromPaise(evaluatedSubtotalPaise);
   }
 
-  const zones = await DeliveryZone.find({ business: String(business._id) });
+  const [zones, platformSettingDoc, platformZones] = await Promise.all([
+    DeliveryZone.find({ business: String(business._id), scope: { $ne: 'platform' } }),
+    PlatformSetting.findOne({ key: 'global' }).lean(),
+    DeliveryZone.find({ scope: 'platform' }).lean(),
+  ]);
+  const platformDeliveryCfg = resolveEffectivePlatformDeliveryConfig(platformSettingDoc);
   const evaluation = evaluateBusinessDelivery({
     business,
     zones,
     deliveryType: mode,
     address: resolvedAddress,
     subtotal: evaluatedSubtotal,
+    platformDeliveryConfig: platformDeliveryCfg,
+    platformZones: platformZones as any,
   });
 
   const minimumOrder = evaluateMinimumOrderRequirement({

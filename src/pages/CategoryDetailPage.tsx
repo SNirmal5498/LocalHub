@@ -167,9 +167,17 @@ export const CategoryDetailPage: React.FC = () => {
       {/* Active Category Header Banner */}
       <section className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/90 dark:border-neutral-800 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 shadow-xs">
         <div className="flex items-start gap-4 sm:gap-5">
-          <div className={`p-4 rounded-2xl ${colors.bg} ${colors.text} shrink-0`}>
-            {renderCategoryIcon(category.icon, category.name, 'w-8 h-8')}
-          </div>
+          {category.image ? (
+            <img
+              src={category.image}
+              alt={category.name}
+              className="w-16 h-16 rounded-2xl object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
+            />
+          ) : (
+            <div className={`p-4 rounded-2xl ${colors.bg} ${colors.text} shrink-0`}>
+              {renderCategoryIcon(category.icon, category.name, 'w-8 h-8')}
+            </div>
+          )}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${colors.badge}`}>

@@ -13,6 +13,7 @@ import {
   recalculateReviewTargetRating,
   serializePublicReview,
 } from '../services/review.service.js';
+import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
 
 const router = Router();
 
@@ -428,9 +429,17 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
     }
 
     const userId = String(req.user!._id);
-    const productId = typeof rawProductId === 'string' && rawProductId.trim() ? rawProductId.trim() : '';
+    const productId = typeof rawProductId === 'string' ? rawProductId.trim() : '';
+    const effectiveSettings = await getEffectivePlatformSettings();
 
     if (productId) {
+      if (!effectiveSettings.marketplaceConfig.allowProductReviews) {
+        return res.status(403).json({
+          success: false,
+          code: 'PRODUCT_REVIEWS_DISABLED',
+          message: 'Product reviews are currently disabled by platform settings.',
+        });
+      }
       const product = await Product.findById(productId);
       if (!product) {
         return res.status(404).json({ success: false, message: 'Product not found.' });
@@ -561,6 +570,13 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
     }
 
     // Store / Business review path
+    if (!effectiveSettings.marketplaceConfig.allowCustomerReviews) {
+      return res.status(403).json({
+        success: false,
+        code: 'CUSTOMER_REVIEWS_DISABLED',
+        message: 'Store reviews and ratings are currently disabled by platform settings.',
+      });
+    }
     const businessId = typeof rawBusinessId === 'string' ? rawBusinessId.trim() : '';
     if (!businessId) {
       return res.status(400).json({

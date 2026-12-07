@@ -4,11 +4,13 @@ import {
   AuditLog,
   Business,
   Cart,
+  Category,
   Order,
   OrderIdempotency,
   Product,
   supportsMongoTransactions,
 } from '../db/db.js';
+import { isProductInInactiveCategory } from './productQuery.js';
 import { ICartItem } from '../models/Cart.js';
 import { fromPaise } from '../utils/currency.js';
 import { formatVariantLabel } from '../utils/variantValidation.js';
@@ -158,12 +160,23 @@ async function resolveAuthoritativeCartItemTarget(params: {
   }
 
   const prodQ = Product.findById(productId);
-  const prod = params.session ? await prodQ.session(params.session) : await prodQ;
+  const catQ = Category.find({ isActive: false }).select('_id name slug');
+  const [prod, inactiveCategories] = await Promise.all([
+    params.session ? prodQ.session(params.session) : prodQ,
+    params.session ? catQ.session(params.session).lean() : catQ.lean(),
+  ]);
   if (!prod || prod.isDeleted) {
     throw new CartError(404, 'Product not found or no longer available.', 'PRODUCT_NOT_FOUND');
   }
-  if (!prod.isAvailable) {
+  if (!prod.isAvailable || prod.moderationStatus === 'hidden') {
     throw new CartError(400, `Item "${prod.name}" is currently unavailable.`, 'PRODUCT_UNAVAILABLE');
+  }
+  if (isProductInInactiveCategory(prod, inactiveCategories)) {
+    throw new CartError(
+      400,
+      `Category "${prod.category}" for "${prod.name}" is currently inactive and cannot be added to cart.`,
+      'CATEGORY_INACTIVE'
+    );
   }
 
   const actualBusinessId =
@@ -1178,9 +1191,17 @@ export async function mergeGuestCartOnLogin(params: {
     }
   }
 
+  const inactiveCategories = await Category.find({ isActive: false }).select('_id name slug').lean();
   for (const g of rawEntries) {
     const prod = guestInspection.productMap.get(g.productId);
-    if (!prod || prod.isDeleted || !prod.isAvailable || String(prod.business) !== guestBizId) {
+    if (
+      !prod ||
+      prod.isDeleted ||
+      !prod.isAvailable ||
+      prod.moderationStatus === 'hidden' ||
+      isProductInInactiveCategory(prod, inactiveCategories) ||
+      String(prod.business) !== guestBizId
+    ) {
       continue;
     }
     const prodHasVariants = Boolean(
@@ -1522,7 +1543,8 @@ export async function reorderFromCustomerOrder(params: {
         continue;
       }
 
-      if (!prod.isAvailable) {
+      const inactiveReorderCats = await Category.find({ isActive: false }).select('_id name slug').lean();
+      if (!prod.isAvailable || prod.moderationStatus === 'hidden' || isProductInInactiveCategory(prod, inactiveReorderCats)) {
         unavailableItems.push({
           productId: line.productId,
           variantId: line.variantId,

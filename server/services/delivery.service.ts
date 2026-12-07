@@ -10,6 +10,12 @@ import {
   IDeliveryDispatchSnapshot,
   IDeliveryHandover,
 } from '../models/Order.js';
+import { createSafeOrderNotification } from './orderNotifications.service.js';
+import {
+  buildOrderStatusCustomerEmailContent,
+  dispatchTransactionalEmail,
+} from './email.service.js';
+import { dispatchOrderStatusMessaging } from './messagingNotifications.service.js';
 
 const VALID_ORDER_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const ACTIVE_THIRD_PARTY_BOOKING_STATUSES = new Set([
@@ -452,23 +458,29 @@ export async function assignDeliveryPersonToOrder(params: {
   try {
     const dispatchAddress = formatDispatchAddressLine(updated.deliveryDispatchSnapshot || business);
     const dispatchPart = dispatchAddress ? ` Dispatch from ${dispatchAddress}.` : '';
-    await Notification.create({
-      user: deliveryPersonId,
+    await createSafeOrderNotification({
+      userId: deliveryPersonId,
+      recipientRole: 'delivery_person',
       title: `New Delivery Assignment: #${updated.orderNumber}`,
       message: `${business.name || updated.businessName} assigned delivery order #${updated.orderNumber} to you.${dispatchPart}`,
       type: 'order',
-      relatedId: String(updated._id),
-      isRead: false,
+      eventType: 'delivery_assigned',
+      orderId: String(updated._id),
+      businessId: updated.business ? String(updated.business) : '',
+      metadata: { orderNumber: updated.orderNumber, orderStatus: updated.orderStatus },
     });
 
     if (previousDriverId && previousDriverId !== deliveryPersonId) {
-      await Notification.create({
-        user: previousDriverId,
+      await createSafeOrderNotification({
+        userId: previousDriverId,
+        recipientRole: 'delivery_person',
         title: `Delivery Reassigned: #${updated.orderNumber}`,
         message: `Order #${updated.orderNumber} has been reassigned by ${business.name || updated.businessName}.`,
         type: 'order',
-        relatedId: String(updated._id),
-        isRead: false,
+        eventType: 'delivery_reassigned',
+        orderId: String(updated._id),
+        businessId: updated.business ? String(updated.business) : '',
+        metadata: { orderNumber: updated.orderNumber, orderStatus: updated.orderStatus },
       });
     }
   } catch (notifyErr) {
@@ -696,23 +708,60 @@ export async function completeDeliveryHandover(params: {
   }
 
   try {
-    await Notification.create({
-      user: String(updated.customer),
+    await createSafeOrderNotification({
+      userId: String(updated.customer),
+      recipientRole: 'customer',
       title: `Order #${updated.orderNumber} Delivered`,
       message: `${business.name || updated.businessName} has confirmed delivery of your order #${updated.orderNumber}.`,
       type: 'order',
-      relatedId: String(updated._id),
-      isRead: false,
+      eventType: 'order_delivered',
+      orderId: String(updated._id),
+      businessId: updated.business ? String(updated.business) : '',
+      eventKey: `order_delivered:customer:${String(updated._id)}`,
+      metadata: { orderNumber: updated.orderNumber, orderStatus: 'Delivered' },
+    });
+
+    await dispatchTransactionalEmail({
+      eventKey: `email:order_delivered:customer:${String(updated._id)}`,
+      eventType: 'order_delivered',
+      recipientRole: 'customer',
+      recipientUserId: String(updated.customer),
+      recipientNameFallback: updated.customerName,
+      orderId: String(updated._id),
+      settingToggleKey: 'orderStatusEmailsEnabled',
+      buildContent: ({ recipientName, brand }) =>
+        buildOrderStatusCustomerEmailContent({
+          brand,
+          recipientName,
+          orderId: String(updated._id),
+          orderNumber: String(updated.orderNumber),
+          businessName: business.name || updated.businessName || 'Store',
+          statusLabel: 'Delivered',
+          summaryText: `${business.name || updated.businessName} has confirmed delivery of your order #${updated.orderNumber}.`,
+          nextStepText: 'We hope you enjoy your order! View details or receipts anytime in LocalHub.',
+          totalAmount: Number(updated.totalAmount || 0),
+        }),
+    });
+
+    await dispatchOrderStatusMessaging({
+      order: updated,
+      businessName: business.name || updated.businessName || 'Store',
+      targetStatus: 'Delivered',
+      statusSequence: 'delivery_completed',
     });
 
     if (isDeliveryStaff && business.owner && String(business.owner) !== String(params.actorId)) {
-      await Notification.create({
-        user: String(business.owner),
+      await createSafeOrderNotification({
+        userId: String(business.owner),
+        recipientRole: 'merchant',
         title: `Order #${updated.orderNumber} Delivered`,
         message: `${params.actorName || 'Assigned delivery staff'} marked order #${updated.orderNumber} as Delivered.`,
         type: 'order',
-        relatedId: String(updated._id),
-        isRead: false,
+        eventType: 'order_delivered',
+        orderId: String(updated._id),
+        businessId: updated.business ? String(updated.business) : '',
+        eventKey: `order_delivered:merchant:${String(updated._id)}`,
+        metadata: { orderNumber: updated.orderNumber, orderStatus: 'Delivered' },
       });
     }
   } catch (notifyErr) {

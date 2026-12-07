@@ -34,6 +34,7 @@ import { isOnlineGatewayConfigured } from './payment.service.js';
 import { getPaymentProviderConfigStatus } from './paymentProvider/registry.js';
 import { toPaise } from './earnings.service.js';
 import { ensureOrderInvoiceDocument } from './document.service.js';
+import { notifyOrderPlacedNotifications } from './orderNotifications.service.js';
 
 export { MAX_ITEM_QUANTITY };
 
@@ -1276,36 +1277,34 @@ async function executeCreateOrderWithInventoryCore(
     }
   }
 
-  // Notify business owner without failing an already-committed order
-  if (businessOwnerId && createdOrder) {
+  // Notify customer & business owner without failing an already-committed order
+  if (createdOrder) {
     try {
-      await Notification.create({
-        user: businessOwnerId,
-        title: `New Order #${createdOrder.orderNumber}`,
-        message: `${input.userName} placed an order for ${formatCurrency(createdOrder.totalAmount)} (${deliveryMode}${
-          createdOrder.paymentMethod === 'online' ? ' · Awaiting online payment confirmation' : ''
-        }).`,
-        type: 'order',
-        relatedId: createdOrder._id,
-        isRead: false,
+      await notifyOrderPlacedNotifications({
+        order: createdOrder,
+        businessOwnerId: businessOwnerId || undefined,
+        businessName: String(createdOrder.businessName || 'The store'),
+        customerName: input.userName,
       });
 
-      const orderedItems = Array.isArray(createdOrder.items) ? createdOrder.items : [];
-      const distinctProductIds = Array.from(
-        new Set(orderedItems.map((i: any) => String(i.product || '')).filter(Boolean))
-      );
-
-      if (distinctProductIds.length > 0) {
-        const touchedProducts = await Product.find({ _id: { $in: distinctProductIds } }).select(
-          'name stock isAvailable isDeleted trackInventory lowStockThreshold hasVariants variants'
+      if (businessOwnerId) {
+        const orderedItems = Array.isArray(createdOrder.items) ? createdOrder.items : [];
+        const distinctProductIds = Array.from(
+          new Set(orderedItems.map((i: any) => String(i.product || '')).filter(Boolean))
         );
 
-        for (const prod of touchedProducts) {
-          await syncLowStockAlertForProduct(prod, businessOwnerId);
+        if (distinctProductIds.length > 0) {
+          const touchedProducts = await Product.find({ _id: { $in: distinctProductIds } }).select(
+            'name stock isAvailable isDeleted trackInventory lowStockThreshold hasVariants variants'
+          );
+
+          for (const prod of touchedProducts) {
+            await syncLowStockAlertForProduct(prod, businessOwnerId);
+          }
         }
       }
     } catch (notifyErr) {
-      console.warn('[Order Notification Warning] Order created, but failed to notify business owner:', notifyErr);
+      console.warn('[Order Notification Warning] Order created, but failed to dispatch notifications:', notifyErr);
     }
   }
 

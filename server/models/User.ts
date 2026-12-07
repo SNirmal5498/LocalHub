@@ -21,6 +21,19 @@ export interface IUserAddress {
   isDefault?: boolean;
 }
 
+export interface IUserNotificationPreferences {
+  smsTransactionalEnabled: boolean;
+  whatsappTransactionalEnabled: boolean;
+  smsMarketingOptIn: boolean;
+  whatsappMarketingOptIn: boolean;
+  inAppMessageAlertsEnabled?: boolean;
+  promotionalCampaignOptIn?: boolean;
+  consentRecordedAt?: Date | null;
+  consentSource?: string;
+  optedOutAt?: Date | null;
+  updatedAt?: Date | null;
+}
+
 export interface IUser {
   _id: string;
   name: string;
@@ -30,6 +43,9 @@ export interface IUser {
   role: 'customer' | 'owner' | 'business_owner' | 'delivery_person' | 'admin' | 'superadmin';
   assignedBusiness?: string | null;
   status?: UserStatus;
+  statusReason?: string;
+  statusUpdatedAt?: Date | null;
+  lastLoginAt?: Date | null;
   profileImage?: string;
   favorites: string[];
   addresses?: IUserAddress[];
@@ -37,6 +53,7 @@ export interface IUser {
   passwordResetTokenHash?: string | null;
   passwordResetExpiresAt?: Date | null;
   passwordChangedAt?: Date | null;
+  notificationPreferences?: IUserNotificationPreferences;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -76,6 +93,9 @@ const UserSchema = new Schema<IUser>({
   },
   assignedBusiness: { type: String, default: null, index: true },
   status: { type: String, enum: ['active', 'suspended', 'disabled'], default: 'active', index: true },
+  statusReason: { type: String, default: '', trim: true },
+  statusUpdatedAt: { type: Date, default: null },
+  lastLoginAt: { type: Date, default: null },
   profileImage: { type: String, default: '' },
   favorites: [{ type: String }],
   addresses: { type: [AddressSchema], default: [] },
@@ -83,6 +103,18 @@ const UserSchema = new Schema<IUser>({
   passwordResetTokenHash: { type: String, default: null, select: false, index: true },
   passwordResetExpiresAt: { type: Date, default: null, select: false },
   passwordChangedAt: { type: Date, default: null },
+  notificationPreferences: {
+    smsTransactionalEnabled: { type: Boolean, default: false },
+    whatsappTransactionalEnabled: { type: Boolean, default: false },
+    smsMarketingOptIn: { type: Boolean, default: false },
+    whatsappMarketingOptIn: { type: Boolean, default: false },
+    inAppMessageAlertsEnabled: { type: Boolean, default: true },
+    promotionalCampaignOptIn: { type: Boolean, default: false },
+    consentRecordedAt: { type: Date, default: null },
+    consentSource: { type: String, default: '', trim: true },
+    optedOutAt: { type: Date, default: null },
+    updatedAt: { type: Date, default: null },
+  },
 }, {
   timestamps: true,
   toJSON: { virtuals: true },

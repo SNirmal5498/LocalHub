@@ -8,6 +8,7 @@ import { isIndiaCountry } from '../utils/addressValidation.js';
 import { validateVerificationDocumentPayload } from './upload.routes.js';
 import { queryMarketplaceProducts } from '../services/productQuery.js';
 import { fromPaise, toPaise } from '../utils/currency.js';
+import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
 
 const router = Router();
 const VALID_BUSINESS_IDENTIFIER = /^[a-zA-Z0-9_-]{1,120}$/;
@@ -145,7 +146,7 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
     }
 
     if (city) {
-      businesses = businesses.filter(b => 
+      businesses = businesses.filter(b =>
         b.city?.toLowerCase().includes(String(city).toLowerCase())
       );
     }
@@ -163,6 +164,9 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
       const queryStr = String(q).toLowerCase();
       // Search in matching products and services in MongoDB
       const matchingProducts = await Product.find({
+        isDeleted: { $ne: true },
+        isAvailable: true,
+        moderationStatus: { $ne: 'hidden' },
         $or: [
           { name: { $regex: queryStr, $options: 'i' } },
           { description: { $regex: queryStr, $options: 'i' } },
@@ -218,9 +222,9 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
           const a =
             Math.sin(dLat / 2) * Math.sin(dLat / 2) +
             Math.cos(toRad(userLat)) *
-              Math.cos(toRad(b.latitude)) *
-              Math.sin(dLon / 2) *
-              Math.sin(dLon / 2);
+            Math.cos(toRad(b.latitude)) *
+            Math.sin(dLon / 2) *
+            Math.sin(dLon / 2);
           const distanceKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
           return { ...b, distanceKm: Number(distanceKm.toFixed(2)) };
         }
@@ -396,7 +400,7 @@ router.put('/applications/:id', authenticateToken, async (req: AuthRequest, res:
       return res.status(403).json({ success: false, message: 'Forbidden. You do not own this application.' });
     }
 
-    if (!['draft', 'changes_requested'].includes(application.status)) {
+    if (!['draft', 'changes_requested', 'rejected'].includes(application.status)) {
       return res.status(403).json({
         success: false,
         message: `Applications in "${application.status}" state cannot be modified by the applicant.`,
@@ -406,6 +410,13 @@ router.put('/applications/:id', authenticateToken, async (req: AuthRequest, res:
     const body = req.body || {};
     if (body.role !== undefined || body.owner !== undefined) {
       return res.status(403).json({ success: false, message: 'Forbidden. Protected ownership/role fields cannot be changed.' });
+    }
+
+    if (application.status === 'rejected' && body.saveAsDraft === true) {
+      return res.status(400).json({
+        success: false,
+        message: 'Rejected applications must be resubmitted for review rather than saved as draft.',
+      });
     }
 
     const requestedStatus = body.saveAsDraft === true ? 'draft' : 'pending';
@@ -501,7 +512,12 @@ router.put('/applications/:id', authenticateToken, async (req: AuthRequest, res:
       application.statusAudit = application.statusAudit || [];
       application.statusAudit.push({
         status: 'pending',
-        reason: previousStatus === 'changes_requested' ? 'Application updated and resubmitted by applicant' : 'Application submitted by applicant',
+        reason:
+          previousStatus === 'rejected'
+            ? 'Rejected application updated and resubmitted by applicant'
+            : previousStatus === 'changes_requested'
+              ? 'Application updated and resubmitted by applicant'
+              : 'Application submitted by applicant',
         changedBy: req.user!.email,
         changedAt: new Date(),
       });
@@ -651,10 +667,15 @@ router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
 // Create business / submit merchant onboarding application
 router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const settings = await PlatformSetting.findOne({ key: 'global' });
-    if (settings && settings.allowMerchantOnboarding === false && !isAdminRole(req.user!.role)) {
+    const effectiveSettings = await getEffectivePlatformSettings();
+    if (
+      (!effectiveSettings.allowMerchantOnboarding ||
+        !effectiveSettings.marketplaceConfig.allowNewBusinessListings) &&
+      !isAdminRole(req.user!.role)
+    ) {
       return res.status(403).json({
         success: false,
+        code: 'BUSINESS_LISTINGS_DISABLED',
         message: 'Merchant onboarding applications are temporarily paused by the platform administrator.',
       });
     }
@@ -758,7 +779,18 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       }
     }
 
-    const targetStatus = saveAsDraft === true || req.body?.status === 'draft' ? 'draft' : 'pending';
+    const isDraftRequest = saveAsDraft === true || req.body?.status === 'draft';
+    const canAutoActivateExistingMerchant =
+      !isDraftRequest &&
+      effectiveSettings.requireManualBusinessApproval === false &&
+      (req.user!.role === 'owner' ||
+        req.user!.role === 'business_owner' ||
+        isAdminRole(req.user!.role));
+    const targetStatus = isDraftRequest
+      ? 'draft'
+      : canAutoActivateExistingMerchant
+        ? 'active'
+        : 'pending';
 
     let finalLat: number | null = null;
     let finalLng: number | null = null;
@@ -955,6 +987,17 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       return res.status(403).json({ success: false, message: 'Forbidden. You do not own this business.' });
     }
 
+    if (!isAdminRole(req.user!.role) && ['suspended', 'rejected'].includes(business.status)) {
+      return res.status(403).json({
+        success: false,
+        code: 'BUSINESS_MODIFICATION_BLOCKED',
+        message:
+          business.status === 'suspended'
+            ? 'This business is currently suspended. Storefront edits are blocked until reinstated by SuperAdmin.'
+            : 'Rejected business applications cannot be edited directly here. Please update and resubmit your application.',
+      });
+    }
+
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return res.status(400).json({ success: false, message: 'Invalid update payload.' });
@@ -1112,6 +1155,10 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
           body.deliveryConfig.enforceZones !== undefined
             ? Boolean(body.deliveryConfig.enforceZones)
             : Boolean(prevCfg.enforceZones),
+        usePlatformDefaults:
+          body.deliveryConfig.usePlatformDefaults !== undefined
+            ? Boolean(body.deliveryConfig.usePlatformDefaults)
+            : Boolean(prevCfg.usePlatformDefaults),
         thirdPartyDeliveryEnabled:
           body.deliveryConfig.thirdPartyDeliveryEnabled !== undefined
             ? body.deliveryConfig.thirdPartyDeliveryEnabled
@@ -1252,10 +1299,37 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       if (!body.policies || typeof body.policies !== 'object' || Array.isArray(body.policies)) {
         return res.status(400).json({ success: false, message: 'policies must be an object.' });
       }
+      const prevPolicies = (business.policies || {}) as Record<string, any>;
+      let nextReturnsEnabled =
+        prevPolicies.returnsEnabled !== undefined ? Boolean(prevPolicies.returnsEnabled) : true;
+      if (body.policies.returnsEnabled !== undefined) {
+        if (typeof body.policies.returnsEnabled !== 'boolean') {
+          return res.status(400).json({ success: false, message: 'policies.returnsEnabled must be a boolean.' });
+        }
+        nextReturnsEnabled = body.policies.returnsEnabled;
+      }
+      let nextReturnWindowDays: number | null =
+        typeof prevPolicies.returnWindowDays === 'number' ? prevPolicies.returnWindowDays : null;
+      if (body.policies.returnWindowDays !== undefined) {
+        if (body.policies.returnWindowDays === null || body.policies.returnWindowDays === '') {
+          nextReturnWindowDays = null;
+        } else {
+          const parsedDays = Number(body.policies.returnWindowDays);
+          if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 90) {
+            return res.status(400).json({
+              success: false,
+              message: 'policies.returnWindowDays must be an integer between 0 and 90 (or null).',
+            });
+          }
+          nextReturnWindowDays = parsedDays;
+        }
+      }
       updates.policies = {
         returnPolicy: typeof body.policies.returnPolicy === 'string' ? body.policies.returnPolicy.trim().slice(0, 1000) : '',
         cancellationPolicy: typeof body.policies.cancellationPolicy === 'string' ? body.policies.cancellationPolicy.trim().slice(0, 1000) : '',
         deliveryInfo: typeof body.policies.deliveryInfo === 'string' ? body.policies.deliveryInfo.trim().slice(0, 1000) : '',
+        returnsEnabled: nextReturnsEnabled,
+        returnWindowDays: nextReturnWindowDays,
       };
     }
 

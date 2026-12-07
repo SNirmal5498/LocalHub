@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { User, Business, Product, Order, Review, Category, Notification, AuditLog, PlatformSetting } from '../db/db.js';
+import { User, Business, Product, Order, Review, Category, Notification, AuditLog, PlatformSetting, RefreshToken } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
 import { isAdminRole, isPrivilegedRole, isSuperAdminRole } from '../middleware/rbac.js';
 import {
@@ -45,6 +45,7 @@ import {
   CancellationRefundError,
   getAdminRefundsList,
   processVerifiedRefundRequest,
+  reviewCancellationRequest,
   reviewRefundRequest,
   syncAdminRefundStatusFromProvider,
 } from '../services/cancellationRefund.service.js';
@@ -59,143 +60,3266 @@ import {
   searchAdminFinancialDocuments,
   updateAdminDocumentConfig,
 } from '../services/document.service.js';
+import {
+  getLegacyAdminAnalyticsSummary,
+  getSuperAdminDashboardActivity,
+  getSuperAdminDashboardOverview,
+  getSuperAdminDashboardTrends,
+  SuperAdminAnalyticsError,
+} from '../services/superAdminAnalytics.service.js';
+import {
+  assertSafeAccountPrivilegeOrStatusChange,
+  getSuperAdminMerchantDetail,
+  getSuperAdminUserDetail,
+  listSuperAdminMerchants,
+  listSuperAdminUsers,
+  normalizeManagedAccountStatus,
+  revokeUserSessionsAndTokens,
+  sanitizeUserAccount,
+  SuperAdminManagementError,
+  updateSuperAdminAccountStatus,
+  updateSuperAdminUserDetails,
+} from '../services/superAdminManagement.service.js';
+import {
+  BusinessModerationAction,
+  getSuperAdminBusinessApplicationDetail,
+  listSuperAdminBusinessApplications,
+  moderateBusinessApplicationStatus,
+  SuperAdminBusinessError,
+} from '../services/superAdminBusinessModeration.service.js';
+import {
+  createSuperAdminCategory,
+  deleteOrArchiveSuperAdminProduct,
+  deleteSuperAdminCategory,
+  getSuperAdminCategoryDetail,
+  getSuperAdminProductDetail,
+  listSuperAdminCategories,
+  listSuperAdminProducts,
+  moderateSuperAdminProduct,
+  SuperAdminCatalogError,
+  SuperAdminProductModerationAction,
+  toggleSuperAdminCategoryStatus,
+  updateSuperAdminCategory,
+  updateSuperAdminProduct,
+} from '../services/superAdminCatalog.service.js';
+import {
+  SuperAdminOrderError,
+  addSuperAdminOrderNote,
+  cancelSuperAdminOrder,
+  escalateOrResolveSuperAdminOrder,
+  getSuperAdminOrderDetail,
+  listSuperAdminOrders,
+} from '../services/superAdminOrders.service.js';
+import {
+  SuperAdminPaymentError,
+  getSuperAdminPaymentDetail,
+  listCodAndPayAtStoreReconciliation,
+  listSuperAdminPayments,
+  listSuperAdminWebhookEvents,
+} from '../services/superAdminPayments.service.js';
+import {
+  getSuperAdminReviewDetail,
+  listSuperAdminReviews,
+  moderateSuperAdminReview,
+  SuperAdminReviewError,
+} from '../services/superAdminReviews.service.js';
+import {
+  addDisputeFinding,
+  addDisputeInternalNote,
+  addDisputeParticipantMessage,
+  assignDisputeAdmin,
+  DisputeError,
+  getDisputeAttachmentAuthorized,
+  getDisputeDetailAuthorized,
+  initiateDisputeRefund,
+  listSuperAdminDisputes,
+  transitionDisputeStatus,
+} from '../services/disputes.service.js';
+import {
+  getAuditedConversationForSuperAdmin,
+  OrderMessagingError,
+} from '../services/orderMessaging.service.js';
+import {
+  assignSupportTicketAdmin,
+  getSupportTicketAttachmentAuthorized,
+  getSupportTicketDetailAuthorized,
+  listSuperAdminSupportTickets,
+  listSupportTicketMessagesAuthorized,
+  reopenSupportTicketByAdmin,
+  replyToSupportTicket,
+  SupportTicketError,
+  updateSuperAdminSupportTicketStatus,
+  updateSupportTicketPriority,
+} from '../services/supportTickets.service.js';
+import {
+  getReturnAttachmentAuthorized,
+  getReturnRequestDetailAuthorized,
+  listSuperAdminReturnRequests,
+  ReturnDisputeError,
+  superAdminInterveneReturnRequest,
+} from '../services/returnsDisputes.service.js';
+import {
+  CampaignError,
+  createOrUpdateSuperAdminCoupon,
+  createSuperAdminCampaign,
+  dispatchPromotionalCampaignAlerts,
+  getSuperAdminCampaignDetail,
+  getSuperAdminCouponRedemptionsAnonymized,
+  listSuperAdminCampaigns,
+  listSuperAdminCoupons,
+  suspendOrToggleSuperAdminCoupon,
+  updateSuperAdminCampaign,
+  updateSuperAdminCampaignStatus,
+} from '../services/campaign.service.js';
+import { Campaign } from '../db/db.js';
+import { generateUniqueCouponCode } from '../services/offer.service.js';
+import {
+  createSuperAdminDeliveryZone,
+  deleteSuperAdminDeliveryZone,
+  getPlatformDeliverySettingsOverview,
+  listSuperAdminDeliveryZones,
+  listSuperAdminMerchantDeliveryConfigs,
+  SuperAdminDeliveryError,
+  toggleSuperAdminDeliveryZone,
+  updateGlobalDeliverySettings,
+  updateSuperAdminDeliveryZone,
+  updateSuperAdminMerchantDeliveryConfig,
+} from '../services/superAdminDelivery.service.js';
+import {
+  AuditLogServiceError,
+  createSafeAuditLog,
+  exportAuditLogsCsv,
+  getSuperAdminAuditLogDetail,
+  listSuperAdminAuditLogs,
+} from '../services/auditLog.service.js';
+import {
+  exportSuperAdminReportCsv,
+  getFinancialReport,
+  getMerchantPerformanceReport,
+  getProductsAndInventoryReport,
+  getSalesAndOrdersReport,
+  getSuperAdminReportsOverview,
+  SuperAdminReportError,
+} from '../services/superAdminReports.service.js';
+import {
+  getSuperAdminPlatformSettingsOverview,
+  invalidatePlatformSettingsCache,
+  PlatformSettingsSection,
+  PlatformSettingsServiceError,
+  resetSuperAdminPlatformSettingsSection,
+  sendTestPlatformEmail,
+  updateSuperAdminPlatformSettingsSection,
+} from '../services/superAdminPlatformSettings.service.js';
+import { AuditTargetType } from '../models/AuditLog.js';
+import { sanitizeAuditPayload } from '../utils/auditContext.js';
+import { DeliveryZoneError } from '../services/deliveryZone.service.js';
+import { processImageUpload, validateImageAssetInput } from './upload.routes.js';
 
 const router = Router();
 
 async function recordAuditLog(
   req: AuthRequest,
   action: string,
-  targetType: 'user' | 'business' | 'order' | 'platform_setting' | 'category' | 'review',
+  targetType: AuditTargetType,
   targetId: string,
-  details: Record<string, any> = {}
+  details: Record<string, any> = {},
+  idempotencyKey?: string
 ) {
-  try {
-    await AuditLog.create({
-      actor: String(req.user?._id || 'system'),
-      actorRole: String(req.user?.role || 'unknown'),
-      actorEmail: String(req.user?.email || ''),
-      action,
-      targetType,
-      targetId: String(targetId || ''),
-      details,
-    });
-  } catch (err) {
-    console.error('Failed to write audit log:', err);
-  }
+  await createSafeAuditLog({
+    actor: String(req.user?._id || 'system'),
+    actorRole: String(req.user?.role || 'unknown'),
+    actorEmail: String(req.user?.email || ''),
+    action,
+    targetType,
+    targetId: String(targetId || ''),
+    details,
+    correlationId: String((req as any).correlationId || ''),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+  });
 }
 
 // Middleware: all admin routes require role 'admin'
 router.use(authenticateToken, requireRole('admin'));
 
 // -------------------------------------------------------------
-// 1. Platform Analytics & Overview
+// 1. Platform Analytics & SuperAdmin Dashboard Overview
 // -------------------------------------------------------------
 router.get('/analytics', async (req: AuthRequest, res: Response) => {
   try {
-    const range = (req.query.range as string) || 'all';
-
-    const now = new Date();
-    let startDate: Date | null = null;
-    if (range === 'today') {
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    } else if (range === '7d') {
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    } else if (range === '30d') {
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    } else if (range === 'this_month') {
-      startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-    }
-
-    // Fetch baseline collections
-    const [allUsers, allBusinesses, allOrders, allReviews] = await Promise.all([
-      User.find(),
-      Business.find(),
-      Order.find(),
-      Review.find(),
-    ]);
-
-    // Filter orders and reviews if range is specified
-    const orders = startDate
-      ? allOrders.filter(o => new Date(o.createdAt) >= startDate!)
-      : allOrders;
-
-    const completedOrders = orders.filter(o => o.orderStatus === 'Completed');
-    const pendingOrders = orders.filter(o => ['Pending', 'Accepted', 'Preparing', 'Ready', 'Out for Delivery'].includes(o.orderStatus));
-    const cancelledOrders = orders.filter(o => ['Cancelled', 'Rejected'].includes(o.orderStatus));
-
-    const totalGmv = completedOrders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
-    const averageOrderValue = completedOrders.length > 0 ? Number((totalGmv / completedOrders.length).toFixed(2)) : 0;
-
-    // Business statuses
-    const activeBusinesses = allBusinesses.filter(b => b.status === 'active');
-    const pendingBusinesses = allBusinesses.filter(b => b.status === 'pending');
-    const suspendedBusinesses = allBusinesses.filter(b => b.status === 'suspended');
-    const rejectedBusinesses = allBusinesses.filter(b => b.status === 'rejected');
-
-    // User breakdown
-    const roleBreakdown = {
-      customers: allUsers.filter(u => u.role === 'customer').length,
-      owners: allUsers.filter(u => u.role === 'owner' || u.role === 'business_owner').length,
-      admins: allUsers.filter(u => isAdminRole(u.role)).length,
-    };
-
-    // Category distribution
-    const categoryCounts: Record<string, number> = {};
-    allBusinesses.forEach(b => {
-      if (b.category) {
-        categoryCounts[b.category] = (categoryCounts[b.category] || 0) + 1;
-      }
+    const data = await getLegacyAdminAnalyticsSummary({
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      timezone: req.query.timezone,
     });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminAnalyticsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
 
-    const categoriesChart = Object.entries(categoryCounts).map(([name, value]) => ({
-      name,
-      value,
-    }));
+function requireSuperAdminOnly(req: AuthRequest, res: Response): boolean {
+  if (!req.user || !isSuperAdminRole(req.user.role)) {
+    res.status(403).json({
+      success: false,
+      message: 'Forbidden. SuperAdmin authorization is required for this dashboard endpoint.',
+    });
+    return false;
+  }
+  return true;
+}
 
-    // Order status breakdown chart data
-    const orderStatusCounts: Record<string, number> = {
-      Completed: completedOrders.length,
-      Pending: orders.filter(o => o.orderStatus === 'Pending').length,
-      In_Progress: orders.filter(o => ['Accepted', 'Preparing', 'Ready', 'Out for Delivery'].includes(o.orderStatus)).length,
-      Cancelled: cancelledOrders.length,
-    };
+function handleSuperAdminBusinessError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminBusinessError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    message: error?.message || fallbackMessage,
+  });
+}
 
-    const orderStatusChart = Object.entries(orderStatusCounts).map(([status, count]) => ({
-      status: status.replace('_', ' '),
-      count,
-    }));
+function handleSuperAdminCatalogError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminCatalogError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    message: error?.message || fallbackMessage,
+  });
+}
 
-    // Review counts
-    const hiddenReviewsCount = allReviews.filter(r => r.status === 'hidden' || r.status === 'rejected').length;
-    const flaggedReviewsCount = allReviews.filter(r => r.status === 'flagged' || (r.reportCount || 0) > 0).length;
+function handleSuperAdminOrderError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminOrderError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    message: error?.message || fallbackMessage,
+  });
+}
 
+function handleSuperAdminPaymentError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminPaymentError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    });
+  }
+  if (error instanceof PaymentError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { data: error.details } : {}),
+    });
+  }
+  if (error instanceof EarningsError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    message: error?.message || fallbackMessage,
+  });
+}
+
+router.get('/superadmin/overview', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminDashboardOverview({
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      timezone: req.query.timezone,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminAnalyticsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load SuperAdmin overview.' });
+  }
+});
+
+router.get('/superadmin/trends', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminDashboardTrends({
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      granularity: req.query.granularity,
+      timezone: req.query.timezone,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminAnalyticsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load SuperAdmin trends.' });
+  }
+});
+
+router.get('/superadmin/activity', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminDashboardActivity({
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      timezone: req.query.timezone,
+      section: req.query.section,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminAnalyticsError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load SuperAdmin activity.' });
+  }
+});
+
+// SuperAdmin User Management (Paginated, Searchable, Filterable, Sortable)
+router.get('/superadmin/users', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminUsers({
+      q: req.query.q,
+      role: req.query.role,
+      status: req.query.status,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load user accounts.' });
+  }
+});
+
+router.get('/superadmin/users/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminUserDetail({
+      userId: req.params.id,
+      ordersPage: req.query.ordersPage,
+      ordersLimit: req.query.ordersLimit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load user details.' });
+  }
+});
+
+router.put('/superadmin/users/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await updateSuperAdminUserDetails({
+      targetUserId: req.params.id,
+      actor: {
+        _id: String(req.user!._id),
+        role: String(req.user!.role),
+        email: String(req.user!.email || ''),
+      },
+      body: req.body || {},
+    });
     return res.json({
       success: true,
+      message: 'User account updated successfully.',
+      data,
+    });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to update user account.' });
+  }
+});
+
+router.patch('/superadmin/users/:id/status', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await updateSuperAdminAccountStatus({
+      targetUserId: req.params.id,
+      actor: {
+        _id: String(req.user!._id),
+        role: String(req.user!.role),
+        email: String(req.user!.email || ''),
+      },
+      status: req.body?.status,
+      reason: req.body?.reason,
+    });
+    return res.json({
+      success: true,
+      message: `User account status updated to ${data.newStatus}.`,
+      data,
+    });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to update user status.' });
+  }
+});
+
+// SuperAdmin Merchant Management (Merchants + Business Verification, Product & Order Metrics)
+router.get('/superadmin/merchants', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminMerchants({
+      q: req.query.q,
+      accountStatus: req.query.accountStatus,
+      approvalStatus: req.query.approvalStatus,
+      verificationStatus: req.query.verificationStatus,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load merchant accounts.' });
+  }
+});
+
+router.get('/superadmin/merchants/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminMerchantDetail({
+      merchantId: req.params.id,
+      productsPage: req.query.productsPage,
+      productsLimit: req.query.productsLimit,
+      ordersPage: req.query.ordersPage,
+      ordersLimit: req.query.ordersLimit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load merchant details.' });
+  }
+});
+
+router.patch('/superadmin/merchants/:id/status', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await updateSuperAdminAccountStatus({
+      targetUserId: req.params.id,
+      actor: {
+        _id: String(req.user!._id),
+        role: String(req.user!.role),
+        email: String(req.user!.email || ''),
+      },
+      status: req.body?.status,
+      reason: req.body?.reason,
+      requireMerchantRole: true,
+    });
+    return res.json({
+      success: true,
+      message: `Merchant account status updated to ${data.newStatus}.`,
+      data,
+    });
+  } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to update merchant status.' });
+  }
+});
+
+// -------------------------------------------------------------
+// 1c. SuperAdmin Business Applications, Approval & Suspension
+// -------------------------------------------------------------
+router.get('/superadmin/businesses', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminBusinessApplications({
+      search: req.query.q ?? req.query.search,
+      status: req.query.status,
+      category: req.query.category,
+      verificationStatus: req.query.verificationStatus,
+      incompleteOnly: req.query.incompleteOnly,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminBusinessError(res, error, 'Failed to load business applications.');
+  }
+});
+
+router.get('/superadmin/businesses/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminBusinessApplicationDetail(req.params.id);
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminBusinessError(res, error, 'Failed to load business application details.');
+  }
+});
+
+router.post('/superadmin/businesses/:id/approve', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const result = await moderateBusinessApplicationStatus({
+      businessId: req.params.id,
+      action: 'approve',
+      remarks: req.body?.remarks ?? req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Business "${result.business.name}" approved and activated.`,
       data: {
-        range,
-        totalUsers: allUsers.length,
-        totalBusinesses: allBusinesses.length,
-        activeBusinesses: activeBusinesses.length,
-        pendingBusinesses: pendingBusinesses.length,
-        suspendedBusinesses: suspendedBusinesses.length,
-        rejectedBusinesses: rejectedBusinesses.length,
-        totalOrders: orders.length,
-        completedOrders: completedOrders.length,
-        pendingOrders: pendingOrders.length,
-        cancelledOrders: cancelledOrders.length,
-        totalGmv: Number(totalGmv.toFixed(2)),
-        averageOrderValue,
-        totalReviews: allReviews.length,
-        hiddenReviews: hiddenReviewsCount,
-        flaggedReviews: flaggedReviewsCount,
-        roleBreakdown,
-        categoriesChart,
-        orderStatusChart,
+        business: result.business,
+        transition: result.transition,
+        notification: result.notification,
       },
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleSuperAdminBusinessError(res, error, 'Failed to approve business application.');
   }
+});
+
+router.post('/superadmin/businesses/:id/reject', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const result = await moderateBusinessApplicationStatus({
+      businessId: req.params.id,
+      action: 'reject',
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Business "${result.business.name}" application rejected.`,
+      data: {
+        business: result.business,
+        transition: result.transition,
+        notification: result.notification,
+      },
+    });
+  } catch (error: any) {
+    return handleSuperAdminBusinessError(res, error, 'Failed to reject business application.');
+  }
+});
+
+router.post('/superadmin/businesses/:id/suspend', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const result = await moderateBusinessApplicationStatus({
+      businessId: req.params.id,
+      action: 'suspend',
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Business "${result.business.name}" suspended.`,
+      data: {
+        business: result.business,
+        transition: result.transition,
+        notification: result.notification,
+      },
+    });
+  } catch (error: any) {
+    return handleSuperAdminBusinessError(res, error, 'Failed to suspend business.');
+  }
+});
+
+router.post('/superadmin/businesses/:id/reinstate', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const result = await moderateBusinessApplicationStatus({
+      businessId: req.params.id,
+      action: 'reinstate',
+      reason: req.body?.reason ?? req.body?.remarks,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Business "${result.business.name}" reinstated and reactivated.`,
+      data: {
+        business: result.business,
+        transition: result.transition,
+        notification: result.notification,
+      },
+    });
+  } catch (error: any) {
+    return handleSuperAdminBusinessError(res, error, 'Failed to reinstate business.');
+  }
+});
+
+router.post('/superadmin/businesses/:id/review-state', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const action = String(req.body?.action || '').trim() as BusinessModerationAction;
+    if (!['mark_under_review', 'request_changes', 'reopen'].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Allowed review-state actions: mark_under_review, request_changes, reopen.',
+      });
+    }
+    const result = await moderateBusinessApplicationStatus({
+      businessId: req.params.id,
+      action,
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Business "${result.business.name}" moved to ${result.transition.newStatus}.`,
+      data: {
+        business: result.business,
+        transition: result.transition,
+        notification: result.notification,
+      },
+    });
+  } catch (error: any) {
+    return handleSuperAdminBusinessError(res, error, 'Failed to update business review state.');
+  }
+});
+
+// -------------------------------------------------------------
+// 1d. SuperAdmin Products & Moderation Management
+// -------------------------------------------------------------
+router.get('/superadmin/products', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminProducts({
+      q: req.query.q,
+      category: req.query.category,
+      merchantId: req.query.merchantId,
+      businessId: req.query.businessId,
+      stockStatus: req.query.stockStatus,
+      status: req.query.status,
+      includeArchived: req.query.includeArchived,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to load marketplace products.');
+  }
+});
+
+router.get('/superadmin/products/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminProductDetail(req.params.id);
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to load product details.');
+  }
+});
+
+router.patch('/superadmin/products/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await updateSuperAdminProduct({
+      productId: req.params.id,
+      payload: req.body || {},
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Product "${data.name}" updated successfully.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to update product.');
+  }
+});
+
+router.post('/superadmin/products/:id/moderate', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const action = String(req.body?.action || '').trim() as SuperAdminProductModerationAction;
+    if (!['hide', 'restore', 'approve_review', 'flag_review', 'activate', 'deactivate'].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Allowed moderation actions: hide, restore, approve_review, flag_review, activate, deactivate.',
+      });
+    }
+    const data = await moderateSuperAdminProduct({
+      productId: req.params.id,
+      action,
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Product "${data.name}" moderation status updated (${action}).`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to moderate product.');
+  }
+});
+
+router.delete('/superadmin/products/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const mode = req.query.mode === 'permanent' || req.body?.mode === 'permanent' ? 'permanent' : 'archive';
+    const data = await deleteOrArchiveSuperAdminProduct({
+      productId: req.params.id,
+      mode,
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: data.deleted
+        ? 'Product permanently deleted.'
+        : `Product safely archived (${data.preservedOrdersCount} historical order(s) preserved).`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to remove or archive product.');
+  }
+});
+
+// -------------------------------------------------------------
+// 1e. SuperAdmin Category Management & Safe Image Upload
+// -------------------------------------------------------------
+router.post('/superadmin/categories/upload-image', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const validatedImage = validateImageAssetInput(req.body?.image);
+    if (!validatedImage.valid) {
+      return res.status(400).json({ success: false, message: validatedImage.message });
+    }
+    const result = await processImageUpload(validatedImage.url, 'localhub_categories');
+    return res.json({
+      success: true,
+      data: {
+        url: result.url,
+        provider: result.provider,
+      },
+      message: result.message,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error?.message || 'Category image upload failed.' });
+  }
+});
+
+router.get('/superadmin/categories', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminCategories({
+      q: req.query.q,
+      status: req.query.status,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to load categories.');
+  }
+});
+
+router.get('/superadmin/categories/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminCategoryDetail(req.params.id, {
+      productsPage: req.query.productsPage,
+      productsLimit: req.query.productsLimit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to load category details.');
+  }
+});
+
+router.post('/superadmin/categories', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await createSuperAdminCategory({
+      name: req.body?.name,
+      description: req.body?.description,
+      icon: req.body?.icon,
+      image: req.body?.image,
+      isActive: req.body?.isActive,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.status(201).json({
+      success: true,
+      message: `Category "${data.name}" created successfully.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to create category.');
+  }
+});
+
+router.patch('/superadmin/categories/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await updateSuperAdminCategory({
+      categoryId: req.params.id,
+      name: req.body?.name,
+      description: req.body?.description,
+      icon: req.body?.icon,
+      image: req.body?.image,
+      isActive: req.body?.isActive,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Category "${data.name}" updated successfully.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to update category.');
+  }
+});
+
+router.post('/superadmin/categories/:id/toggle', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await toggleSuperAdminCategoryStatus({
+      categoryId: req.params.id,
+      isActive: req.body?.isActive,
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: `Category "${data.category.name}" is now ${data.category.isActive ? 'active' : 'inactive'} (${data.affectedProductsCount} non-deleted product(s) affected).`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to update category status.');
+  }
+});
+
+router.delete('/superadmin/categories/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await deleteSuperAdminCategory({
+      categoryId: req.params.id,
+      reassignToCategoryId: req.body?.reassignToCategoryId ?? req.query.reassignToCategoryId,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: data.reassignedTo
+        ? `Category "${data.deletedCategoryName}" deleted after safely reassigning ${data.reassignedProductsCount} product(s) and ${data.reassignedBusinessesCount} store(s) to "${data.reassignedTo.name}".`
+        : `Category "${data.deletedCategoryName}" deleted cleanly.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCatalogError(res, error, 'Failed to delete category.');
+  }
+});
+
+// -------------------------------------------------------------
+// 1f. SuperAdmin Orders Management & Moderation
+// -------------------------------------------------------------
+
+const SUPERADMIN_ORDER_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
+const SUPERADMIN_PROTECTED_ORDER_FIELDS = [
+  'paymentStatus',
+  'orderStatus',
+  'totalAmount',
+  'subtotal',
+  'discount',
+  'deliveryFee',
+  'taxAmount',
+  'customer',
+  'business',
+  'items',
+  'commission',
+  'offlinePayment',
+  'paymentGateway',
+  'refunds',
+];
+
+const SUPERADMIN_ALLOWED_STATUS_TRANSITIONS: Record<string, string[]> = {
+  Pending: ['Accepted'],
+  Accepted: ['Preparing'],
+  Preparing: ['Ready'],
+  Ready: ['Out for Delivery', 'Completed'],
+  'Out for Delivery': ['Completed'],
+  Completed: [],
+  Cancelled: [],
+  Rejected: [],
+};
+
+router.get('/superadmin/orders', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminOrders({
+      q: req.query.q,
+      orderStatus: req.query.orderStatus,
+      paymentStatus: req.query.paymentStatus,
+      paymentMethod: req.query.paymentMethod,
+      fulfilmentMethod: req.query.fulfilmentMethod,
+      deliveryType: req.query.deliveryType,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      minAmount: req.query.minAmount,
+      maxAmount: req.query.maxAmount,
+      businessId: req.query.businessId,
+      merchantId: req.query.merchantId,
+      escalatedOnly: req.query.escalatedOnly,
+      sort: req.query.sort,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to load marketplace orders.');
+  }
+});
+
+router.get('/superadmin/orders/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminOrderDetail(req.params.id);
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to load order details.');
+  }
+});
+
+router.post('/superadmin/orders/:id/notes', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await addSuperAdminOrderNote({
+      orderId: req.params.id,
+      note: req.body?.note,
+      actor: {
+        _id: String(req.user!._id),
+        name: String(req.user!.name || req.user!.email || 'SuperAdmin'),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: 'Internal admin note added.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to add internal admin note.');
+  }
+});
+
+router.post('/superadmin/orders/:id/escalation', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const action = String(req.body?.action || '').trim().toLowerCase();
+    const data = await escalateOrResolveSuperAdminOrder({
+      orderId: req.params.id,
+      action,
+      priority: req.body?.priority,
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message:
+        action === 'resolve'
+          ? 'Order investigation marked as resolved.'
+          : 'Order flagged for platform investigation.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to update order investigation state.');
+  }
+});
+
+router.post('/superadmin/orders/:id/cancel', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await cancelSuperAdminOrder({
+      orderId: req.params.id,
+      reason: req.body?.reason,
+      actor: {
+        _id: String(req.user!._id),
+        name: String(req.user!.name || req.user!.email || 'SuperAdmin'),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
+    });
+    return res.json({
+      success: true,
+      message: data.refundRequestCreated
+        ? 'Order cancelled and automatic refund request queued.'
+        : 'Order cancelled cleanly.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to cancel order.');
+  }
+});
+
+router.post('/superadmin/orders/:id/cancellation-request/review', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const orderId = String(req.params.id || '').trim();
+    if (!SUPERADMIN_ORDER_ID_RE.test(orderId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_ORDER_ID', message: 'Invalid order ID.' });
+    }
+    const { order, idempotentReplay } = await reviewCancellationRequest({
+      orderId,
+      actorId: String(req.user!._id),
+      actorName: String(req.user!.name || req.user!.email || 'SuperAdmin'),
+      actorRole: String(req.user!.role),
+      action: req.body?.action ?? req.body?.status,
+      reason: req.body?.reason,
+    });
+    const detail = await getSuperAdminOrderDetail(orderId);
+    const decisionLabel = order.cancellationRequest?.status === 'Approved' ? 'approved' : 'rejected';
+    return res.json({
+      success: true,
+      idempotentReplay,
+      message: `Cancellation request ${decisionLabel}.`,
+      data: detail,
+    });
+  } catch (error: any) {
+    if (error instanceof CancellationRefundError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { data: error.details } : {}),
+      });
+    }
+    return handleSuperAdminOrderError(res, error, 'Failed to review cancellation request.');
+  }
+});
+
+router.post('/superadmin/orders/:id/refunds/:refundId/review', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const orderId = String(req.params.id || '').trim();
+    if (!SUPERADMIN_ORDER_ID_RE.test(orderId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_ORDER_ID', message: 'Invalid order ID.' });
+    }
+    const { refund, idempotentReplay } = await reviewRefundRequest({
+      refundId: req.params.refundId,
+      orderId,
+      actorId: String(req.user!._id),
+      actorRole: String(req.user!.role),
+      action: req.body?.action ?? req.body?.status,
+      reason: req.body?.reason,
+      approvedAmount: req.body?.approvedAmount,
+      requireAdminOnly: true,
+    });
+    const detail = await getSuperAdminOrderDetail(orderId);
+    return res.json({
+      success: true,
+      idempotentReplay,
+      message: 'Refund request reviewed successfully.',
+      refund: serializeRefundForCaller(refund, 'admin'),
+      data: detail,
+    });
+  } catch (error: any) {
+    if (error instanceof CancellationRefundError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { data: error.details } : {}),
+      });
+    }
+    return handleSuperAdminOrderError(res, error, 'Failed to review refund request.');
+  }
+});
+
+router.patch('/superadmin/orders/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const orderId = String(req.params.id || '').trim();
+    if (!SUPERADMIN_ORDER_ID_RE.test(orderId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_ORDER_ID', message: 'Invalid order ID.' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const forbiddenFields = SUPERADMIN_PROTECTED_ORDER_FIELDS.filter((field) =>
+      Object.prototype.hasOwnProperty.call(body, field)
+    );
+    if (forbiddenFields.length > 0) {
+      return res.status(403).json({
+        success: false,
+        code: 'PROTECTED_ORDER_MUTATION',
+        message: `Direct mutation of protected order fields (${forbiddenFields.join(', ')}) is prohibited. Use controlled workflow endpoints instead.`,
+      });
+    }
+    const exists = await Order.exists({ _id: orderId });
+    if (!exists) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Order not found.' });
+    }
+    return res.status(400).json({
+      success: false,
+      code: 'UNSUPPORTED_DIRECT_PATCH',
+      message: 'Use dedicated SuperAdmin endpoints (/notes, /escalation, /cancel, /cancellation-request/review, /refunds/:refundId/review).',
+    });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to process order update.');
+  }
+});
+
+router.put('/superadmin/orders/:id/status', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const orderId = String(req.params.id || '').trim();
+    if (!SUPERADMIN_ORDER_ID_RE.test(orderId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_ORDER_ID', message: 'Invalid order ID.' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const protectedOverride = ['paymentStatus', 'totalAmount', 'subtotal', 'discount', 'deliveryFee', 'customer', 'business', 'items'].filter(
+      (field) => Object.prototype.hasOwnProperty.call(body, field)
+    );
+    if (protectedOverride.length > 0) {
+      return res.status(403).json({
+        success: false,
+        code: 'PROTECTED_ORDER_MUTATION',
+        message: `Cannot override protected order fields (${protectedOverride.join(', ')}) via status update.`,
+      });
+    }
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Order not found.' });
+    }
+
+    const targetStatus = String(body.orderStatus ?? body.status ?? '').trim();
+    const validStatuses = ['Pending', 'Accepted', 'Preparing', 'Ready', 'Out for Delivery', 'Completed', 'Cancelled', 'Rejected'];
+    if (!validStatuses.includes(targetStatus)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_ORDER_STATUS',
+        message: 'Invalid target order status.',
+      });
+    }
+
+    if (order.orderStatus === targetStatus) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_STATUS_TRANSITION',
+        message: `Order is already in "${order.orderStatus}" status.`,
+      });
+    }
+
+    if (targetStatus === 'Cancelled') {
+      return res.status(400).json({
+        success: false,
+        code: 'USE_CANCEL_WORKFLOW',
+        message: 'Use POST /api/admin/superadmin/orders/:id/cancel with a mandatory reason to cancel an order.',
+      });
+    }
+
+    const allowedNext =
+      order.orderStatus === 'Ready'
+        ? order.deliveryType === 'delivery'
+          ? ['Out for Delivery']
+          : ['Completed']
+        : SUPERADMIN_ALLOWED_STATUS_TRANSITIONS[order.orderStatus] || [];
+
+    if (!allowedNext.includes(targetStatus)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_ORDER_TRANSITION',
+        message: `Cannot transition order from "${order.orderStatus}" to "${targetStatus}".`,
+      });
+    }
+
+    if (targetStatus === 'Completed') {
+      const hasPickupEvidence =
+        Boolean(order.pickupOtp?.verifiedAt) ||
+        Boolean(order.pickupOtp?.usedAt) ||
+        Boolean(order.pickedUpAt) ||
+        Boolean(order.pickupHandover?.completedAt);
+      const hasDeliveryEvidence =
+        Boolean(order.deliveredAt) ||
+        Boolean(order.deliveryHandover?.completedAt) ||
+        Boolean(order.thirdPartyDelivery?.deliveredAt) ||
+        order.thirdPartyDelivery?.status === 'delivered';
+      const hasVerifiedEvidence = order.deliveryType === 'pickup' ? hasPickupEvidence : hasDeliveryEvidence;
+
+      if (!hasVerifiedEvidence) {
+        return res.status(400).json({
+          success: false,
+          code: 'FULFILMENT_EVIDENCE_REQUIRED',
+          message:
+            order.deliveryType === 'pickup'
+              ? 'Pickup order cannot be marked Completed without verified pickup OTP handover evidence.'
+              : 'Delivery order cannot be marked Completed without verified delivery handover evidence.',
+        });
+      }
+    }
+
+    if (targetStatus === 'Ready' || targetStatus === 'Out for Delivery') {
+      return res.status(400).json({
+        success: false,
+        code: 'MERCHANT_FULFILMENT_REQUIRED',
+        message:
+          targetStatus === 'Ready'
+            ? 'Ready stage requires merchant fulfilment so pickup OTP or dispatch initialization executes safely.'
+            : 'Out for Delivery stage requires merchant/courier dispatch assignment.',
+      });
+    }
+
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
+    const now = new Date();
+    const updated = await Order.findOneAndUpdate(
+      { _id: order._id, orderStatus: order.orderStatus },
+      {
+        $set: {
+          orderStatus: targetStatus,
+          lastStatusUpdateAt: now,
+        },
+        $push: {
+          statusHistory: {
+            previousStatus: order.orderStatus,
+            newStatus: targetStatus,
+            actor: String(req.user!._id),
+            actorRole: String(req.user!.role),
+            source: 'superadmin_status_guard',
+            reason: reason || `SuperAdmin transitioned order from ${order.orderStatus} to ${targetStatus}.`,
+            timestamp: now,
+          },
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        code: 'CONCURRENT_STATE_CONFLICT',
+        message: 'Order status changed concurrently. Please refresh and retry.',
+      });
+    }
+
+    await AuditLog.create({
+      actor: String(req.user!._id),
+      actorRole: String(req.user!.role),
+      actorEmail: String(req.user!.email || ''),
+      action: 'superadmin.order.status_updated',
+      targetType: 'order',
+      targetId: String(updated._id),
+      details: {
+        orderNumber: updated.orderNumber,
+        previousStatus: order.orderStatus,
+        newStatus: targetStatus,
+        reason,
+      },
+    });
+
+    const detail = await getSuperAdminOrderDetail(String(updated._id));
+    return res.json({
+      success: true,
+      message: `Order status updated to "${targetStatus}".`,
+      data: detail,
+    });
+  } catch (error: any) {
+    return handleSuperAdminOrderError(res, error, 'Failed to update order status.');
+  }
+});
+
+// -------------------------------------------------------------
+// 1g. SuperAdmin Payments, Commissions & Settlements Management
+// -------------------------------------------------------------
+
+router.get('/superadmin/payments', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminPayments({
+      q: req.query.q,
+      paymentStatus: req.query.paymentStatus,
+      paymentMethod: req.query.paymentMethod,
+      businessId: req.query.businessId,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      sort: req.query.sort,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load marketplace payments.');
+  }
+});
+
+router.get('/superadmin/payments/cod-reconciliation', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listCodAndPayAtStoreReconciliation({
+      q: req.query.q,
+      paymentMethod: req.query.paymentMethod,
+      collectionStatus: req.query.collectionStatus,
+      businessId: req.query.businessId,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load COD and pay-at-store reconciliation.');
+  }
+});
+
+router.get('/superadmin/payments/webhooks', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await listSuperAdminWebhookEvents({
+      q: req.query.q,
+      processingStatus: req.query.processingStatus,
+      signatureVerified: req.query.signatureVerified,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load webhook verification logs.');
+  }
+});
+
+router.get('/superadmin/payments/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getSuperAdminPaymentDetail(req.params.id);
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load transaction detail.');
+  }
+});
+
+router.post('/superadmin/payments/:id/reconcile', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const result = await reconcileOrderPaymentStatus({
+      orderId: req.params.id,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      providerPaymentId:
+        typeof req.body?.providerPaymentId === 'string'
+          ? req.body.providerPaymentId.trim()
+          : undefined,
+    });
+    const detail = await getSuperAdminPaymentDetail(req.params.id);
+    return res.json({
+      success: true,
+      reconciled: result.reconciled,
+      alreadySettled: result.alreadySettled,
+      outcome: result.outcome,
+      message: result.message,
+      data: detail,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to verify payment with gateway.');
+  }
+});
+
+router.post('/superadmin/payments/:id/resolve', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const action = req.body?.action;
+    if (
+      action !== 'mark_verification_required' &&
+      action !== 'mark_failed_release_stock' &&
+      action !== 'acknowledge_refund_reconciliation'
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_DISCREPANCY_ACTION',
+        message:
+          'Allowed actions: mark_verification_required, mark_failed_release_stock, acknowledge_refund_reconciliation.',
+      });
+    }
+    const updated = await resolveOrderPaymentDiscrepancy({
+      orderId: req.params.id,
+      adminId: String(req.user!._id),
+      adminRole: req.user!.role,
+      action,
+      reason: req.body?.reason,
+    });
+    const detail = await getSuperAdminPaymentDetail(String((updated as any)?._id || req.params.id));
+    return res.json({
+      success: true,
+      message: 'Payment discrepancy state updated safely.',
+      data: detail,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to resolve payment discrepancy.');
+  }
+});
+
+router.all(['/superadmin/payments/:id/mark-paid', '/superadmin/payments/:id/confirm-manual'], (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'MANUAL_PAYMENT_FABRICATION_FORBIDDEN',
+    message:
+      'Payments cannot be manually fabricated or forced to paid without verified gateway/webhook proof or authorized offline collection.',
+  });
+});
+
+router.patch('/superadmin/payments/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'MANUAL_PAYMENT_FABRICATION_FORBIDDEN',
+    message:
+      'Direct mutation of payment transaction records is prohibited. Use verified gateway reconciliation or discrepancy resolution.',
+  });
+});
+
+// SuperAdmin Commission Management Endpoints
+router.get('/superadmin/commissions/config', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const overview = await getAdminCommissionConfigOverview();
+    return res.json({ success: true, data: overview });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load commission configuration.');
+  }
+});
+
+router.put('/superadmin/commissions/config', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await updateAdminCommissionConfig(
+      {
+        defaultCommissionRate: req.body?.defaultCommissionRate,
+        commissionEnabled: req.body?.commissionEnabled,
+        commissionBasis: req.body?.commissionBasis,
+        commissionRoundingMode: req.body?.commissionRoundingMode,
+        commissionRefundPolicy: req.body?.commissionRefundPolicy,
+        razorpayRouteEnabled: req.body?.razorpayRouteEnabled,
+        effectiveFrom: req.body?.effectiveFrom,
+        clearScheduled: req.body?.clearScheduled,
+        reason: req.body?.reason,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorEmail: req.user!.email || '',
+        actorRole: req.user!.role,
+      }
+    );
+    return res.json({
+      success: true,
+      message: updated.config.scheduledCommissionConfig
+        ? 'Commission configuration scheduled/updated.'
+        : 'Commission configuration updated.',
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to update commission configuration.');
+  }
+});
+
+router.put('/superadmin/categories/:id/commission', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await updateAdminCategoryCommission(
+      req.params.id,
+      {
+        commissionRate: req.body?.commissionRate,
+        reason: req.body?.reason,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorEmail: req.user!.email || '',
+        actorRole: req.user!.role,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Category commission rule updated for "${updated.name}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to update category commission.');
+  }
+});
+
+router.put('/superadmin/businesses/:id/financial-config', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return handleBusinessFinancialConfigUpdate(req, res);
+});
+
+router.get('/superadmin/commissions/dashboard', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const dashboard = await getAdminCommissionDashboard({
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    });
+    return res.json({ success: true, data: dashboard });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load commission dashboard.');
+  }
+});
+
+// SuperAdmin Settlements Management Endpoints
+router.get('/superadmin/settlements/config', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const overview = await getAdminSettlementConfigOverview();
+    return res.json({ success: true, data: overview });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load settlement policy configuration.');
+  }
+});
+
+router.put('/superadmin/settlements/config', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await updateAdminSettlementConfig(req.body || {}, {
+      actorId: String(req.user!._id),
+      actorEmail: req.user!.email || '',
+      actorRole: req.user!.role,
+    });
+    return res.json({
+      success: true,
+      message: 'Platform settlement policy updated.',
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to update settlement policy.');
+  }
+});
+
+router.get('/superadmin/settlements/balances', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const balances = await getAdminMerchantPayableBalances();
+    return res.json({ success: true, data: balances });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load merchant payable balances.');
+  }
+});
+
+router.get('/superadmin/settlements/export', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const { filename, csv } = await exportAdminSettlementsCsv({
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(csv);
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to export settlement data.');
+  }
+});
+
+router.get('/superadmin/settlements', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getAdminSettlementsDashboard({
+      businessId: typeof req.query.businessId === 'string' ? req.query.businessId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      reconciliationStatus:
+        typeof req.query.reconciliationStatus === 'string' ? req.query.reconciliationStatus : undefined,
+      startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+      endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : 25,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load settlements dashboard.');
+  }
+});
+
+router.get('/superadmin/settlements/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const data = await getAdminSettlementDetail(req.params.id);
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to load settlement details.');
+  }
+});
+
+router.post('/superadmin/settlements', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const idemHeader = req.headers['idempotency-key'];
+    const idempotencyKey =
+      typeof idemHeader === 'string'
+        ? idemHeader
+        : Array.isArray(idemHeader)
+          ? idemHeader[0]
+          : req.body?.idempotencyKey;
+
+    const settlement = await createAdminSettlementBatch({
+      businessId: req.body?.businessId,
+      orderIds: req.body?.orderIds,
+      startDate: req.body?.startDate,
+      endDate: req.body?.endDate,
+      deductions: req.body?.deductions,
+      notes: req.body?.notes,
+      initialStatus: req.body?.initialStatus,
+      idempotencyKey,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email,
+    });
+    return res.status(201).json({
+      success: true,
+      message: 'Settlement batch generated successfully.',
+      data: settlement,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to create settlement batch.');
+  }
+});
+
+router.post('/superadmin/settlements/:id/review', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await reviewAdminSettlement(
+      req.params.id,
+      { action: req.body?.action, reason: req.body?.reason },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Settlement updated to "${updated.status}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to review settlement batch.');
+  }
+});
+
+router.post('/superadmin/settlements/:id/initiate-payout', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const idemHeader = req.headers['idempotency-key'];
+    const idempotencyKey =
+      typeof idemHeader === 'string'
+        ? idemHeader
+        : Array.isArray(idemHeader)
+          ? idemHeader[0]
+          : req.body?.idempotencyKey;
+
+    const updated = await initiateAdminSettlementPayout(
+      req.params.id,
+      {
+        idempotencyKey,
+        reason: req.body?.reason,
+        simulatedOutcome: req.body?.simulatedOutcome,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Payout status: "${updated?.status}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to initiate settlement payout.');
+  }
+});
+
+router.post('/superadmin/settlements/:id/sync', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await syncAdminSettlementPayoutStatus(req.params.id, {
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email,
+    });
+    return res.json({
+      success: true,
+      message: `Settlement synchronized ("${updated?.status}").`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to sync settlement status.');
+  }
+});
+
+router.post('/superadmin/settlements/:id/reconcile', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await reconcileAdminSettlement(
+      req.params.id,
+      {
+        providerReference: req.body?.providerReference,
+        providerAmount: req.body?.providerAmount,
+        providerOutcome: req.body?.providerOutcome,
+        note: req.body?.note,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Reconciliation status: "${updated?.reconciliation?.status || 'checked'}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to reconcile settlement.');
+  }
+});
+
+router.post('/superadmin/settlements/:id/retry', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const retried = await retryAdminFailedSettlement(
+      req.params.id,
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      },
+      {
+        notes: req.body?.notes,
+        initialStatus: req.body?.initialStatus,
+      }
+    );
+    return res.status(201).json({
+      success: true,
+      message: `Created safe retry settlement ${retried?.settlementNumber}.`,
+      data: retried,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to retry failed settlement.');
+  }
+});
+
+router.post('/superadmin/settlements/:id/mock-settle', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await simulateMockSettlementOutcome(
+      req.params.id,
+      {
+        outcome: req.body?.outcome,
+        amount: req.body?.amount,
+        reason: req.body?.reason,
+      },
+      {
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+      }
+    );
+    return res.json({
+      success: true,
+      message: `Simulated sandbox outcome "${req.body?.outcome}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to simulate sandbox settlement outcome.');
+  }
+});
+
+router.put('/superadmin/settlements/:id/status', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const updated = await updateAdminSettlementStatus({
+      settlementId: req.params.id,
+      targetStatus: req.body?.status,
+      confirmed: req.body?.confirmed,
+      payoutReference: req.body?.payoutReference,
+      reason: req.body?.reason,
+      actorId: String(req.user!._id),
+      actorRole: req.user!.role,
+      actorEmail: req.user!.email,
+    });
+    return res.json({
+      success: true,
+      message: `Settlement status updated to "${updated.status}".`,
+      data: updated,
+    });
+  } catch (error: any) {
+    return handleSuperAdminPaymentError(res, error, 'Failed to update settlement status.');
+  }
+});
+
+router.patch('/superadmin/settlements/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PROTECTED_SETTLEMENT_IMMUTABILITY',
+    message:
+      'Direct mutation of financial totals, order lists, or completed settlement states is prohibited. Use controlled workflow actions.',
+  });
+});
+
+// -------------------------------------------------------------
+// 1h. SuperAdmin Reviews & Disputes Management
+// -------------------------------------------------------------
+function handleSuperAdminReviewError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminReviewError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { details: error.details } : {}),
+    });
+  }
+  console.error(fallbackMessage, error);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+}
+
+function handleSuperAdminDisputeError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof DisputeError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { details: error.details } : {}),
+    });
+  }
+  console.error(fallbackMessage, error);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+}
+
+router.get('/superadmin/reviews', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminReviews({
+      q: req.query.q,
+      rating: req.query.rating,
+      businessId: req.query.businessId,
+      status: req.query.status,
+      reviewType: req.query.reviewType,
+      verifiedPurchase: req.query.verifiedPurchase,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      sort: req.query.sort,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReviewError(res, error, 'Failed to load marketplace reviews.');
+  }
+});
+
+router.get('/superadmin/reviews/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSuperAdminReviewDetail(String(req.params.id));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReviewError(res, error, 'Failed to load review details.');
+  }
+});
+
+router.put('/superadmin/reviews/:id/moderate', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await moderateSuperAdminReview({
+      reviewId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      status: req.body?.status,
+      moderationCategory: req.body?.moderationCategory ?? req.body?.category,
+      reason: req.body?.reason,
+    });
+    return res.json({
+      success: true,
+      message: `Review moderation status updated to "${data.review?.status}".`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminReviewError(res, error, 'Failed to moderate review.');
+  }
+});
+
+router.patch('/superadmin/reviews/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PROTECTED_REVIEW_CONTENT',
+    message:
+      'Original customer review text, title, ratings, and order linkage cannot be edited by administrators. Use moderation actions instead.',
+  });
+});
+
+router.delete('/superadmin/reviews/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PRESERVE_REVIEW_HISTORY',
+    message:
+      'Permanent deletion of reviews is prohibited to preserve audit history. Use Hidden or Rejected moderation status instead.',
+  });
+});
+
+router.get('/superadmin/disputes', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminDisputes({
+      q: req.query.q,
+      status: req.query.status,
+      category: req.query.category,
+      priority: req.query.priority,
+      assignedAdmin: req.query.assignedAdmin,
+      businessId: req.query.businessId,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      sort: req.query.sort,
+      page: req.query.page,
+      limit: req.query.limit,
+      viewerId: String(req.user?._id || ''),
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to load marketplace disputes.');
+  }
+});
+
+router.get('/superadmin/disputes/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getDisputeDetailAuthorized({
+      disputeId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to load dispute details.');
+  }
+});
+
+router.get('/superadmin/disputes/:id/attachments/:attachmentId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const file = await getDisputeAttachmentAuthorized({
+      disputeId: String(req.params.id),
+      attachmentId: String(req.params.attachmentId),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+    });
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${file.fileName.replace(/"/g, '')}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(file.buffer);
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to load dispute attachment.');
+  }
+});
+
+router.post('/superadmin/disputes/:id/assign', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await assignDisputeAdmin({
+      disputeId: String(req.params.id),
+      assignedAdminId: req.body?.assignedAdminId ?? null,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+    });
+    return res.json({
+      success: true,
+      message: data.assignedAdminName
+        ? `Dispute assigned to ${data.assignedAdminName}.`
+        : 'Dispute unassigned.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to assign dispute.');
+  }
+});
+
+// Audited moderation-only read access to a single order conversation (requires SuperAdmin & >=10 char justification)
+router.get('/superadmin/order-conversations/order/:orderId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getAuditedConversationForSuperAdmin({
+      orderId: req.params.orderId,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      reason: req.query.reason ?? req.headers['x-moderation-reason'],
+      disputeId: req.query.disputeId,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    if (error instanceof OrderMessagingError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to retrieve audited order conversation.',
+    });
+  }
+});
+
+function handleSuperAdminSupportTicketError(
+  res: Response,
+  error: any,
+  fallbackMessage: string
+) {
+  if (error instanceof SupportTicketError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    message: error?.message || fallbackMessage,
+  });
+}
+
+router.get('/superadmin/support-tickets', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminSupportTickets({
+      viewerId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      q: req.query.q,
+      status: req.query.status,
+      category: req.query.category,
+      priority: req.query.priority,
+      assignedAdmin: req.query.assignedAdmin,
+      createdByRole: req.query.createdByRole,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      sort: req.query.sort,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to list support tickets.');
+  }
+});
+
+router.get('/superadmin/support-tickets/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSupportTicketDetailAuthorized({
+      ticketId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to fetch support ticket details.');
+  }
+});
+
+router.get('/superadmin/support-tickets/:id/messages', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSupportTicketMessagesAuthorized({
+      ticketId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to load support ticket messages.');
+  }
+});
+
+router.post('/superadmin/support-tickets/:id/assign', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const ticket = await assignSupportTicketAdmin({
+      ticketId: req.params.id,
+      assignedAdminId: req.body?.assignedAdminId ?? null,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+    });
+    return res.json({
+      success: true,
+      message: ticket.assignedAdminName
+        ? `Ticket assigned to ${ticket.assignedAdminName}.`
+        : 'Ticket unassigned.',
+      data: ticket,
+    });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to assign support ticket.');
+  }
+});
+
+router.patch('/superadmin/support-tickets/:id/priority', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const ticket = await updateSupportTicketPriority({
+      ticketId: req.params.id,
+      priority: req.body?.priority,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+    });
+    return res.json({
+      success: true,
+      message: `Ticket priority updated to ${ticket.priority}.`,
+      data: ticket,
+    });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to update ticket priority.');
+  }
+});
+
+router.patch('/superadmin/support-tickets/:id/status', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const ticket = await updateSuperAdminSupportTicketStatus({
+      ticketId: req.params.id,
+      targetStatus: req.body?.status,
+      reason: req.body?.reason,
+      resolutionSummary: req.body?.resolutionSummary,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+    });
+    return res.json({
+      success: true,
+      message: `Ticket status updated to ${ticket.status}.`,
+      data: ticket,
+    });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to update ticket status.');
+  }
+});
+
+router.post('/superadmin/support-tickets/:id/reopen', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const ticket = await reopenSupportTicketByAdmin({
+      ticketId: req.params.id,
+      reason: req.body?.reason,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+    });
+    return res.json({
+      success: true,
+      message: `Ticket ${ticket.ticketRef} reopened.`,
+      data: ticket,
+    });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to reopen support ticket.');
+  }
+});
+
+router.post('/superadmin/support-tickets/:id/replies', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const result = await replyToSupportTicket({
+      ticketId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorName: req.user?.name,
+      actorEmail: req.user?.email,
+      content: req.body?.content ?? req.body?.message,
+      isInternal: Boolean(req.body?.isInternal),
+      nextStatus: req.body?.nextStatus,
+      attachments: req.body?.attachments,
+    });
+    return res.status(201).json({
+      success: true,
+      message: req.body?.isInternal ? 'Internal note recorded.' : 'Support reply posted.',
+      data: result,
+    });
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to post support reply.');
+  }
+});
+
+router.get('/superadmin/support-tickets/:id/attachments/:attachmentId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const file = await getSupportTicketAttachmentAuthorized({
+      ticketId: req.params.id,
+      attachmentId: req.params.attachmentId,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+    });
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${file.fileName.replace(/"/g, '')}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(file.buffer);
+  } catch (error: any) {
+    return handleSuperAdminSupportTicketError(res, error, 'Failed to load ticket attachment.');
+  }
+});
+
+router.post('/superadmin/disputes/:id/notes', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await addDisputeInternalNote({
+      disputeId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      note: req.body?.note,
+    });
+    return res.json({
+      success: true,
+      message: 'Private investigation note saved.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to save internal note.');
+  }
+});
+
+router.post('/superadmin/disputes/:id/findings', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await addDisputeFinding({
+      disputeId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      summary: req.body?.summary,
+      visibility: req.body?.visibility,
+    });
+    return res.json({
+      success: true,
+      message: 'Investigation finding recorded.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to save investigation finding.');
+  }
+});
+
+router.post('/superadmin/disputes/:id/messages', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await addDisputeParticipantMessage({
+      disputeId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorName: req.user?.name,
+      actorEmail: req.user?.email,
+      body: req.body?.body ?? req.body?.message,
+      attachments: req.body?.attachments,
+    });
+    return res.json({
+      success: true,
+      message: 'Dispute message sent.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to send dispute message.');
+  }
+});
+
+router.put('/superadmin/disputes/:id/status', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await transitionDisputeStatus({
+      disputeId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      targetStatus: req.body?.status,
+      reason: req.body?.reason,
+      notes: req.body?.notes,
+      priority: req.body?.priority,
+      resolutionOutcome: req.body?.resolutionOutcome,
+    });
+    return res.json({
+      success: true,
+      message: `Dispute status updated to "${data.status}".`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to update dispute status.');
+  }
+});
+
+router.post('/superadmin/disputes/:id/refund', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await initiateDisputeRefund({
+      disputeId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      mode: req.body?.mode,
+      existingRefundId: req.body?.existingRefundId,
+      requestedAmount: req.body?.requestedAmount,
+      reason: req.body?.reason,
+      explanation: req.body?.explanation,
+    });
+    return res.json({
+      success: true,
+      message: data.linkedExisting
+        ? `Linked existing refund ${data.refund.refundReference} to dispute.`
+        : `Refund request ${data.refund.refundReference} queued for verified payout processing.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDisputeError(res, error, 'Failed to initiate dispute refund.');
+  }
+});
+
+function handleSuperAdminReturnError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof ReturnDisputeError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { details: error.details } : {}),
+    });
+  }
+  console.error(fallbackMessage, error?.message || error);
+  return res.status(500).json({ success: false, message: error?.message || fallbackMessage });
+}
+
+router.get('/superadmin/returns', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminReturnRequests({
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      status: req.query.status,
+      reason: req.query.reason,
+      priority: req.query.priority,
+      disputeOnly: req.query.disputeOnly,
+      q: req.query.q,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to load returns & disputes.');
+  }
+});
+
+router.get('/superadmin/returns/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getReturnRequestDetailAuthorized({
+      returnId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to load return request details.');
+  }
+});
+
+router.get(
+  '/superadmin/returns/:id/attachments/:attachmentId',
+  async (req: AuthRequest, res: Response) => {
+    if (!requireSuperAdminOnly(req, res)) return;
+    try {
+      const file = await getReturnAttachmentAuthorized({
+        returnId: req.params.id,
+        attachmentId: req.params.attachmentId,
+        actorId: String(req.user?._id || ''),
+        actorRole: String(req.user?.role || ''),
+      });
+      res.setHeader('Content-Type', file.mimeType);
+      res.setHeader('Content-Disposition', `inline; filename="${file.fileName.replace(/"/g, '')}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.send(file.buffer);
+    } catch (error: any) {
+      return handleSuperAdminReturnError(res, error, 'Failed to load return evidence attachment.');
+    }
+  }
+);
+
+router.post('/superadmin/returns/:id/intervene', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await superAdminInterveneReturnRequest({
+      returnId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action: req.body?.action,
+      priority: req.body?.priority,
+      assignedAdminId: req.body?.assignedAdminId,
+      note: req.body?.note,
+      message: req.body?.message,
+      outcome: req.body?.outcome,
+      reason: req.body?.reason,
+      approvedRefundAmount: req.body?.approvedRefundAmount,
+      executeRefund: Boolean(req.body?.executeRefund),
+      manualOfflineConfirmed: Boolean(req.body?.manualOfflineConfirmed),
+      manualRefundReference: req.body?.manualRefundReference,
+      retry: Boolean(req.body?.retry),
+      attachments: req.body?.attachments,
+    });
+    return res.json({
+      success: true,
+      message: 'Return & dispute intervention saved.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to apply return intervention.');
+  }
+});
+
+router.post('/superadmin/returns/:id/notes', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await superAdminInterveneReturnRequest({
+      returnId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action: 'add_internal_note',
+      note: req.body?.note,
+    });
+    return res.json({ success: true, message: 'Internal admin note recorded.', data });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to add internal note.');
+  }
+});
+
+router.post('/superadmin/returns/:id/resolve', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await superAdminInterveneReturnRequest({
+      returnId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action: 'resolve',
+      outcome: req.body?.outcome,
+      reason: req.body?.reason,
+      note: req.body?.note,
+      approvedRefundAmount: req.body?.approvedRefundAmount,
+      executeRefund: Boolean(req.body?.executeRefund),
+      manualOfflineConfirmed: Boolean(req.body?.manualOfflineConfirmed),
+      manualRefundReference: req.body?.manualRefundReference,
+      attachments: req.body?.attachments,
+    });
+    return res.json({ success: true, message: 'Return dispute resolution recorded.', data });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to record return resolution.');
+  }
+});
+
+router.post('/superadmin/returns/:id/execute-refund', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await superAdminInterveneReturnRequest({
+      returnId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action: 'execute_refund',
+      approvedRefundAmount: req.body?.approvedRefundAmount,
+      reason: req.body?.reason,
+      manualOfflineConfirmed: Boolean(req.body?.manualOfflineConfirmed),
+      manualRefundReference: req.body?.manualRefundReference,
+      retry: Boolean(req.body?.retry),
+    });
+    return res.json({ success: true, message: 'Verified refund execution updated.', data });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to execute return refund.');
+  }
+});
+
+router.post('/superadmin/returns/:id/sync-refund', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await superAdminInterveneReturnRequest({
+      returnId: req.params.id,
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action: 'sync_refund',
+    });
+    return res.json({ success: true, message: 'Return refund status synced with provider.', data });
+  } catch (error: any) {
+    return handleSuperAdminReturnError(res, error, 'Failed to sync return refund status.');
+  }
+});
+
+router.patch('/superadmin/returns/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PROTECTED_RETURN_INTEGRITY',
+    message:
+      'Direct mutation of return status, refund amounts, or payment settlements is prohibited. Use controlled workflow endpoints.',
+  });
+});
+
+router.delete('/superadmin/returns/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PRESERVE_RETURN_HISTORY',
+    message: 'Return requests cannot be deleted.',
+  });
+});
+
+// -------------------------------------------------------------
+// 1j. SuperAdmin Campaigns & Coupons Management
+// -------------------------------------------------------------
+function handleSuperAdminCampaignError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof CampaignError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  console.error(fallbackMessage, error?.message || error);
+  return res.status(500).json({ success: false, message: error?.message || fallbackMessage });
+}
+
+router.get('/superadmin/campaigns', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminCampaigns({
+      q: req.query.q,
+      status: req.query.status,
+      campaignType: req.query.campaignType,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to load campaigns.');
+  }
+});
+
+router.post('/superadmin/campaigns', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await createSuperAdminCampaign({
+      actorId: String(req.user?._id || ''),
+      actorName: req.user?.name,
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.status(201).json({
+      success: true,
+      message: `Campaign "${data.title}" created successfully.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to create campaign.');
+  }
+});
+
+router.get('/superadmin/campaigns/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSuperAdminCampaignDetail({ campaignId: String(req.params.id) });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to load campaign details.');
+  }
+});
+
+router.put('/superadmin/campaigns/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateSuperAdminCampaign({
+      campaignId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.json({ success: true, message: 'Campaign updated.', data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to update campaign.');
+  }
+});
+
+router.patch('/superadmin/campaigns/:id/status', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateSuperAdminCampaignStatus({
+      campaignId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      status: req.body?.status,
+      reason: req.body?.reason,
+      notifyOptedIn: Boolean(req.body?.notifyOptedIn),
+    });
+    return res.json({ success: true, message: `Campaign marked ${data.status}.`, data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to update campaign status.');
+  }
+});
+
+router.post('/superadmin/campaigns/:id/notify', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const campaign = await Campaign.findById(String(req.params.id));
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'Campaign not found.' });
+    }
+    const trigger =
+      req.body?.trigger === 'campaign_ending_soon'
+        ? 'campaign_ending_soon'
+        : 'campaign_launched';
+    const result = await dispatchPromotionalCampaignAlerts({
+      campaign,
+      trigger,
+      actorId: String(req.user?._id || ''),
+    });
+    if (trigger === 'campaign_ending_soon' && result.notifiedCount > 0) {
+      campaign.notifiedEndingSoonAt = new Date();
+      await campaign.save();
+    } else if (trigger === 'campaign_launched' && result.notifiedCount > 0) {
+      campaign.notifiedLaunchAt = new Date();
+      await campaign.save();
+    }
+    return res.json({
+      success: true,
+      message: `Sent campaign notification to ${result.notifiedCount} opted-in customer(s).`,
+      data: result,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to send campaign alerts.');
+  }
+});
+
+router.get('/superadmin/coupons', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminCoupons({
+      q: req.query.q,
+      ownershipType: req.query.ownershipType,
+      status: req.query.status,
+      campaignId: req.query.campaignId,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to load coupons.');
+  }
+});
+
+router.post('/superadmin/coupons/generate-code', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const code = await generateUniqueCouponCode({
+      prefix: req.body?.prefix || 'LH',
+      ownershipType: req.body?.ownershipType === 'campaign' ? 'campaign' : 'platform',
+    });
+    return res.json({ success: true, data: { couponCode: code } });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to generate code.');
+  }
+});
+
+router.post('/superadmin/coupons', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await createOrUpdateSuperAdminCoupon({
+      actorId: String(req.user?._id || ''),
+      actorName: req.user?.name,
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.status(201).json({
+      success: true,
+      message: `Coupon ${data.couponCode} created successfully.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to create coupon.');
+  }
+});
+
+router.put('/superadmin/coupons/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await createOrUpdateSuperAdminCoupon({
+      couponId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorName: req.user?.name,
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.json({ success: true, message: 'Coupon updated successfully.', data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to update coupon.');
+  }
+});
+
+router.patch('/superadmin/coupons/:id/suspend', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const action = ['suspend', 'unsuspend', 'activate', 'pause'].includes(String(req.body?.action))
+      ? (req.body.action as 'suspend' | 'unsuspend' | 'activate' | 'pause')
+      : 'suspend';
+    const data = await suspendOrToggleSuperAdminCoupon({
+      couponId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action,
+      reason: req.body?.reason,
+    });
+    return res.json({ success: true, message: `Coupon ${action} applied.`, data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to update coupon moderation state.');
+  }
+});
+
+router.get('/superadmin/coupons/:id/redemptions', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSuperAdminCouponRedemptionsAnonymized({
+      couponId: String(req.params.id),
+      actorRole: String(req.user?.role || ''),
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminCampaignError(res, error, 'Failed to load coupon redemptions.');
+  }
+});
+
+router.patch('/superadmin/disputes/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PROTECTED_DISPUTE_INTEGRITY',
+    message:
+      'Direct mutation of dispute order totals, commission, settlements, or bypass status updates is prohibited. Use controlled workflow endpoints.',
+  });
+});
+
+// -------------------------------------------------------------
+// 1i. SuperAdmin Delivery Settings Management
+// -------------------------------------------------------------
+function handleSuperAdminDeliveryError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminDeliveryError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { details: error.details } : {}),
+    });
+  }
+  if (error instanceof DeliveryZoneError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  console.error(fallbackMessage, error);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+}
+
+router.get('/superadmin/delivery/settings', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getPlatformDeliverySettingsOverview();
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to load platform delivery settings.');
+  }
+});
+
+router.put('/superadmin/delivery/settings', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateGlobalDeliverySettings({
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      body: req.body || {},
+    });
+    return res.json({
+      success: true,
+      message: 'Global delivery settings updated cleanly.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to update platform delivery settings.');
+  }
+});
+
+router.get('/superadmin/delivery/zones', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminDeliveryZones({
+      q: req.query.q,
+      scope: req.query.scope,
+      businessId: req.query.businessId,
+      zoneType: req.query.zoneType,
+      status: req.query.status,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to load delivery zones.');
+  }
+});
+
+router.post('/superadmin/delivery/zones', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await createSuperAdminDeliveryZone({
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      body: req.body || {},
+    });
+    return res.status(201).json({
+      success: true,
+      message: `Delivery zone "${data.name}" created.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to create delivery zone.');
+  }
+});
+
+router.put('/superadmin/delivery/zones/:zoneId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateSuperAdminDeliveryZone({
+      zoneId: String(req.params.zoneId),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      body: req.body || {},
+    });
+    return res.json({
+      success: true,
+      message: `Delivery zone "${data.name}" updated.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to update delivery zone.');
+  }
+});
+
+router.patch('/superadmin/delivery/zones/:zoneId/toggle', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await toggleSuperAdminDeliveryZone({
+      zoneId: String(req.params.zoneId),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      isActive: req.body?.isActive,
+      reason: req.body?.reason,
+    });
+    return res.json({
+      success: true,
+      message: `Delivery zone "${data.name}" is now ${data.isActive ? 'active' : 'inactive'}.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to toggle delivery zone.');
+  }
+});
+
+router.delete('/superadmin/delivery/zones/:zoneId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await deleteSuperAdminDeliveryZone({
+      zoneId: String(req.params.zoneId),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+    });
+    return res.json({
+      success: true,
+      message: 'Delivery zone deleted.',
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(res, error, 'Failed to delete delivery zone.');
+  }
+});
+
+router.get('/superadmin/delivery/merchants', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminMerchantDeliveryConfigs({
+      q: req.query.q,
+      deliveryAvailable: req.query.deliveryAvailable,
+      pickupAvailable: req.query.pickupAvailable,
+      thirdPartyEnabled: req.query.thirdPartyEnabled,
+      status: req.query.status,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(
+      res,
+      error,
+      'Failed to load merchant delivery configurations.'
+    );
+  }
+});
+
+router.put('/superadmin/delivery/merchants/:businessId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateSuperAdminMerchantDeliveryConfig({
+      businessId: String(req.params.businessId),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || 'superadmin'),
+      actorEmail: req.user?.email,
+      body: req.body || {},
+    });
+    return res.json({
+      success: true,
+      message: `Merchant delivery configuration updated for ${data.name}.`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminDeliveryError(
+      res,
+      error,
+      'Failed to update merchant delivery configuration.'
+    );
+  }
+});
+
+router.patch('/superadmin/delivery/orders/:orderId', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'PROTECTED_HISTORICAL_ORDER_DELIVERY_SNAPSHOT',
+    message:
+      'Delivery charges, zones, and fulfilment snapshots on existing orders are immutable and cannot be altered retroactively.',
+  });
+});
+
+// -------------------------------------------------------------
+// 1j. SuperAdmin Reports & Audit Logs
+// -------------------------------------------------------------
+function handleSuperAdminReportError(res: Response, error: any, fallbackMessage: string) {
+  if (error instanceof SuperAdminReportError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  if (error instanceof AuditLogServiceError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
+  }
+  console.error(fallbackMessage, error);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+}
+
+function buildReportFilterParams(req: AuthRequest) {
+  return {
+    range: req.query.range,
+    startDate: req.query.startDate,
+    endDate: req.query.endDate,
+    timezone: req.query.timezone,
+    businessId: req.query.businessId,
+    category: req.query.category,
+    productId: req.query.productId,
+    orderStatus: req.query.orderStatus,
+    paymentStatus: req.query.paymentStatus,
+    paymentMethod: req.query.paymentMethod,
+    granularity: req.query.granularity,
+    sort: req.query.sort,
+    page: req.query.page,
+    limit: req.query.limit,
+    section: req.query.section,
+  };
+}
+
+router.get('/superadmin/reports/overview', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSuperAdminReportsOverview(buildReportFilterParams(req));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to generate marketplace overview report.');
+  }
+});
+
+router.get('/superadmin/reports/sales', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSalesAndOrdersReport(buildReportFilterParams(req));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to generate sales and orders report.');
+  }
+});
+
+router.get('/superadmin/reports/financial', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getFinancialReport(buildReportFilterParams(req));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to generate financial report.');
+  }
+});
+
+router.get('/superadmin/reports/products', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getProductsAndInventoryReport(buildReportFilterParams(req));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to generate product and inventory report.');
+  }
+});
+
+router.get('/superadmin/reports/merchants', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getMerchantPerformanceReport(buildReportFilterParams(req));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to generate merchant performance report.');
+  }
+});
+
+router.get('/superadmin/reports/export', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const csv = await exportSuperAdminReportCsv(buildReportFilterParams(req));
+    const section = String(req.query.section || 'sales').replace(/[^a-zA-Z0-9_-]/g, '');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="localhub-superadmin-${section}-${new Date().toISOString().slice(0, 10)}.csv"`
+    );
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.status(200).send(csv);
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to export SuperAdmin report CSV.');
+  }
+});
+
+router.get('/superadmin/audit-logs', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listSuperAdminAuditLogs({
+      q: req.query.q,
+      action: req.query.action,
+      targetType: req.query.targetType,
+      actorId: req.query.actorId,
+      correlationId: req.query.correlationId,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      timezone: req.query.timezone,
+      sort: req.query.sort,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to load audit logs.');
+  }
+});
+
+router.get('/superadmin/audit-logs/export', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const csv = await exportAuditLogsCsv({
+      q: req.query.q,
+      action: req.query.action,
+      targetType: req.query.targetType,
+      actorId: req.query.actorId,
+      correlationId: req.query.correlationId,
+      range: req.query.range,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      timezone: req.query.timezone,
+      sort: req.query.sort,
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="localhub-audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`
+    );
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.status(200).send(csv);
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to export audit logs CSV.');
+  }
+});
+
+router.get('/superadmin/audit-logs/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getSuperAdminAuditLogDetail(String(req.params.id));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminReportError(res, error, 'Failed to load audit log event detail.');
+  }
+});
+
+router.patch('/superadmin/audit-logs/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'IMMUTABLE_AUDIT_LOG',
+    message: 'Audit log records are strictly append-only and cannot be modified.',
+  });
+});
+
+router.put('/superadmin/audit-logs/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'IMMUTABLE_AUDIT_LOG',
+    message: 'Audit log records are strictly append-only and cannot be replaced.',
+  });
+});
+
+router.delete('/superadmin/audit-logs/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'IMMUTABLE_AUDIT_LOG',
+    message: 'Audit log records are strictly append-only and cannot be deleted.',
+  });
 });
 
 // -------------------------------------------------------------
@@ -311,121 +3435,28 @@ router.get('/businesses/:id', async (req: AuthRequest, res: Response) => {
 router.put('/businesses/:id/status', async (req: AuthRequest, res: Response) => {
   try {
     const rawStatus = req.body?.status;
-    const reason = req.body?.reason;
     const normalizedStatus = rawStatus === 'approved' ? 'active' : rawStatus;
-    const allowedStatuses = [
-      'draft',
-      'pending',
-      'under_review',
-      'active',
-      'changes_requested',
-      'rejected',
-      'suspended',
-    ];
-
-    if (!allowedStatuses.includes(normalizedStatus)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Status must be draft, pending, under_review, active (approved), changes_requested, rejected, or suspended.',
-      });
-    }
-
-    // Require reason/feedback for rejection, suspension, or change requests
-    if (
-      ['suspended', 'rejected', 'changes_requested'].includes(normalizedStatus) &&
-      (!reason || typeof reason !== 'string' || reason.trim().length < 3)
-    ) {
-      const verb =
-        normalizedStatus === 'rejected'
-          ? 'reject'
-          : normalizedStatus === 'changes_requested'
-            ? 'request changes on'
-            : 'suspend';
-      return res.status(400).json({
-        success: false,
-        message: `Clear feedback or reason (at least 3 characters) is required to ${verb} an application.`,
-      });
-    }
-
-    const business = await Business.findById(req.params.id);
-    if (!business || business.isDeleted) {
-      return res.status(404).json({ success: false, message: 'Business not found.' });
-    }
-
-    const cleanReason = (reason || '').trim();
-    const adminIdentifier = req.user?.email || req.user?.name || 'Administrator';
-
-    business.status = normalizedStatus;
-    business.statusReason = cleanReason;
-    business.reviewedBy = adminIdentifier;
-    business.reviewedAt = new Date();
-    if (!business.statusAudit) {
-      business.statusAudit = [];
-    }
-    business.statusAudit.push({
-      status: normalizedStatus,
-      reason: cleanReason,
-      changedBy: adminIdentifier,
-      changedAt: new Date(),
-    });
-
-    await business.save();
-
-    // Promote customer applicant -> owner ONLY upon administrator approval
-    let promotedOwner = false;
-    if (normalizedStatus === 'active') {
-      const ownerAccount = await User.findById(business.owner);
-      if (ownerAccount && ownerAccount.role === 'customer') {
-        ownerAccount.role = 'owner';
-        await ownerAccount.save();
-        promotedOwner = true;
-      }
-    }
-
-    await recordAuditLog(req, `business.status.${normalizedStatus}`, 'business', String(business._id), {
-      businessName: business.name,
-      status: normalizedStatus,
-      reason: cleanReason,
-      promotedOwner,
-    });
-
-    // Send notification to applicant / store owner
-    let notificationTitle = 'Merchant Application Status Update';
-    let notificationMessage = `Your merchant application for "${business.name}" is now marked as ${normalizedStatus}.`;
-
-    if (normalizedStatus === 'under_review') {
-      notificationTitle = 'Application Under Review';
-      notificationMessage = `An administrator is reviewing your merchant application for "${business.name}".`;
-    } else if (normalizedStatus === 'active') {
-      notificationTitle = 'Merchant Application Approved!';
-      notificationMessage = `Congratulations! Your storefront "${business.name}" is approved and live on LocalHub.`;
-    } else if (normalizedStatus === 'changes_requested') {
-      notificationTitle = 'Action Required: Changes Requested';
-      notificationMessage = `Changes were requested for "${business.name}": ${cleanReason}`;
-    } else if (normalizedStatus === 'rejected') {
-      notificationTitle = 'Merchant Application Rejected';
-      notificationMessage = `Your merchant application for "${business.name}" was rejected. Reason: ${cleanReason}`;
-    } else if (normalizedStatus === 'suspended') {
-      notificationTitle = 'Storefront Suspended';
-      notificationMessage = `Your store "${business.name}" has been suspended. Reason: ${cleanReason}`;
-    }
-
-    await Notification.create({
-      user: business.owner,
-      title: notificationTitle,
-      message: notificationMessage,
-      type: 'message',
-      relatedId: business._id,
-      isRead: false,
+    const result = await moderateBusinessApplicationStatus({
+      businessId: req.params.id,
+      targetStatus: normalizedStatus,
+      reason: req.body?.reason,
+      remarks: req.body?.remarks,
+      auditStyle: 'legacy',
+      actor: {
+        _id: String(req.user!._id),
+        email: String(req.user!.email || ''),
+        role: String(req.user!.role),
+      },
     });
 
     return res.json({
       success: true,
-      message: `Business status updated to ${normalizedStatus}.`,
-      data: business,
+      message: `Business status updated to ${result.transition.newStatus}.`,
+      data: result.business,
+      notification: result.notification,
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return handleSuperAdminBusinessError(res, error, 'Failed to update business status.');
   }
 });
 
@@ -434,39 +3465,48 @@ router.put('/businesses/:id/status', async (req: AuthRequest, res: Response) => 
 // -------------------------------------------------------------
 router.get('/users', async (req: AuthRequest, res: Response) => {
   try {
-    const { q, role } = req.query;
-    let users = await User.find().sort({ createdAt: -1 });
+    const { q, role, status } = req.query;
+    const filter: Record<string, any> = {};
 
     if (role && role !== 'all') {
       if (role === 'owner') {
-        users = users.filter(u => u.role === 'owner' || u.role === 'business_owner');
+        filter.role = { $in: ['owner', 'business_owner'] };
       } else if (role === 'admin') {
-        users = users.filter(u => u.role === 'admin' || u.role === 'superadmin');
+        filter.role = { $in: ['admin', 'superadmin'] };
       } else {
-        users = users.filter(u => u.role === role);
+        filter.role = String(role);
       }
     }
 
-    if (q) {
-      const queryStr = String(q).toLowerCase().trim();
-      users = users.filter(u =>
-        (u.name || '').toLowerCase().includes(queryStr) ||
-        (u.email || '').toLowerCase().includes(queryStr) ||
-        (u.phone || '').toLowerCase().includes(queryStr)
-      );
+    if (status && status !== 'all') {
+      const normalized = normalizeManagedAccountStatus(status);
+      filter.status = normalized;
     }
 
-    const sanitized = users.map((u: any) => {
-      const obj = typeof u.toObject === 'function' ? u.toObject() : { ...u };
-      const { password, ...rest } = obj;
-      return rest;
-    });
+    if (q && String(q).trim()) {
+      const safeQ = String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.$or = [
+        { name: { $regex: safeQ, $options: 'i' } },
+        { email: { $regex: safeQ, $options: 'i' } },
+        { phone: { $regex: safeQ, $options: 'i' } },
+      ];
+    }
+
+    const users = await User.find(filter)
+      .select('-password -tokenVersion -passwordResetTokenHash -passwordResetExpiresAt')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const sanitized = users.map((u: any) => sanitizeUserAccount(u));
 
     return res.json({
       success: true,
       data: sanitized,
     });
   } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -535,20 +3575,22 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
       password: hashedPassword,
     });
 
-    const userObj = newUser.toObject();
-    delete userObj.password;
+    await recordAuditLog(req, 'user.create', 'user', String(newUser._id), {
+      email: newUser.email,
+      role: newUser.role,
+    });
 
     return res.status(201).json({
       success: true,
       message: 'User created successfully.',
-      data: userObj,
+      data: sanitizeUserAccount(newUser),
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Admin updates a user (role, name, phone)
+// Admin updates a user (role, name, phone, status) with session revocation & privilege guards
 router.put('/users/:id', async (req: AuthRequest, res: Response) => {
   try {
     const userToUpdate = await User.findById(req.params.id);
@@ -556,7 +3598,7 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    const { role, name, phone, status } = req.body;
+    const { role, name, phone, status, reason } = req.body || {};
 
     if (
       (isPrivilegedRole(userToUpdate.role) || (role && isPrivilegedRole(String(role)))) &&
@@ -568,44 +3610,33 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       });
     }
 
-    if (role !== undefined && !['customer', 'owner', 'business_owner', 'delivery_person', 'admin', 'superadmin'].includes(role)) {
+    const allowedRoles = ['customer', 'owner', 'business_owner', 'delivery_person', 'admin', 'superadmin'];
+    if (role !== undefined && !allowedRoles.includes(String(role))) {
       return res.status(400).json({ success: false, message: 'Invalid role specified.' });
     }
 
-    if (status !== undefined && !['active', 'suspended', 'disabled'].includes(status)) {
-      return res.status(400).json({ success: false, message: 'Invalid account status specified.' });
+    let normalizedStatus = undefined;
+    if (status !== undefined) {
+      normalizedStatus = normalizeManagedAccountStatus(status);
     }
 
-    if (status && status !== 'active' && String(req.params.id) === String(req.user!._id)) {
-      return res.status(400).json({ success: false, message: 'You cannot suspend or disable your own account.' });
-    }
+    await assertSafeAccountPrivilegeOrStatusChange({
+      targetUser: userToUpdate,
+      actorId: String(req.user!._id),
+      nextRole: role !== undefined ? String(role) : undefined,
+      nextStatus: normalizedStatus,
+    });
 
-    // Guard: Prevent demoting the last remaining superadmin or platform admin
-    if (role && userToUpdate.role === 'superadmin' && role !== 'superadmin') {
-      const superAdminCount = await User.countDocuments({ role: 'superadmin' });
-      if (superAdminCount <= 1) {
-        return res.status(400).json({
-          success: false,
-          message: 'Cannot revoke superadmin role. Platform requires at least one superadmin.',
-        });
-      }
-    }
+    const previousRole = userToUpdate.role;
+    const previousStatus = userToUpdate.status || 'active';
 
-    if (role && userToUpdate.role === 'admin' && !isPrivilegedRole(role)) {
-      const adminCount = await User.countDocuments({ role: { $in: ['admin', 'superadmin'] } });
-      if (adminCount <= 1) {
-        return res.status(400).json({
-          success: false,
-          message: 'Cannot revoke admin role. Platform requires at least one active administrator.',
-        });
-      }
-    }
-
-    if (role && ['customer', 'owner', 'business_owner', 'admin', 'superadmin'].includes(role)) {
+    if (role !== undefined && allowedRoles.includes(String(role))) {
       userToUpdate.role = role;
     }
-    if (status && ['active', 'suspended', 'disabled'].includes(status)) {
-      userToUpdate.status = status;
+    if (normalizedStatus !== undefined) {
+      userToUpdate.status = normalizedStatus;
+      userToUpdate.statusReason = typeof reason === 'string' ? reason.trim().slice(0, 300) : '';
+      userToUpdate.statusUpdatedAt = new Date();
     }
     if (name && typeof name === 'string' && name.trim().length >= 2) {
       userToUpdate.name = name.trim();
@@ -616,15 +3647,40 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
 
     await userToUpdate.save();
 
-    const sanitized = userToUpdate.toObject();
-    delete sanitized.password;
+    const shouldRevoke =
+      (normalizedStatus !== undefined && normalizedStatus !== 'active') ||
+      (role !== undefined && String(role) !== previousRole);
+
+    if (shouldRevoke) {
+      await revokeUserSessionsAndTokens(
+        String(userToUpdate._id),
+        normalizedStatus && normalizedStatus !== 'active'
+          ? `Account status changed to ${normalizedStatus}`
+          : `Role changed from ${previousRole} to ${userToUpdate.role}`
+      );
+    }
+
+    await recordAuditLog(req, 'user.update', 'user', String(userToUpdate._id), {
+      previousRole,
+      newRole: userToUpdate.role,
+      previousStatus,
+      newStatus: userToUpdate.status || 'active',
+      sessionsRevoked: shouldRevoke,
+    });
+
+    const freshUser = await User.findById(String(userToUpdate._id))
+      .select('-password -tokenVersion -passwordResetTokenHash -passwordResetExpiresAt')
+      .lean();
 
     return res.json({
       success: true,
       message: 'User account updated successfully.',
-      data: sanitized,
+      data: sanitizeUserAccount(freshUser),
     });
   } catch (error: any) {
+    if (error instanceof SuperAdminManagementError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -673,7 +3729,10 @@ router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
       }
     }
 
-    await User.findByIdAndDelete(req.params.id);
+    await Promise.all([
+      User.findByIdAndDelete(req.params.id),
+      RefreshToken.deleteMany({ user: String(req.params.id) }),
+    ]);
     await recordAuditLog(req, 'user.delete', 'user', String(req.params.id), {
       deletedEmail: targetUser.email,
       deletedRole: targetUser.role,
@@ -1422,7 +4481,8 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
       if (typeof supportEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail.trim())) {
         return res.status(400).json({ success: false, message: 'Please provide a valid support email address.' });
       }
-      updates.supportEmail = supportEmail.trim();
+      updates.supportEmail = supportEmail.trim().toLowerCase();
+      updates['documentConfig.platformSupportEmail'] = updates.supportEmail;
     }
     if (commissionEnabled !== undefined) {
       updates.commissionEnabled = Boolean(commissionEnabled);
@@ -1468,10 +4528,20 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
 
     const settings = await PlatformSetting.findOneAndUpdate(
       { key: 'global' },
-      { $set: updates, $setOnInsert: { key: 'global' } },
+      {
+        $set: {
+          ...updates,
+          updatedByEmail: req.user!.email || '',
+          updatedByRole: req.user!.role,
+          lastUpdatedAt: new Date(),
+        },
+        $inc: { settingsVersion: 1 },
+        $setOnInsert: { key: 'global' },
+      },
       { upsert: true, returnDocument: 'after' }
     );
 
+    invalidatePlatformSettingsCache();
     await recordAuditLog(req, 'platform_setting.update', 'platform_setting', 'global', updates);
 
     return res.json({
@@ -1484,6 +4554,117 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
   }
 });
 
+// SuperAdmin Comprehensive Platform Settings Endpoints
+router.get('/superadmin/settings', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const overview = await getSuperAdminPlatformSettingsOverview();
+    return res.json({ success: true, data: overview });
+  } catch (error: any) {
+    if (error instanceof PlatformSettingsServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to load platform settings.' });
+  }
+});
+
+router.patch('/superadmin/settings', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(400).json({
+    success: false,
+    code: 'SECTION_ENDPOINT_REQUIRED',
+    message:
+      'Bulk unsectioned PATCH updates are blocked to prevent mass assignment. Use PUT /api/admin/superadmin/settings/:section.',
+  });
+});
+
+router.put('/superadmin/settings/:section', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const overview = await updateSuperAdminPlatformSettingsSection(
+      req.params.section as PlatformSettingsSection,
+      req.body || {},
+      {
+        actorId: String(req.user!._id),
+        actorEmail: req.user!.email || '',
+        actorRole: req.user!.role,
+      }
+    );
+    return res.json({
+      success: true,
+      message: 'Platform settings section updated cleanly.',
+      data: overview,
+    });
+  } catch (error: any) {
+    if (error instanceof PlatformSettingsServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to update platform settings.' });
+  }
+});
+
+router.post('/superadmin/settings/reset', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const overview = await resetSuperAdminPlatformSettingsSection(
+      req.body?.section,
+      {
+        actorId: String(req.user!._id),
+        actorEmail: req.user!.email || '',
+        actorRole: req.user!.role,
+      },
+      typeof req.body?.reason === 'string' ? req.body.reason : ''
+    );
+    return res.json({
+      success: true,
+      message: 'Settings section reset to safe defaults.',
+      data: overview,
+    });
+  } catch (error: any) {
+    if (error instanceof PlatformSettingsServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to reset platform settings.' });
+  }
+});
+
+router.post('/superadmin/settings/test-email', async (req: AuthRequest, res: Response) => {
+  try {
+    if (!requireSuperAdminOnly(req, res)) return;
+    const result = await sendTestPlatformEmail(req.body?.recipientEmail, {
+      actorId: String(req.user!._id),
+      actorEmail: req.user!.email || '',
+      actorRole: req.user!.role,
+    });
+    return res.json({
+      success: true,
+      message: `Test notification email sent to ${result.recipientEmail}.`,
+      data: result,
+    });
+  } catch (error: any) {
+    if (error instanceof PlatformSettingsServiceError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error?.message || 'Failed to dispatch test email.' });
+  }
+});
+
 router.get('/audit-logs', async (req: AuthRequest, res: Response) => {
   try {
     if (!isSuperAdminRole(req.user!.role)) {
@@ -1493,15 +4674,41 @@ router.get('/audit-logs', async (req: AuthRequest, res: Response) => {
       });
     }
 
-    const logs = await AuditLog.find().sort({ createdAt: -1 }).limit(100);
-    return res.json({ success: true, data: logs });
+    const logs = await AuditLog.find().sort({ createdAt: -1 }).limit(100).lean();
+    return res.json({
+      success: true,
+      data: logs.map((l: any) => ({
+        ...l,
+        details: sanitizeAuditPayload(l.details || {}),
+        previousValue: sanitizeAuditPayload(l.previousValue),
+        newValue: sanitizeAuditPayload(l.newValue),
+      })),
+    });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
+router.patch('/audit-logs/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'IMMUTABLE_AUDIT_LOG',
+    message: 'Audit log records are strictly append-only and cannot be modified.',
+  });
+});
+
+router.delete('/audit-logs/:id', (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  return res.status(403).json({
+    success: false,
+    code: 'IMMUTABLE_AUDIT_LOG',
+    message: 'Audit log records are strictly append-only and cannot be deleted.',
+  });
+});
+
 // Admin Financial Commission & Settlement Governance
-router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Response) => {
+async function handleBusinessFinancialConfigUpdate(req: AuthRequest, res: Response) {
   try {
     const business = await Business.findById(req.params.id).select('+settlementConfig.linkedAccountId');
     if (!business || business.isDeleted) {
@@ -1638,7 +4845,9 @@ router.put('/businesses/:id/financial-config', async (req: AuthRequest, res: Res
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
-});
+}
+
+router.put('/businesses/:id/financial-config', handleBusinessFinancialConfigUpdate);
 
 router.get('/settlements/config', async (_req: AuthRequest, res: Response) => {
   try {

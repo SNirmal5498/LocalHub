@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.js';
 import { api } from '../services/api.js';
+import MessagingPreferencesCard from '../components/notifications/MessagingPreferencesCard.js';
 import { AddressType, UserAddress } from '../types/index.js';
 import { AddressFormCard } from '../components/common/AddressFormCard.js';
 import { formatAddressLines } from '../utils/addressValidation.js';
@@ -348,6 +349,9 @@ export const CustomerProfilePage: React.FC = () => {
           </button>
         </div>
       </form>
+
+      {/* SMS & WhatsApp Notification Preferences & Explicit Opt-In Consent */}
+      <MessagingPreferencesCard mode="customer" externalPhoneHint={phone} />
 
       {/* Saved Delivery Addresses Section */}
       <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 space-y-5 shadow-sm">

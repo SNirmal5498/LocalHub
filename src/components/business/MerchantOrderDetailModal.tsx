@@ -19,6 +19,8 @@ import {
 } from '../../utils/pickupDisplay.js';
 import { ImageWithFallback } from '../common/ImageWithFallback.js';
 import { OrderDocumentsPanel } from '../orders/OrderDocumentsPanel.js';
+import { OrderDisputesPanel } from '../orders/OrderDisputesPanel.js';
+import { OrderConversationPanel } from '../messaging/OrderConversationPanel.js';
 import {
   CancellationRefundReviewPanel,
   getCancellationStatusBadgeClasses,
@@ -39,6 +41,7 @@ import {
   Send,
   RotateCcw,
   ShieldCheck,
+  MessageSquare,
 } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { ThirdPartyDeliverySection } from '../orders/ThirdPartyDeliverySection.js';
@@ -739,6 +742,35 @@ export const MerchantOrderDetailModal: React.FC<MerchantOrderDetailModalProps> =
               orderNumber={order.orderNumber}
               paymentStatus={order.paymentStatus}
               refundCountHint={Array.isArray(order.refunds) ? order.refunds.length : 0}
+              viewerRole="merchant"
+            />
+
+            {/* Customer-Merchant Order Messaging */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5 text-amber-500" />
+                  Order Messages
+                </span>
+                <Link
+                  to={`/business/messages?orderId=${encodeURIComponent(order._id)}`}
+                  className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  Open Full Messages Inbox →
+                </Link>
+              </div>
+              <OrderConversationPanel
+                orderId={order._id}
+                orderNumber={order.orderNumber}
+                viewerRole="merchant"
+                compact
+              />
+            </div>
+
+            {/* Customer Disputes & Responses */}
+            <OrderDisputesPanel
+              orderId={order._id}
+              orderNumber={order.orderNumber}
               viewerRole="merchant"
             />
 

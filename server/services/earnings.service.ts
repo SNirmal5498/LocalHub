@@ -2483,7 +2483,7 @@ function makeLedgerNumber(prefix: string): string {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
-function buildNeutralFallbackConfig(settings: any): ResolvedCommissionRule {
+export function buildNeutralFallbackConfig(settings: any): ResolvedCommissionRule {
   const basis: CommissionCalculationBasis =
     settings?.commissionBasis === 'product_subtotal_after_discount' ||
     settings?.commissionBasis === 'subtotal_minus_discount_plus_tax'
@@ -3249,11 +3249,25 @@ export async function getAdminCommissionDashboard(filters: {
   const byMerchantMap = new Map<string, any>();
   const byDateMap = new Map<string, any>();
 
+  const activeSettlementByOrderId = new Map<string, { settlementId: string; status: string }>();
+  for (const s of settlements) {
+    const st = String((s as any).status || 'pending');
+    if (st === 'failed' || st === 'rejected' || st === 'reversed') continue;
+    for (const oid of (s as any).orderIds || []) {
+      activeSettlementByOrderId.set(String(oid), {
+        settlementId: String((s as any)._id),
+        status: st,
+      });
+    }
+  }
+
   let totalEligibleTransactionValuePaise = 0;
   let grossOrderVolumePaise = 0;
   let grossPlatformCommissionPaise = 0;
   let commissionAdjustmentsReversalsPaise = 0;
   let netPlatformCommissionPaise = 0;
+  let commissionSettledPaise = 0;
+  let commissionPendingSettlementPaise = 0;
   let totalRefundedPaise = 0;
   let totalMerchantNetEarningsPaise = 0;
   let unconfiguredOrPendingCount = 0;
@@ -3264,7 +3278,7 @@ export async function getAdminCommissionDashboard(filters: {
       const bizId = String(order.business || order.businessId || '');
       const bizDoc = bizMap.get(bizId);
       const fallbackRule = ruleByBizId.get(bizId) || neutralFallback;
-      const b = computeOrderEarningsBreakdown(order, fallbackRule);
+      const b = computeOrderEarningsBreakdown(order, fallbackRule, activeSettlementByOrderId);
 
       const grossOrdPaise = toPaise(b.grossEligibleSales);
       const eligiblePaise = toPaise(b.eligibleCommissionBase);
@@ -3273,12 +3287,18 @@ export async function getAdminCommissionDashboard(filters: {
       const netCommPaise = toPaise(b.platformCommission);
       const refundPaise = toPaise(b.refundAmount);
       const netMerchantPaise = toPaise(b.netMerchantEarnings);
+      const isOrderSettled = b.settlementStatus === 'completed';
 
       totalEligibleTransactionValuePaise += eligiblePaise;
       grossOrderVolumePaise += grossOrdPaise;
       grossPlatformCommissionPaise += grossCommPaise;
       commissionAdjustmentsReversalsPaise += revCommPaise;
       netPlatformCommissionPaise += netCommPaise;
+      if (isOrderSettled) {
+        commissionSettledPaise += netCommPaise;
+      } else {
+        commissionPendingSettlementPaise += netCommPaise;
+      }
       totalRefundedPaise += refundPaise;
       totalMerchantNetEarningsPaise += netMerchantPaise;
 
@@ -3297,6 +3317,8 @@ export async function getAdminCommissionDashboard(filters: {
         grossCommissionPaise: 0,
         commissionReversalsPaise: 0,
         netCommissionPaise: 0,
+        commissionSettledPaise: 0,
+        commissionPendingSettlementPaise: 0,
         refundedPaise: 0,
         merchantNetEarningsPaise: 0,
         settledPaidPaise: 0,
@@ -3308,6 +3330,11 @@ export async function getAdminCommissionDashboard(filters: {
       existingM.grossCommissionPaise += grossCommPaise;
       existingM.commissionReversalsPaise += revCommPaise;
       existingM.netCommissionPaise += netCommPaise;
+      if (isOrderSettled) {
+        existingM.commissionSettledPaise += netCommPaise;
+      } else {
+        existingM.commissionPendingSettlementPaise += netCommPaise;
+      }
       existingM.refundedPaise += refundPaise;
       existingM.merchantNetEarningsPaise += netMerchantPaise;
       byMerchantMap.set(bizId, existingM);
@@ -3367,6 +3394,8 @@ export async function getAdminCommissionDashboard(filters: {
       grossCommission: fromPaise(m.grossCommissionPaise),
       commissionReversals: fromPaise(m.commissionReversalsPaise),
       netCommission: fromPaise(m.netCommissionPaise),
+      commissionSettled: fromPaise(m.commissionSettledPaise),
+      commissionPendingSettlement: fromPaise(m.commissionPendingSettlementPaise),
       refundedAmount: fromPaise(m.refundedPaise),
       merchantNetEarnings: fromPaise(m.merchantNetEarningsPaise),
       settledPaidAmount: fromPaise(m.settledPaidPaise),
@@ -3401,6 +3430,8 @@ export async function getAdminCommissionDashboard(filters: {
       grossPlatformCommission: fromPaise(grossPlatformCommissionPaise),
       commissionAdjustmentsReversals: fromPaise(commissionAdjustmentsReversalsPaise),
       netPlatformCommissionEarned: fromPaise(netPlatformCommissionPaise),
+      commissionSettled: fromPaise(commissionSettledPaise),
+      commissionPendingSettlement: fromPaise(commissionPendingSettlementPaise),
       totalRefundedAmount: fromPaise(totalRefundedPaise),
       totalMerchantNetEarnings: fromPaise(totalMerchantNetEarningsPaise),
       settledPayoutTotal: fromPaise(settledPaidPaise),
@@ -4426,6 +4457,13 @@ export async function reconcileAdminSettlement(
   const outcome = ['processed', 'failed', 'reversed', 'processing'].includes(rawOutcome)
     ? (rawOutcome as 'processed' | 'failed' | 'reversed' | 'processing')
     : 'processed';
+
+  if (settlement.status === 'completed' && (outcome === 'failed' || outcome === 'processing')) {
+    throw new EarningsError(
+      409,
+      'Completed settlement records are immutable and cannot revert to failed or processing.'
+    );
+  }
 
   return applyVerifiedProviderSettlementOutcome({
     settlementId: String(settlement._id),

@@ -1,8 +1,21 @@
 import mongoose, { ClientSession } from 'mongoose';
-import { Category, Offer, OfferRedemption, Product } from '../db/db.js';
+import {
+  Business,
+  Campaign,
+  Category,
+  Offer,
+  OfferRedemption,
+  Order,
+  Product,
+  User,
+} from '../db/db.js';
+import { CouponOwnershipType, OfferScope } from '../models/Offer.js';
 import { formatCurrency, fromPaise, percentOfPaise, toPaise } from '../utils/currency.js';
+import { createSafeAuditLog } from './auditLog.service.js';
+import { createSafeOrderNotification } from './orderNotifications.service.js';
 import {
   computeOfferLifecycleStatus,
+  generateSafeCouponCodeCandidate,
   isOfferCurrentlyValid,
   isOfferExhausted,
   normalizeCouponCode,
@@ -11,11 +24,13 @@ import {
 
 export class OfferServiceError extends Error {
   statusCode: number;
+  code: string;
 
-  constructor(statusCode: number, message: string) {
+  constructor(statusCode: number, message: string, code = 'OFFER_ERROR') {
     super(message);
     this.name = 'OfferServiceError';
     this.statusCode = statusCode;
+    this.code = code;
   }
 }
 
@@ -29,11 +44,14 @@ export interface EvaluatedCartLine {
 export interface AppliedOfferSummary {
   offer: any;
   offerId: string;
+  ownershipType: CouponOwnershipType;
+  campaignId: string | null;
+  campaignTitle: string;
   title: string;
   couponCode: string;
   discountType: 'percentage' | 'fixed';
   discountValue: number;
-  scope: 'storewide' | 'products' | 'categories';
+  scope: OfferScope;
   eligibleSubtotal: number;
   subtotalBeforeDiscount: number;
   discount: number;
@@ -42,6 +60,9 @@ export interface AppliedOfferSummary {
     offerId: string;
     title: string;
     couponCode: string;
+    ownershipType: CouponOwnershipType;
+    campaignId: string | null;
+    campaignTitle: string;
     discountType: 'percentage' | 'fixed';
     discountValue: number;
     scope: string;
@@ -49,6 +70,70 @@ export interface AppliedOfferSummary {
     maximumDiscount: number | null;
     description: string;
   };
+}
+
+// Sliding-window validation rate limit to mitigate coupon-code brute-forcing
+const VALIDATE_WINDOW_MS = 60 * 1000;
+const MAX_VALIDATIONS_PER_WINDOW = 30;
+const validationBuckets = new Map<string, number[]>();
+
+export function clearCouponValidationRateLimitsForTesting(): void {
+  validationBuckets.clear();
+}
+
+export function enforceCouponValidationRateLimit(actorOrIpKey: string): void {
+  const key = String(actorOrIpKey || 'anon').slice(0, 140);
+  const now = Date.now();
+  const timestamps = (validationBuckets.get(key) || []).filter(
+    (ts) => now - ts < VALIDATE_WINDOW_MS
+  );
+  if (timestamps.length >= MAX_VALIDATIONS_PER_WINDOW) {
+    validationBuckets.set(key, timestamps);
+    throw new OfferServiceError(
+      429,
+      'Too many coupon validation requests. Please wait a minute before trying another code.',
+      'COUPON_VALIDATION_RATE_LIMIT'
+    );
+  }
+  timestamps.push(now);
+  validationBuckets.set(key, timestamps);
+}
+
+export async function generateUniqueCouponCode(params: {
+  prefix?: unknown;
+  ownershipType?: CouponOwnershipType;
+  businessId?: string | null;
+}): Promise<string> {
+  const cleanPrefix =
+    typeof params.prefix === 'string' && params.prefix.trim()
+      ? params.prefix.trim()
+      : params.ownershipType === 'campaign'
+        ? 'CMP'
+        : params.ownershipType === 'platform'
+          ? 'LH'
+          : 'SAVE';
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const candidate = generateSafeCouponCodeCandidate(cleanPrefix);
+    const conflict =
+      params.ownershipType === 'merchant' && params.businessId
+        ? await Offer.findOne({
+            business: String(params.businessId),
+            couponCode: candidate,
+            isActive: true,
+          })
+            .select('_id')
+            .lean()
+        : await Offer.findOne({
+            couponCode: candidate,
+            isActive: true,
+          })
+            .select('_id')
+            .lean();
+    if (!conflict) return candidate;
+  }
+
+  return `${cleanPrefix.slice(0, 6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
 }
 
 function slugifyCat(val: string): string {
@@ -59,14 +144,22 @@ function slugifyCat(val: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-export function resolveEffectiveOfferScope(offer: any): 'storewide' | 'products' | 'categories' {
+export function resolveEffectiveOfferScope(offer: any): OfferScope {
   if (offer?.scope === 'products') return 'products';
   if (offer?.scope === 'categories') return 'categories';
+  if (offer?.scope === 'businesses') return 'businesses';
+  if (offer?.scope === 'platform_wide') return 'platform_wide';
   if (Array.isArray(offer?.applicableProducts) && offer.applicableProducts.length > 0) {
     return 'products';
   }
   if (Array.isArray(offer?.applicableCategories) && offer.applicableCategories.length > 0) {
     return 'categories';
+  }
+  if (Array.isArray(offer?.applicableBusinesses) && offer.applicableBusinesses.length > 0) {
+    return 'businesses';
+  }
+  if (offer?.ownershipType === 'platform' || offer?.ownershipType === 'campaign') {
+    return 'platform_wide';
   }
   return 'storewide';
 }
@@ -82,31 +175,39 @@ export function computeOfferRuleDescription(offer: any): string {
       ? 'selected products'
       : scope === 'categories'
         ? 'selected categories'
-        : 'storewide order';
-  const minStr = Number(offer.minimumOrder || 0) > 0 ? ` above ${formatCurrency(Number(offer.minimumOrder))}` : '';
+        : scope === 'businesses'
+          ? 'selected stores'
+          : scope === 'platform_wide'
+            ? 'eligible stores platform-wide'
+            : 'storewide order';
+  const minStr =
+    Number(offer.minimumOrder || 0) > 0 ? ` above ${formatCurrency(Number(offer.minimumOrder))}` : '';
   const capStr =
     offer.maximumDiscount && Number(offer.maximumDiscount) > 0
       ? ` (max discount ${formatCurrency(Number(offer.maximumDiscount))})`
       : '';
-  return `${valueStr} on ${scopeStr}${minStr}${capStr}`;
+  const audienceBits: string[] = [];
+  if (offer.firstOrderOnly) audienceBits.push('First order only');
+  if (offer.newCustomerOnly) audienceBits.push('New customers');
+  const audienceStr = audienceBits.length > 0 ? ` • ${audienceBits.join(', ')}` : '';
+  return `${valueStr} on ${scopeStr}${minStr}${capStr}${audienceStr}`;
 }
 
 export function computeEligibleSubtotalForOffer(
   offer: any,
   lines: EvaluatedCartLine[],
   fallbackSubtotal: number
-): { eligibleSubtotal: number; hasEligibleItem: boolean; scope: 'storewide' | 'products' | 'categories' } {
+): { eligibleSubtotal: number; hasEligibleItem: boolean; scope: OfferScope } {
   const scope = resolveEffectiveOfferScope(offer);
   if (!lines || lines.length === 0) {
-    // Fallback mode when only aggregate subtotal is passed without line-item details
-    if (scope !== 'storewide') {
+    if (scope !== 'storewide' && scope !== 'platform_wide' && scope !== 'businesses') {
       return { eligibleSubtotal: 0, hasEligibleItem: false, scope };
     }
     const cleanFallback = fromPaise(Math.max(0, toPaise(fallbackSubtotal)));
     return { eligibleSubtotal: cleanFallback, hasEligibleItem: cleanFallback > 0, scope };
   }
 
-  if (scope === 'storewide') {
+  if (scope === 'storewide' || scope === 'platform_wide' || scope === 'businesses') {
     const sumPaise = lines.reduce((acc, l) => acc + toPaise(l.lineSubtotal), 0);
     return { eligibleSubtotal: fromPaise(sumPaise), hasEligibleItem: lines.length > 0, scope };
   }
@@ -117,7 +218,7 @@ export function computeEligibleSubtotalForOffer(
         String(id).trim()
       )
     );
-    const matching = lines.filter(l => targetIds.has(String(l.productId)));
+    const matching = lines.filter((l) => targetIds.has(String(l.productId)));
     const sumPaise = matching.reduce((acc, l) => acc + toPaise(l.lineSubtotal), 0);
     return { eligibleSubtotal: fromPaise(sumPaise), hasEligibleItem: matching.length > 0, scope };
   }
@@ -132,11 +233,15 @@ export function computeEligibleSubtotalForOffer(
     targetCatTokens.add(slugifyCat(clean));
   }
 
-  const matching = lines.filter(l => {
+  const matching = lines.filter((l) => {
     const cId = l.categoryId ? String(l.categoryId).trim().toLowerCase() : '';
     const cName = l.category ? String(l.category).trim().toLowerCase() : '';
     const cSlug = l.category ? slugifyCat(l.category) : '';
-    return (cId && targetCatTokens.has(cId)) || (cName && targetCatTokens.has(cName)) || (cSlug && targetCatTokens.has(cSlug));
+    return (
+      (cId && targetCatTokens.has(cId)) ||
+      (cName && targetCatTokens.has(cName)) ||
+      (cSlug && targetCatTokens.has(cSlug))
+    );
   });
   const sumPaise = matching.reduce((acc, l) => acc + toPaise(l.lineSubtotal), 0);
   return { eligibleSubtotal: fromPaise(sumPaise), hasEligibleItem: matching.length > 0, scope };
@@ -172,11 +277,54 @@ export function computeOfferDiscountAmount(params: {
 }
 
 export async function validateAndNormalizeOfferPayload(params: {
-  businessId: string;
+  businessId?: string | null;
+  ownershipType?: CouponOwnershipType;
+  campaignId?: string | null;
   payload: Record<string, any>;
   existingOffer?: any | null;
+  actorId?: string | null;
+  actorName?: string;
+  actorRole?: string;
 }) {
-  const { businessId, payload, existingOffer } = params;
+  const {
+    businessId = null,
+    ownershipType = params.existingOffer?.ownershipType || 'merchant',
+    payload,
+    existingOffer,
+  } = params;
+
+  if (!['merchant', 'platform', 'campaign'].includes(ownershipType)) {
+    throw new OfferServiceError(400, 'Invalid coupon ownership type.', 'INVALID_OWNERSHIP_TYPE');
+  }
+  if (ownershipType === 'merchant' && (!businessId || !String(businessId).trim())) {
+    throw new OfferServiceError(400, 'Valid businessId is required for merchant offers.', 'BUSINESS_REQUIRED');
+  }
+
+  let resolvedCampaignId: string | null =
+    ownershipType === 'campaign'
+      ? String(
+          params.campaignId ??
+            payload.campaignId ??
+            payload.campaign ??
+            existingOffer?.campaign ??
+            ''
+        ).trim() || null
+      : null;
+
+  let linkedCampaign: any = null;
+  if (ownershipType === 'campaign') {
+    if (!resolvedCampaignId) {
+      throw new OfferServiceError(
+        400,
+        'campaignId is required for campaign coupons.',
+        'CAMPAIGN_REQUIRED'
+      );
+    }
+    linkedCampaign = await Campaign.findById(resolvedCampaignId).lean();
+    if (!linkedCampaign) {
+      throw new OfferServiceError(404, 'Target campaign not found.', 'CAMPAIGN_NOT_FOUND');
+    }
+  }
 
   const titleRaw = payload.title !== undefined ? payload.title : existingOffer?.title;
   if (typeof titleRaw !== 'string' || !titleRaw.trim()) {
@@ -187,13 +335,15 @@ export async function validateAndNormalizeOfferPayload(params: {
     throw new OfferServiceError(400, 'Offer title cannot exceed 120 characters.');
   }
 
-  const descriptionRaw = payload.description !== undefined ? payload.description : existingOffer?.description || '';
+  const descriptionRaw =
+    payload.description !== undefined ? payload.description : existingOffer?.description || '';
   if (descriptionRaw !== null && typeof descriptionRaw !== 'string') {
     throw new OfferServiceError(400, 'Offer description must be text.');
   }
   const description = String(descriptionRaw || '').trim().slice(0, 500);
 
-  const discountType = payload.discountType !== undefined ? payload.discountType : existingOffer?.discountType;
+  const discountType =
+    payload.discountType !== undefined ? payload.discountType : existingOffer?.discountType;
   if (discountType !== 'percentage' && discountType !== 'fixed') {
     throw new OfferServiceError(400, 'Discount type must be "percentage" or "fixed".');
   }
@@ -213,18 +363,32 @@ export async function validateAndNormalizeOfferPayload(params: {
     try {
       couponCode = normalizeCouponCode(payload.couponCode);
     } catch (err: any) {
-      throw new OfferServiceError(400, err instanceof OfferValidationError ? err.message : 'Invalid coupon code.');
+      throw new OfferServiceError(
+        400,
+        err instanceof OfferValidationError ? err.message : 'Invalid coupon code.',
+        err instanceof OfferValidationError ? err.code : 'OFFER_ERROR'
+      );
     }
   }
+  if (ownershipType !== 'merchant' && !couponCode) {
+    throw new OfferServiceError(
+      400,
+      'A unique coupon code is required for platform and campaign coupons.',
+      'COUPON_CODE_REQUIRED'
+    );
+  }
 
-  const rawMin = payload.minimumOrder !== undefined ? payload.minimumOrder : existingOffer?.minimumOrder ?? 0;
+  const rawMin =
+    payload.minimumOrder !== undefined ? payload.minimumOrder : existingOffer?.minimumOrder ?? 0;
   const minimumOrder = rawMin === '' || rawMin === null ? 0 : Number(rawMin);
   if (!Number.isFinite(minimumOrder) || minimumOrder < 0) {
     throw new OfferServiceError(400, 'Minimum order value must be a non-negative number.');
   }
 
   const rawMaxCap =
-    payload.maximumDiscount !== undefined ? payload.maximumDiscount : existingOffer?.maximumDiscount ?? null;
+    payload.maximumDiscount !== undefined
+      ? payload.maximumDiscount
+      : existingOffer?.maximumDiscount ?? null;
   let maximumDiscount: number | null = null;
   if (rawMaxCap !== null && rawMaxCap !== undefined && String(rawMaxCap).trim() !== '') {
     const parsedCap = Number(rawMaxCap);
@@ -252,7 +416,9 @@ export async function validateAndNormalizeOfferPayload(params: {
   }
 
   const rawPerCust =
-    payload.perCustomerLimit !== undefined ? payload.perCustomerLimit : existingOffer?.perCustomerLimit ?? null;
+    payload.perCustomerLimit !== undefined
+      ? payload.perCustomerLimit
+      : existingOffer?.perCustomerLimit ?? null;
   let perCustomerLimit: number | null = null;
   if (rawPerCust !== null && rawPerCust !== undefined && String(rawPerCust).trim() !== '') {
     const parsedPerCust = Number(rawPerCust);
@@ -265,8 +431,14 @@ export async function validateAndNormalizeOfferPayload(params: {
     perCustomerLimit = parsedPerCust;
   }
 
-  const startRaw = payload.startDate !== undefined ? payload.startDate : existingOffer?.startDate;
-  const endRaw = payload.endDate !== undefined ? payload.endDate : existingOffer?.endDate;
+  const startRaw =
+    payload.startDate !== undefined
+      ? payload.startDate
+      : existingOffer?.startDate || linkedCampaign?.startDate;
+  const endRaw =
+    payload.endDate !== undefined
+      ? payload.endDate
+      : existingOffer?.endDate || linkedCampaign?.endDate;
   const startDate =
     startRaw && String(startRaw).trim() ? new Date(String(startRaw)) : new Date();
   const endDate =
@@ -281,10 +453,65 @@ export async function validateAndNormalizeOfferPayload(params: {
     throw new OfferServiceError(400, 'End date must be after start date.');
   }
 
-  let scope: 'storewide' | 'products' | 'categories' =
-    payload.scope !== undefined ? payload.scope : resolveEffectiveOfferScope(existingOffer || {});
-  if (scope !== 'storewide' && scope !== 'products' && scope !== 'categories') {
-    throw new OfferServiceError(400, 'Offer scope must be "storewide", "products", or "categories".');
+  const defaultScope: OfferScope = ownershipType === 'merchant' ? 'storewide' : 'platform_wide';
+  let scope: OfferScope =
+    payload.scope !== undefined
+      ? payload.scope
+      : existingOffer
+        ? resolveEffectiveOfferScope(existingOffer)
+        : defaultScope;
+
+  if (ownershipType === 'merchant') {
+    if (scope !== 'storewide' && scope !== 'products' && scope !== 'categories') {
+      throw new OfferServiceError(
+        400,
+        'Merchant offer scope must be "storewide", "products", or "categories".'
+      );
+    }
+  } else if (
+    !['platform_wide', 'businesses', 'categories', 'products', 'storewide'].includes(scope)
+  ) {
+    throw new OfferServiceError(
+      400,
+      'Scope must be "platform_wide", "businesses", "categories", or "products".'
+    );
+  }
+  if (ownershipType !== 'merchant' && scope === 'storewide') {
+    scope = 'platform_wide';
+  }
+
+  let applicableBusinesses: string[] = [];
+  if (
+    ownershipType !== 'merchant' &&
+    (scope === 'businesses' ||
+      (Array.isArray(payload.applicableBusinesses) && payload.applicableBusinesses.length > 0))
+  ) {
+    const rawBizIds =
+      payload.applicableBusinesses !== undefined
+        ? payload.applicableBusinesses
+        : existingOffer?.applicableBusinesses || [];
+    if (!Array.isArray(rawBizIds)) {
+      throw new OfferServiceError(400, 'applicableBusinesses must be an array.');
+    }
+    const cleanBizIds = Array.from(
+      new Set(rawBizIds.map((id: any) => String(id || '').trim()).filter(Boolean))
+    );
+    if (scope === 'businesses' && cleanBizIds.length === 0) {
+      throw new OfferServiceError(
+        400,
+        'Select at least one business for a business-specific coupon.'
+      );
+    }
+    if (cleanBizIds.length > 0) {
+      const validBizCount = await Business.countDocuments({
+        _id: { $in: cleanBizIds },
+        isDeleted: { $ne: true },
+      });
+      if (validBizCount !== cleanBizIds.length) {
+        throw new OfferServiceError(400, 'One or more selected businesses do not exist.');
+      }
+    }
+    applicableBusinesses = cleanBizIds;
   }
 
   let applicableProducts: string[] = [];
@@ -304,13 +531,15 @@ export async function validateAndNormalizeOfferPayload(params: {
     }
     const ownedCount = await Product.countDocuments({
       _id: { $in: cleanIds },
-      business: businessId,
+      ...(ownershipType === 'merchant' && businessId ? { business: String(businessId) } : {}),
       isDeleted: { $ne: true },
     });
     if (ownedCount !== cleanIds.length) {
       throw new OfferServiceError(
         400,
-        'All selected applicable products must belong to your active catalog for this business.'
+        ownershipType === 'merchant'
+          ? 'All selected applicable products must belong to your active catalog for this business.'
+          : 'One or more selected applicable products do not exist.'
       );
     }
     applicableProducts = cleanIds;
@@ -331,7 +560,6 @@ export async function validateAndNormalizeOfferPayload(params: {
     if (cleanCats.length === 0) {
       throw new OfferServiceError(400, 'Select at least one category for a category-specific offer.');
     }
-    // Validate category IDs/names against existing categories or products in this business
     const allCats = await Category.find().select('_id name slug').lean();
     const validCatTokens = new Set<string>();
     for (const c of allCats) {
@@ -339,20 +567,57 @@ export async function validateAndNormalizeOfferPayload(params: {
       validCatTokens.add(String(c.name).trim().toLowerCase());
       validCatTokens.add(slugifyCat(c.name));
     }
-    const bizProdCats = await Product.distinct('category', { business: businessId, isDeleted: { $ne: true } });
-    for (const bc of bizProdCats) {
-      if (bc) {
-        validCatTokens.add(String(bc).trim().toLowerCase());
-        validCatTokens.add(slugifyCat(String(bc)));
+    if (ownershipType === 'merchant' && businessId) {
+      const bizProdCats = await Product.distinct('category', {
+        business: String(businessId),
+        isDeleted: { $ne: true },
+      });
+      for (const bc of bizProdCats) {
+        if (bc) {
+          validCatTokens.add(String(bc).trim().toLowerCase());
+          validCatTokens.add(slugifyCat(String(bc)));
+        }
       }
     }
     for (const catTarget of cleanCats) {
-      if (!validCatTokens.has(catTarget.toLowerCase()) && !validCatTokens.has(slugifyCat(catTarget))) {
+      if (
+        !validCatTokens.has(catTarget.toLowerCase()) &&
+        !validCatTokens.has(slugifyCat(catTarget))
+      ) {
         throw new OfferServiceError(400, `Category "${catTarget}" is invalid or not found.`);
       }
     }
     applicableCategories = cleanCats;
   }
+
+  const firstOrderOnly =
+    payload.firstOrderOnly !== undefined
+      ? Boolean(payload.firstOrderOnly)
+      : Boolean(existingOffer?.firstOrderOnly ?? linkedCampaign?.firstOrderOnly ?? false);
+
+  const newCustomerOnly =
+    payload.newCustomerOnly !== undefined
+      ? Boolean(payload.newCustomerOnly)
+      : Boolean(existingOffer?.newCustomerOnly ?? linkedCampaign?.newCustomerOnly ?? false);
+
+  const rawNewCustDays =
+    payload.newCustomerWindowDays !== undefined
+      ? Number(payload.newCustomerWindowDays)
+      : Number(existingOffer?.newCustomerWindowDays ?? linkedCampaign?.newCustomerWindowDays ?? 30);
+  const newCustomerWindowDays =
+    Number.isInteger(rawNewCustDays) && rawNewCustDays >= 1 && rawNewCustDays <= 365
+      ? rawNewCustDays
+      : 30;
+
+  const restoreOnCancel =
+    payload.restoreOnCancel !== undefined
+      ? Boolean(payload.restoreOnCancel)
+      : Boolean(existingOffer?.restoreOnCancel ?? false);
+
+  const restoreOnFullRefund =
+    payload.restoreOnFullRefund !== undefined
+      ? Boolean(payload.restoreOnFullRefund)
+      : Boolean(existingOffer?.restoreOnFullRefund ?? false);
 
   const isActive =
     typeof payload.isActive === 'boolean'
@@ -362,23 +627,39 @@ export async function validateAndNormalizeOfferPayload(params: {
         : true;
 
   if (isActive && couponCode) {
-    const duplicate = await Offer.findOne({
-      business: businessId,
-      couponCode,
-      isActive: true,
-      ...(existingOffer ? { _id: { $ne: String(existingOffer._id) } } : {}),
-    })
-      .select('_id title')
-      .lean();
+    const duplicate =
+      ownershipType === 'merchant'
+        ? await Offer.findOne({
+            business: String(businessId),
+            couponCode,
+            isActive: true,
+            ...(existingOffer ? { _id: { $ne: String(existingOffer._id) } } : {}),
+          })
+            .select('_id title')
+            .lean()
+        : await Offer.findOne({
+            ownershipType: { $in: ['platform', 'campaign'] },
+            couponCode,
+            isActive: true,
+            ...(existingOffer ? { _id: { $ne: String(existingOffer._id) } } : {}),
+          })
+            .select('_id title')
+            .lean();
+
     if (duplicate) {
       throw new OfferServiceError(
         400,
-        `Active coupon code "${couponCode}" is already used by offer "${duplicate.title}" in this store.`
+        ownershipType === 'merchant'
+          ? `Active coupon code "${couponCode}" is already used by offer "${duplicate.title}" in this store.`
+          : `Active coupon code "${couponCode}" is already used by platform/campaign offer "${duplicate.title}".`
       );
     }
   }
 
   return {
+    ownershipType,
+    business: ownershipType === 'merchant' ? String(businessId) : null,
+    campaign: resolvedCampaignId,
     title,
     description,
     discountType,
@@ -391,15 +672,30 @@ export async function validateAndNormalizeOfferPayload(params: {
     maximumDiscount,
     usageLimit,
     perCustomerLimit,
+    applicableBusinesses,
     applicableProducts,
     applicableCategories,
+    firstOrderOnly,
+    newCustomerOnly,
+    newCustomerWindowDays,
+    restoreOnCancel,
+    restoreOnFullRefund,
     isActive,
+    ...(params.actorId && !existingOffer
+      ? {
+          createdBy: String(params.actorId),
+          createdByName: String(params.actorName || ''),
+          createdByRole: String(params.actorRole || ''),
+        }
+      : {}),
+    ...(params.actorId ? { updatedBy: String(params.actorId) } : {}),
   };
 }
 
 /**
- * Backend Single Source of Truth for Offer & Coupon calculation.
+ * Backend Single Source of Truth for Offer, Platform Coupon, & Campaign Coupon calculation.
  * Never trusts client-supplied discounts or subtotals when line items exist.
+ * Enforces single coupon/promotion non-stacking, ownership/campaign checks, first-order & customer limits.
  */
 export async function evaluateOfferForCart(params: {
   businessId: string;
@@ -422,6 +718,13 @@ export async function evaluateOfferForCart(params: {
     params.couponCode !== null &&
     typeof params.couponCode !== 'string'
   ) {
+    if (Array.isArray(params.couponCode)) {
+      throw new OfferServiceError(
+        400,
+        'Only one coupon code may be applied per order. Coupon stacking is not permitted.',
+        'COUPON_STACKING_NOT_ALLOWED'
+      );
+    }
     throw new OfferServiceError(400, 'Coupon code must be text.');
   }
   const hasCouponInput =
@@ -432,17 +735,43 @@ export async function evaluateOfferForCart(params: {
     try {
       normalizedCode = normalizeCouponCode(params.couponCode);
     } catch (err: any) {
-      throw new OfferServiceError(400, err instanceof OfferValidationError ? err.message : 'Invalid coupon code.');
+      throw new OfferServiceError(
+        400,
+        err instanceof OfferValidationError ? err.message : 'Invalid coupon code.',
+        err instanceof OfferValidationError ? err.code : 'OFFER_ERROR'
+      );
     }
 
-    const offerQuery = Offer.findOne({
+    // 1. Check store-owned coupon first
+    const merchQuery = Offer.findOne({
       business: businessId,
       couponCode: normalizedCode,
     }).sort({ isActive: -1, updatedAt: -1 });
-    const offer = session ? await offerQuery.session(session) : await offerQuery;
+    let offer = session ? await merchQuery.session(session) : await merchQuery;
+
+    // 2. If not a merchant coupon for this business, check platform or campaign coupons
+    if (!offer) {
+      const globalQuery = Offer.findOne({
+        ownershipType: { $in: ['platform', 'campaign'] },
+        couponCode: normalizedCode,
+      }).sort({ isActive: -1, updatedAt: -1 });
+      offer = session ? await globalQuery.session(session) : await globalQuery;
+    }
 
     if (!offer) {
-      throw new OfferServiceError(404, `Coupon code "${normalizedCode}" is not valid for this store.`);
+      throw new OfferServiceError(
+        404,
+        `Coupon code "${normalizedCode}" is not valid for this store.`
+      );
+    }
+
+    const ownershipType: CouponOwnershipType = offer.ownershipType || 'merchant';
+    if (offer.isSuspendedByAdmin) {
+      throw new OfferServiceError(
+        400,
+        `Coupon "${normalizedCode}" has been suspended by platform administration.`,
+        'COUPON_SUSPENDED'
+      );
     }
 
     if (!offer.isActive) {
@@ -460,14 +789,123 @@ export async function evaluateOfferForCart(params: {
       throw new OfferServiceError(400, `Coupon "${normalizedCode}" has expired.`);
     }
 
+    // Check campaign status & campaign-level targeting if campaign coupon
+    let campaignDoc: any = null;
+    if (ownershipType === 'campaign' || offer.campaign) {
+      const cmpQ = Campaign.findById(String(offer.campaign || ''));
+      campaignDoc = session ? await cmpQ.session(session).lean() : await cmpQ.lean();
+      if (!campaignDoc) {
+        throw new OfferServiceError(400, `Campaign for coupon "${normalizedCode}" is no longer available.`);
+      }
+      if (campaignDoc.status !== 'active') {
+        throw new OfferServiceError(
+          400,
+          `Campaign "${campaignDoc.title}" is currently ${campaignDoc.status}.`
+        );
+      }
+      if (campaignDoc.startDate && new Date(campaignDoc.startDate) > now) {
+        throw new OfferServiceError(
+          400,
+          `Campaign "${campaignDoc.title}" has not started yet.`
+        );
+      }
+      if (campaignDoc.endDate && new Date(campaignDoc.endDate) < now) {
+        throw new OfferServiceError(400, `Campaign "${campaignDoc.title}" has ended.`);
+      }
+      if (
+        Array.isArray(campaignDoc.applicableBusinesses) &&
+        campaignDoc.applicableBusinesses.length > 0 &&
+        !campaignDoc.applicableBusinesses.map(String).includes(String(businessId))
+      ) {
+        throw new OfferServiceError(
+          400,
+          `Coupon "${normalizedCode}" (${campaignDoc.title}) is not eligible for this store.`
+        );
+      }
+    }
+
+    // Enforce business targeting for platform / campaign coupons
+    if (
+      ownershipType !== 'merchant' &&
+      Array.isArray(offer.applicableBusinesses) &&
+      offer.applicableBusinesses.length > 0 &&
+      !offer.applicableBusinesses.map(String).includes(String(businessId))
+    ) {
+      throw new OfferServiceError(
+        400,
+        `Coupon "${normalizedCode}" does not apply to this business.`
+      );
+    }
+
     if (isOfferExhausted(offer)) {
-      throw new OfferServiceError(400, `Coupon "${normalizedCode}" has reached its maximum redemption limit.`);
+      throw new OfferServiceError(
+        400,
+        `Coupon "${normalizedCode}" has reached its maximum redemption limit.`
+      );
+    }
+
+    const effectiveFirstOrderOnly = Boolean(
+      offer.firstOrderOnly || campaignDoc?.firstOrderOnly
+    );
+    const effectiveNewCustomerOnly = Boolean(
+      offer.newCustomerOnly || campaignDoc?.newCustomerOnly
+    );
+
+    if ((effectiveFirstOrderOnly || effectiveNewCustomerOnly) && !customerId) {
+      throw new OfferServiceError(
+        401,
+        `Please sign in to apply "${normalizedCode}" (${effectiveFirstOrderOnly ? 'first-order' : 'new-customer'} offer).`,
+        'AUTH_REQUIRED_FOR_COUPON'
+      );
+    }
+
+    if (customerId && (effectiveFirstOrderOnly || effectiveNewCustomerOnly)) {
+      const priorOrdersQuery = Order.countDocuments({
+        customer: customerId,
+        orderStatus: { $nin: ['Cancelled', 'Rejected'] },
+      });
+      const priorOrderCount = session
+        ? await priorOrdersQuery.session(session)
+        : await priorOrdersQuery;
+
+      if (effectiveFirstOrderOnly && priorOrderCount > 0) {
+        throw new OfferServiceError(
+          400,
+          `Coupon "${normalizedCode}" is strictly valid only on a customer's first order.`,
+          'FIRST_ORDER_ONLY'
+        );
+      }
+      if (effectiveNewCustomerOnly) {
+        if (priorOrderCount > 0) {
+          throw new OfferServiceError(
+            400,
+            `Coupon "${normalizedCode}" is reserved for new customers with no previous orders.`,
+            'NEW_CUSTOMER_ONLY'
+          );
+        }
+        const userQ = User.findById(customerId).select('createdAt');
+        const userDoc: any = session ? await userQ.session(session).lean() : await userQ.lean();
+        const maxDays = Number(
+          offer.newCustomerWindowDays || campaignDoc?.newCustomerWindowDays || 30
+        );
+        if (
+          userDoc?.createdAt &&
+          Date.now() - new Date(userDoc.createdAt).getTime() > maxDays * 86_400_000
+        ) {
+          throw new OfferServiceError(
+            400,
+            `Coupon "${normalizedCode}" applies only to new customer accounts registered within the last ${maxDays} days.`,
+            'NEW_CUSTOMER_WINDOW_EXPIRED'
+          );
+        }
+      }
     }
 
     if (offer.perCustomerLimit && offer.perCustomerLimit > 0 && customerId) {
       const custCountQuery = OfferRedemption.countDocuments({
         offer: String(offer._id),
         customer: customerId,
+        status: { $ne: 'restored' },
       });
       const usedByCust = session ? await custCountQuery.session(session) : await custCountQuery;
       if (usedByCust >= offer.perCustomerLimit) {
@@ -507,13 +945,22 @@ export async function evaluateOfferForCart(params: {
     });
 
     if (discount <= 0) {
-      throw new OfferServiceError(400, `Coupon "${normalizedCode}" yields no discount on your current cart.`);
+      throw new OfferServiceError(
+        400,
+        `Coupon "${normalizedCode}" yields no discount on your current cart.`
+      );
     }
 
     const finalTotal = fromPaise(Math.max(0, totalSubtotalPaise - toPaise(discount)));
+    const campaignId = campaignDoc ? String(campaignDoc._id) : offer.campaign ? String(offer.campaign) : null;
+    const campaignTitle = campaignDoc ? String(campaignDoc.title) : '';
+
     return {
       offer,
       offerId: String(offer._id),
+      ownershipType,
+      campaignId,
+      campaignTitle,
       title: offer.title,
       couponCode: offer.couponCode || normalizedCode,
       discountType: offer.discountType,
@@ -527,6 +974,9 @@ export async function evaluateOfferForCart(params: {
         offerId: String(offer._id),
         title: offer.title,
         couponCode: offer.couponCode || normalizedCode,
+        ownershipType,
+        campaignId,
+        campaignTitle,
         discountType: offer.discountType,
         discountValue: Number(offer.discountValue),
         scope,
@@ -537,10 +987,12 @@ export async function evaluateOfferForCart(params: {
     };
   }
 
-  // No coupon code supplied: check active automatic promotions (empty couponCode) and apply single best non-stacking offer
+  // Automatic promotions (empty couponCode) strictly scoped to active store offers (non-stacking best offer)
   const autoQuery = Offer.find({
     business: businessId,
+    ownershipType: 'merchant',
     isActive: true,
+    isSuspendedByAdmin: { $ne: true },
     $or: [{ couponCode: '' }, { couponCode: null }, { couponCode: { $exists: false } }],
   });
   const candidates = session ? await autoQuery.session(session) : await autoQuery;
@@ -549,6 +1001,15 @@ export async function evaluateOfferForCart(params: {
   for (const offer of candidates) {
     if (!isOfferCurrentlyValid(offer, now)) continue;
     if (offer.minimumOrder && totalSubtotal < offer.minimumOrder) continue;
+
+    if (offer.firstOrderOnly && customerId) {
+      const priorQ = Order.countDocuments({
+        customer: customerId,
+        orderStatus: { $nin: ['Cancelled', 'Rejected'] },
+      });
+      const priorCnt = session ? await priorQ.session(session) : await priorQ;
+      if (priorCnt > 0) continue;
+    }
 
     const { eligibleSubtotal, hasEligibleItem, scope } = computeEligibleSubtotalForOffer(
       offer,
@@ -561,6 +1022,7 @@ export async function evaluateOfferForCart(params: {
       const custCountQ = OfferRedemption.countDocuments({
         offer: String(offer._id),
         customer: customerId,
+        status: { $ne: 'restored' },
       });
       const usedByCust = session ? await custCountQ.session(session) : await custCountQ;
       if (usedByCust >= offer.perCustomerLimit) continue;
@@ -578,6 +1040,9 @@ export async function evaluateOfferForCart(params: {
       best = {
         offer,
         offerId: String(offer._id),
+        ownershipType: 'merchant',
+        campaignId: null,
+        campaignTitle: '',
         title: offer.title,
         couponCode: '',
         discountType: offer.discountType,
@@ -591,6 +1056,9 @@ export async function evaluateOfferForCart(params: {
           offerId: String(offer._id),
           title: offer.title,
           couponCode: '',
+          ownershipType: 'merchant',
+          campaignId: null,
+          campaignTitle: '',
           discountType: offer.discountType,
           discountValue: Number(offer.discountValue),
           scope,
@@ -622,12 +1090,18 @@ export async function reserveOfferRedemption(params: {
 }): Promise<ReservedOfferRedemption> {
   const { evaluation, businessId, customerId, customerName, orderId, orderNumber, session } = params;
 
+  const ownershipFilter =
+    evaluation.ownershipType === 'merchant'
+      ? { business: businessId }
+      : { ownershipType: { $in: ['platform', 'campaign'] } };
+
   // Atomically increment offer usage count strictly under global usageLimit
   const updatedOffer = await Offer.findOneAndUpdate(
     {
       _id: evaluation.offerId,
-      business: businessId,
+      ...ownershipFilter,
       isActive: true,
+      isSuspendedByAdmin: { $ne: true },
       $or: [
         { usageLimit: null },
         { usageLimit: { $exists: false } },
@@ -655,6 +1129,7 @@ export async function reserveOfferRedemption(params: {
     const countQuery = OfferRedemption.countDocuments({
       offer: evaluation.offerId,
       customer: customerId,
+      status: { $ne: 'restored' },
     });
     const usedByCust = session ? await countQuery.session(session) : await countQuery;
     if (usedByCust >= updatedOffer.perCustomerLimit) {
@@ -678,6 +1153,8 @@ export async function reserveOfferRedemption(params: {
         {
           _id: redemptionId,
           offer: evaluation.offerId,
+          ownershipType: evaluation.ownershipType || 'merchant',
+          campaign: evaluation.campaignId || null,
           business: businessId,
           customer: customerId,
           customerName,
@@ -691,12 +1168,13 @@ export async function reserveOfferRedemption(params: {
           subtotalBeforeDiscount: evaluation.subtotalBeforeDiscount,
           finalTotal: evaluation.finalTotal,
           slotIndex,
+          status: 'active',
         },
       ],
       session ? { session } : {}
     );
   } catch (err: any) {
-    // Compensate usedCount decrement if per-customer unique slot collided concurrently
+    // Compensate usedCount decrement if per-customer slot or order uniqueness collided concurrently
     await Offer.findByIdAndUpdate(
       evaluation.offerId,
       { $inc: { usedCount: -1, totalDiscountGiven: -evaluation.discount } },
@@ -705,7 +1183,7 @@ export async function reserveOfferRedemption(params: {
     if (err?.code === 11000) {
       throw new OfferServiceError(
         400,
-        `You have already reached the per-customer limit for "${evaluation.title}".`
+        `You have already reached the per-customer limit or redeemed "${evaluation.title}" for this order.`
       );
     }
     throw err;
@@ -735,16 +1213,135 @@ export async function rollbackReservedOfferRedemption(reservation: ReservedOffer
   }
 }
 
+/**
+ * Controlled Coupon Restoration Policy:
+ * Never restores coupons automatically unless explicitly permitted by the Offer rule
+ * (`restoreOnCancel` for cancelled/rejected orders, or `restoreOnFullRefund` for full verified refunds).
+ * Guarantees idempotent once-only restoration even under concurrent cancellation/refund triggers.
+ */
+export async function restoreCouponForOrderIfPermitted(params: {
+  order: any;
+  trigger: 'cancelled' | 'rejected' | 'full_refund';
+  actorId?: string;
+  actorRole?: string;
+  reason?: string;
+}): Promise<{ restored: boolean; skippedReason?: string }> {
+  const { order, trigger } = params;
+  if (!order || !order._id) {
+    return { restored: false, skippedReason: 'NO_ORDER' };
+  }
+
+  const redemption = await OfferRedemption.findOne({
+    order: String(order._id),
+    status: { $ne: 'restored' },
+  });
+  if (!redemption) {
+    return { restored: false, skippedReason: 'NO_ACTIVE_REDEMPTION' };
+  }
+
+  const offer = await Offer.findById(redemption.offer);
+  if (!offer) {
+    return { restored: false, skippedReason: 'OFFER_NOT_FOUND' };
+  }
+
+  const isPermitted =
+    trigger === 'full_refund'
+      ? Boolean(offer.restoreOnFullRefund)
+      : Boolean(offer.restoreOnCancel);
+
+  if (!isPermitted) {
+    return { restored: false, skippedReason: 'POLICY_DOES_NOT_RESTORE' };
+  }
+
+  const now = new Date();
+  const reasonText =
+    (params.reason && String(params.reason).trim()) ||
+    `Coupon restored on ${trigger.replace('_', ' ')} per offer policy`;
+
+  // Atomic CAS claim on OfferRedemption status so duplicate calls never double-decrement usedCount
+  const claimed = await OfferRedemption.findOneAndUpdate(
+    { _id: redemption._id, status: { $ne: 'restored' } },
+    {
+      $set: {
+        status: 'restored',
+        slotIndex: null,
+        restoredAt: now,
+        restoredReason: reasonText.slice(0, 300),
+        restoredBy: String(params.actorId || 'system'),
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!claimed) {
+    return { restored: false, skippedReason: 'ALREADY_RESTORED' };
+  }
+
+  await Offer.findOneAndUpdate(
+    { _id: offer._id, usedCount: { $gte: 1 } },
+    {
+      $inc: {
+        usedCount: -1,
+        totalDiscountGiven: -Number(claimed.discountAmount || 0),
+      },
+    }
+  );
+
+  await Order.findByIdAndUpdate(String(order._id), {
+    $set: {
+      couponRestored: true,
+      couponRestoredAt: now,
+      couponRestoredReason: reasonText.slice(0, 300),
+    },
+  });
+
+  await createSafeAuditLog({
+    actor: String(params.actorId || 'system'),
+    actorRole: String(params.actorRole || 'system'),
+    action: 'offer.coupon_restored',
+    targetType: 'offer',
+    targetId: String(offer._id),
+    details: {
+      couponCode: claimed.couponCode,
+      orderId: String(order._id),
+      orderNumber: order.orderNumber,
+      trigger,
+      reason: reasonText,
+    },
+  });
+
+  if (order.customer && claimed.couponCode) {
+    await createSafeOrderNotification({
+      userId: String(order.customer),
+      recipientRole: 'customer',
+      title: `Coupon Restored: ${claimed.couponCode}`,
+      message: `Your coupon ${claimed.couponCode} from Order #${order.orderNumber} was restored (${trigger.replace('_', ' ')}).`,
+      type: 'order',
+      eventType: 'coupon_restored',
+      orderId: String(order._id),
+      businessId: String(order.business || ''),
+      eventKey: `coupon_restored:${order._id}:${claimed._id}`,
+      metadata: {
+        couponCode: claimed.couponCode,
+        orderNumber: order.orderNumber,
+      },
+    });
+  }
+
+  return { restored: true };
+}
+
 export function serializeOfferWithStatus(offer: any, now = new Date()) {
   const doc = typeof offer?.toObject === 'function' ? offer.toObject() : { ...offer };
   const lifecycleStatus = computeOfferLifecycleStatus(doc, now);
   const exhausted = isOfferExhausted(doc);
   return {
     ...doc,
+    ownershipType: doc.ownershipType || 'merchant',
     scope: resolveEffectiveOfferScope(doc),
     lifecycleStatus,
     isExhausted: exhausted,
-    isCurrentlyValid: lifecycleStatus === 'active' && !exhausted,
+    isCurrentlyValid: lifecycleStatus === 'active' && !exhausted && !doc.isSuspendedByAdmin,
     ruleDescription: computeOfferRuleDescription(doc),
   };
 }

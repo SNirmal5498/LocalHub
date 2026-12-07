@@ -12,6 +12,10 @@ export const ALLOWED_PRODUCT_SORTS = new Set([
   'popular',
 ]);
 
+export function normalizeCategoryName(value: string): string {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 export function slugifyCategory(text: string): string {
   return String(text || '')
     .toLowerCase()
@@ -19,6 +23,22 @@ export function slugifyCategory(text: string): string {
     .replace(/[^\w\s-]/g, '')
     .replace(/[\s_-]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+export function isProductInInactiveCategory(
+  product: { category?: string | null; categoryId?: string | null },
+  inactiveCategories: Array<{ _id?: any; name: string; slug?: string }>
+): boolean {
+  if (!inactiveCategories || inactiveCategories.length === 0) return false;
+  const prodCatId = product?.categoryId ? String(product.categoryId).trim() : '';
+  const prodCat = product?.category ? String(product.category).trim() : '';
+
+  return inactiveCategories.some(ic => {
+    if (prodCatId && ic._id && String(ic._id) === prodCatId) return true;
+    return Boolean(
+      prodCat && doesCategoryMatch(prodCat, ic.name, ic.slug || slugifyCategory(ic.name))
+    );
+  });
 }
 
 export function doesProductMatchCategory(
@@ -234,7 +254,7 @@ export async function queryMarketplaceProducts(
     })
       .select('_id name slug category city state rating reviewCount')
       .lean(),
-    Category.find({ isActive: false }).select('name slug').lean(),
+    Category.find({ isActive: false }).select('_id name slug').lean(),
   ]);
 
   const bizMap = new Map<string, any>();
@@ -242,6 +262,7 @@ export async function queryMarketplaceProducts(
     bizMap.set(String(biz._id), biz);
   }
   const allActiveBizIds = Array.from(bizMap.keys());
+  const inactiveCategoryIds = inactiveCategories.map(ic => String(ic._id)).filter(Boolean);
 
   const isCategoryInactive = (catVal?: string | null): boolean => {
     if (!catVal || inactiveCategories.length === 0) return false;
@@ -299,6 +320,7 @@ export async function queryMarketplaceProducts(
     business: { $in: allActiveBizIds },
     isDeleted: { $ne: true },
     isAvailable: true,
+    moderationStatus: { $ne: 'hidden' },
   })) as string[];
   const inactiveProductCatValues = allDistinctProductCats.filter(c => isCategoryInactive(c));
 
@@ -328,6 +350,7 @@ export async function queryMarketplaceProducts(
       { business: facetBizFilter },
       { isDeleted: { $ne: true } },
       { isAvailable: true },
+      { moderationStatus: { $ne: 'hidden' } },
     ];
     if (onlyInStock) {
       facetAnd.push({
@@ -340,6 +363,9 @@ export async function queryMarketplaceProducts(
     }
     if (inactiveProductCatValues.length > 0) {
       facetAnd.push({ category: { $nin: inactiveProductCatValues } });
+    }
+    if (inactiveCategoryIds.length > 0) {
+      facetAnd.push({ categoryId: { $nin: inactiveCategoryIds } });
     }
     if (requestedCatTarget) {
       const catMatches = allDistinctProductCats.filter(
@@ -540,6 +566,7 @@ export async function queryMarketplaceProducts(
     { business: { $in: eligibleBizIds } },
     { isDeleted: { $ne: true } },
     { isAvailable: true },
+    { moderationStatus: { $ne: 'hidden' } },
   ];
   if (onlyInStock) {
     matchAnd.push({
@@ -552,6 +579,9 @@ export async function queryMarketplaceProducts(
   }
   if (inactiveProductCatValues.length > 0) {
     matchAnd.push({ category: { $nin: inactiveProductCatValues } });
+  }
+  if (inactiveCategoryIds.length > 0) {
+    matchAnd.push({ categoryId: { $nin: inactiveCategoryIds } });
   }
 
   // If sorting by popular sales, aggregate real non-cancelled Order quantities in MongoDB
@@ -998,19 +1028,18 @@ export async function hydrateAccessibleProductsByIds(orderedIds: string[]) {
   }
 
   const [products, inactiveCategories] = await Promise.all([
-    Product.find({ _id: { $in: uniqueIds }, isDeleted: { $ne: true }, isAvailable: true }).lean(),
-    Category.find({ isActive: false }).select('name slug').lean(),
+    Product.find({
+      _id: { $in: uniqueIds },
+      isDeleted: { $ne: true },
+      isAvailable: true,
+      moderationStatus: { $ne: 'hidden' },
+    }).lean(),
+    Category.find({ isActive: false }).select('_id name slug').lean(),
   ]);
 
   if (products.length === 0) {
     return new Map<string, any>();
   }
-
-  const isCategoryInactive = (catVal?: string | null) =>
-    Boolean(catVal) &&
-    inactiveCategories.some(ic =>
-      doesCategoryMatch(catVal, ic.name, ic.slug || slugifyCategory(ic.name))
-    );
 
   const bizIds = Array.from(
     new Set(products.map((p: any) => String(p.business || '')).filter(Boolean))
@@ -1033,7 +1062,7 @@ export async function hydrateAccessibleProductsByIds(orderedIds: string[]) {
   for (const prod of products as any[]) {
     const biz = bizMap.get(String(prod.business));
     if (!biz) continue;
-    if (isCategoryInactive(prod.category)) continue;
+    if (isProductInInactiveCategory(prod, inactiveCategories)) continue;
 
     const allVariants = Array.isArray(prod.variants) ? prod.variants : [];
     const hasVariants = Boolean(prod.hasVariants && allVariants.length > 0);

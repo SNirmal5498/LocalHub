@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
+import MessagingPreferencesCard from '../../components/notifications/MessagingPreferencesCard.js';
 import { Business, DeliveryPersonnelMember } from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
 import {
@@ -650,6 +651,14 @@ export const BusinessSettingsPage: React.FC = () => {
           </button>
         </div>
       </form>
+
+      {/* Store SMS & WhatsApp Order Alerts Consent */}
+      <MessagingPreferencesCard
+        mode="merchant"
+        businessId={business._id}
+        businessName={business.name}
+        externalPhoneHint={business.phone}
+      />
 
       {/* Delivery Personnel Team Management */}
       <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 space-y-5 shadow-xs">

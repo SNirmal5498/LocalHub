@@ -14,6 +14,17 @@ export interface IProductVariant {
   isActive: boolean;
 }
 
+export type ProductModerationStatus = 'approved' | 'pending_review' | 'hidden';
+
+export interface IProductModerationHistoryEntry {
+  action: 'hidden' | 'restored' | 'approved_review' | 'flagged_review' | 'edited' | 'archived' | 'activated' | 'deactivated';
+  reason?: string;
+  actor: string;
+  actorEmail?: string;
+  actorRole: string;
+  createdAt: Date;
+}
+
 export interface IProduct {
   _id: string;
   business: string;
@@ -33,6 +44,11 @@ export interface IProduct {
   lowStockThreshold: number;
   trackInventory: boolean;
   isAvailable: boolean;
+  moderationStatus?: ProductModerationStatus;
+  moderationReason?: string;
+  moderatedBy?: string | null;
+  moderatedAt?: Date | null;
+  moderationHistory?: IProductModerationHistoryEntry[];
   isDeleted?: boolean;
   deletedAt?: Date | null;
   deletedBy?: string | null;
@@ -42,6 +58,8 @@ export interface IProduct {
   hasVariants: boolean;
   variantAttributes?: string[];
   variants?: IProductVariant[];
+  isReturnable?: boolean;
+  returnWindowDays?: number | null;
   rating?: number;
   reviewCount?: number;
   createdAt: Date;
@@ -97,6 +115,29 @@ const ProductSchema = new Schema<IProduct>({
   },
   trackInventory: { type: Boolean, default: true },
   isAvailable: { type: Boolean, default: true },
+  moderationStatus: {
+    type: String,
+    enum: ['approved', 'pending_review', 'hidden'],
+    default: 'approved',
+    index: true,
+  },
+  moderationReason: { type: String, default: '' },
+  moderatedBy: { type: String, default: null },
+  moderatedAt: { type: Date, default: null },
+  moderationHistory: [
+    {
+      action: {
+        type: String,
+        enum: ['hidden', 'restored', 'approved_review', 'flagged_review', 'edited', 'archived', 'activated', 'deactivated'],
+        required: true,
+      },
+      reason: { type: String, default: '' },
+      actor: { type: String, required: true },
+      actorEmail: { type: String, default: '' },
+      actorRole: { type: String, required: true },
+      createdAt: { type: Date, default: Date.now },
+    },
+  ],
   isDeleted: { type: Boolean, default: false, index: true },
   deletedAt: { type: Date, default: null },
   deletedBy: { type: String, default: null },
@@ -106,6 +147,8 @@ const ProductSchema = new Schema<IProduct>({
   hasVariants: { type: Boolean, default: false, index: true },
   variantAttributes: [{ type: String }],
   variants: { type: [ProductVariantSchema], default: [] },
+  isReturnable: { type: Boolean, default: true },
+  returnWindowDays: { type: Number, default: null, min: 0, max: 90 },
   rating: { type: Number, default: 0, min: [0, 'Rating cannot be negative'], max: 5 },
   reviewCount: { type: Number, default: 0, min: [0, 'Review count cannot be negative'] },
 }, {

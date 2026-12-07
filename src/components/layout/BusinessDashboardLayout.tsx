@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.js';
-import { ClipboardList } from 'lucide-react';
+import { ClipboardList, Bell } from 'lucide-react';
 import { MerchantNotificationsBell } from '../business/MerchantNotificationsBell.js';
 import { api } from '../../services/api.js';
 import { Business } from '../../types/index.js';
+import { useOrderMessagingRealtime } from '../../utils/useOrderMessagingRealtime.js';
 import {
   LayoutDashboard,
   Store,
@@ -17,6 +18,7 @@ import {
   BarChart3,
   Wallet,
   MessageSquare,
+  LifeBuoy,
   Settings,
   ExternalLink,
   ChevronLeft,
@@ -24,6 +26,7 @@ import {
   Menu,
   X,
   PlusCircle,
+  RotateCcw,
 } from 'lucide-react';
 
 export const BusinessDashboardLayout: React.FC = () => {
@@ -36,6 +39,53 @@ export const BusinessDashboardLayout: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+
+  const refreshUnreadMessages = React.useCallback(async (targetBusinessId?: string) => {
+    if (!targetBusinessId) return;
+    try {
+      const res = await api.getOrderMessagingUnreadCount({
+        scope: 'merchant',
+        businessId: targetBusinessId,
+      });
+      if (res?.success && typeof res.unreadCount === 'number') {
+        setUnreadMessagesCount(res.unreadCount);
+      }
+    } catch {
+      // Non-blocking badge fetch
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!business?._id || business.status !== 'active') {
+      setUnreadMessagesCount(0);
+      return;
+    }
+    void refreshUnreadMessages(business._id);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshUnreadMessages(business._id);
+      }
+    }, 20000);
+    return () => clearInterval(interval);
+  }, [business?._id, business?.status, refreshUnreadMessages]);
+
+  useOrderMessagingRealtime({
+    enabled: Boolean(business?._id && business.status === 'active'),
+    onEvent: payload => {
+      if (
+        payload.type === 'order_message:created' ||
+        payload.type === 'order_message:read' ||
+        payload.type === 'order_message:unread_updated'
+      ) {
+        if (typeof payload.unreadCount === 'number') {
+          setUnreadMessagesCount(payload.unreadCount);
+        } else {
+          void refreshUnreadMessages(business?._id);
+        }
+      }
+    },
+  });
 
   const selectBusiness = (targetId: string) => {
     const found = businesses.find(b => b._id === targetId);
@@ -93,7 +143,12 @@ export const BusinessDashboardLayout: React.FC = () => {
 
   useEffect(() => {
     if (!loading && business && business.status !== 'active') {
-      const allowedNonActivePaths = ['/business/status', '/business/profile', '/business/new'];
+      const allowedNonActivePaths = [
+        '/business/status',
+        '/business/profile',
+        '/business/new',
+        '/business/support',
+      ];
       if (!allowedNonActivePaths.includes(location.pathname)) {
         navigate('/business/status', { replace: true });
       }
@@ -109,18 +164,22 @@ export const BusinessDashboardLayout: React.FC = () => {
         { label: 'Products', icon: Package, path: '/business/products' },
         { label: 'Inventory', icon: ClipboardList, path: '/business/inventory' },
         { label: 'Services', icon: Wrench, path: '/business/services' },
-        { label: 'Offers & Coupons', icon: Tag, path: '/business/offers' },
+        { label: 'Coupons & Promotions', icon: Tag, path: '/business/offers' },
         { label: 'Delivery Zones', icon: Truck, path: '/business/delivery' },
         { label: 'Orders', icon: ShoppingBag, path: '/business/orders' },
+        { label: 'Returns & Refunds', icon: RotateCcw, path: '/business/returns' },
         { label: 'Customer Reviews', icon: Star, path: '/business/reviews' },
         { label: 'Analytics', icon: BarChart3, path: '/business/analytics' },
         { label: 'Earnings & Payouts', icon: Wallet, path: '/business/earnings' },
-        { label: 'Inquiries', icon: MessageSquare, path: '/business/messages' },
+        { label: 'Messages', icon: MessageSquare, path: '/business/messages', badge: unreadMessagesCount },
+        { label: 'Support', icon: LifeBuoy, path: '/business/support' },
+        { label: 'Notifications', icon: Bell, path: '/business/notifications' },
         { label: 'Settings', icon: Settings, path: '/business/settings' },
       ]
     : [
         { label: 'Account Status', icon: LayoutDashboard, path: '/business/status' },
         { label: 'Store Profile', icon: Store, path: '/business/profile' },
+        { label: 'Support', icon: LifeBuoy, path: '/business/support' },
       ];
 
   if (loading) {
@@ -264,7 +323,16 @@ export const BusinessDashboardLayout: React.FC = () => {
                   title={sidebarCollapsed ? item.label : undefined}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  {!sidebarCollapsed && <span>{item.label}</span>}
+                  {!sidebarCollapsed && (
+                    <span className="flex-1 flex items-center justify-between gap-2">
+                      <span>{item.label}</span>
+                      {'badge' in item && typeof item.badge === 'number' && item.badge > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-neutral-950 text-white text-[10px] font-black tabular-nums">
+                          {item.badge}
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -313,7 +381,14 @@ export const BusinessDashboardLayout: React.FC = () => {
                       }`}
                     >
                       <Icon className="w-4 h-4" />
-                      <span>{item.label}</span>
+                      <span className="flex-1 flex items-center justify-between gap-2">
+                        <span>{item.label}</span>
+                        {'badge' in item && typeof item.badge === 'number' && item.badge > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-neutral-950 text-white text-[10px] font-black tabular-nums">
+                            {item.badge}
+                          </span>
+                        )}
+                      </span>
                     </Link>
                   );
                 })}

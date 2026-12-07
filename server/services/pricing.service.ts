@@ -2,14 +2,22 @@ import { ClientSession } from 'mongoose';
 import {
   AuditLog,
   Business,
+  Category,
   DeliveryZone,
+  PlatformSetting,
   Product,
   User,
 } from '../db/db.js';
+import { isProductInInactiveCategory } from './productQuery.js';
 import {
   buildDeliveryEstimateSummary,
+  computeHaversineKm,
   evaluateBusinessDelivery,
   DeliveryEvaluationResult,
+  matchAddressAgainstZoneList,
+  normalizePostalCode,
+  resolveEffectivePlatformDeliveryConfig,
+  resolveValidBusinessCoordinates,
 } from './deliveryZone.service.js';
 import { calculateIsOpenNow, getNextOpeningWindowLabel } from '../db/mongo.js';
 import { getActiveDeliveryProviderAdapter } from './deliveryProvider/registry.js';
@@ -49,10 +57,23 @@ export function evaluatePaymentOptionsForCheckout(params: {
   deliveryType: 'delivery' | 'pickup';
   deliveryFulfillmentMode: 'merchant' | 'third_party';
   totalAmount: number;
+  platformDeliveryConfig?: {
+    platformDeliveryEnabled?: boolean;
+    pickupEnabled?: boolean;
+    merchantDeliveryEnabled?: boolean;
+    thirdPartyDeliveryEnabled?: boolean;
+  } | null;
 }): CheckoutPaymentOptionsMap {
   const { business, deliveryType, deliveryFulfillmentMode, totalAmount } = params;
   const gwStatus = getPaymentProviderConfigStatus();
   const payCfg = business?.paymentSettings || {};
+  const platDelCfg = params.platformDeliveryConfig || {};
+  const platformAllowsDelivery =
+    platDelCfg.platformDeliveryEnabled !== false &&
+    (deliveryFulfillmentMode === 'third_party'
+      ? platDelCfg.thirdPartyDeliveryEnabled !== false
+      : platDelCfg.merchantDeliveryEnabled !== false);
+  const platformAllowsPickup = platDelCfg.pickupEnabled !== false;
 
   const codEnabled = payCfg.codEnabled !== false;
   const payAtStoreEnabled = payCfg.payAtStoreEnabled !== false;
@@ -69,6 +90,10 @@ export function evaluatePaymentOptionsForCheckout(params: {
     codEligible = false;
     codReasonCode = 'INVALID_PAYMENT_FULFILMENT_COMBINATION';
     codReason = 'Pickup orders must use Pay at Store or Online Payment instead of Cash on Delivery.';
+  } else if (!platformAllowsDelivery) {
+    codEligible = false;
+    codReasonCode = 'PLATFORM_DELIVERY_DISABLED';
+    codReason = 'Cash on Delivery is unavailable because platform delivery is currently disabled.';
   } else if (business?.deliveryAvailable === false) {
     codEligible = false;
     codReasonCode = 'DELIVERY_NOT_AVAILABLE';
@@ -96,6 +121,10 @@ export function evaluatePaymentOptionsForCheckout(params: {
     pasEligible = false;
     pasReasonCode = 'INVALID_PAYMENT_FULFILMENT_COMBINATION';
     pasReason = 'Delivery orders cannot use Pay at Store; choose Cash on Delivery or Online Payment.';
+  } else if (!platformAllowsPickup) {
+    pasEligible = false;
+    pasReasonCode = 'PLATFORM_PICKUP_DISABLED';
+    pasReason = 'Pay at Store is unavailable because store pickup is disabled platform-wide.';
   } else if (business?.pickupAvailable === false) {
     pasEligible = false;
     pasReasonCode = 'PICKUP_NOT_AVAILABLE';
@@ -251,7 +280,15 @@ export function evaluateMinimumOrderRequirement(params: {
     params.deliveryType === 'delivery' && params.deliveryEvaluation.matchedZone
       ? Math.max(0, toPaise(params.deliveryEvaluation.matchedZone.minOrderAmount || 0))
       : 0;
-  const requiredMinimumPaise = Math.max(businessMinOrderPaise, zoneMinOrderPaise);
+  const effectiveDeliveryMinPaise =
+    params.deliveryType === 'delivery'
+      ? Math.max(0, toPaise(params.deliveryEvaluation.effectiveMinOrder || 0))
+      : 0;
+  const requiredMinimumPaise = Math.max(
+    businessMinOrderPaise,
+    zoneMinOrderPaise,
+    effectiveDeliveryMinPaise
+  );
   const requiredMinimumAmount = fromPaise(requiredMinimumPaise);
   const eligibleMerchandisePaise = Math.max(0, params.subtotalPaise - params.discountPaise);
   const eligibleMerchandiseSubtotal = fromPaise(eligibleMerchandisePaise);
@@ -718,7 +755,11 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   const normalizedItems = normalizeAndAggregatePricingItems(params.items);
 
   const bizQuery = Business.findById(businessId).lean();
-  const business: any = params.session ? await bizQuery.session(params.session) : await bizQuery;
+  const settingQuery = PlatformSetting.findOne({ key: 'global' }).lean();
+  const [business, platformSettingDoc]: [any, any] = await Promise.all([
+    params.session ? bizQuery.session(params.session) : bizQuery,
+    params.session ? settingQuery.session(params.session) : settingQuery,
+  ]);
   if (!business || business.isDeleted) {
     throw new PricingError(404, 'Business not found.');
   }
@@ -726,13 +767,30 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     throw new PricingError(400, 'This business is currently inactive or unavailable.');
   }
 
+  const platformDeliveryCfg = resolveEffectivePlatformDeliveryConfig(platformSettingDoc);
   const deliveryType = params.deliveryType === undefined ? 'pickup' : params.deliveryType;
   if (deliveryType !== 'pickup' && deliveryType !== 'delivery') {
     throw new PricingError(400, 'Invalid deliveryType. Must be "pickup" or "delivery".');
   }
 
-  const pickupSupported = business.pickupAvailable === true;
-  const deliverySupported = business.deliveryAvailable === true;
+  const pickupSupported = platformDeliveryCfg.pickupEnabled && business.pickupAvailable === true;
+  const deliverySupported =
+    platformDeliveryCfg.platformDeliveryEnabled && business.deliveryAvailable === true;
+
+  if (deliveryType === 'pickup' && !platformDeliveryCfg.pickupEnabled) {
+    throw new PricingError(
+      400,
+      'In-store pickup is currently disabled platform-wide.',
+      'PLATFORM_PICKUP_DISABLED'
+    );
+  }
+  if (deliveryType === 'delivery' && !platformDeliveryCfg.platformDeliveryEnabled) {
+    throw new PricingError(
+      400,
+      `Delivery is currently disabled platform-wide.${pickupSupported ? ' You may select In-Store Pickup instead.' : ''}`,
+      'PLATFORM_DELIVERY_DISABLED'
+    );
+  }
 
   if (!pickupSupported && !deliverySupported) {
     throw new PricingError(
@@ -741,13 +799,13 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     );
   }
   if (deliveryType === 'pickup') {
-    if (!pickupSupported) {
+    if (business.pickupAvailable !== true) {
       throw new PricingError(400, `In-store pickup is not available for ${business.name}.`);
     }
     if (typeof business.address !== 'string' || !business.address.trim()) {
       throw new PricingError(400, `Pickup location is currently unavailable for ${business.name}.`);
     }
-  } else if (!deliverySupported) {
+  } else if (business.deliveryAvailable !== true) {
     throw new PricingError(400, `Local delivery is not available for ${business.name}.`);
   }
 
@@ -761,7 +819,11 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
 
   const productIds = Array.from(new Set(normalizedItems.map(i => i.productId)));
   const prodQuery = Product.find({ _id: { $in: productIds } });
-  const products = params.session ? await prodQuery.session(params.session) : await prodQuery;
+  const catQuery = Category.find({ isActive: false }).select('_id name slug');
+  const [products, inactiveCategories] = await Promise.all([
+    params.session ? prodQuery.session(params.session) : prodQuery,
+    params.session ? catQuery.session(params.session).lean() : catQuery.lean(),
+  ]);
   const productMap = new Map(products.map(p => [String(p._id), p]));
 
   const distinctItemBusinesses = new Set<string>();
@@ -814,11 +876,18 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
         'CROSS_MERCHANT_CHECKOUT_REJECTED'
       );
     }
-    if (!prod.isAvailable) {
+    if (!prod.isAvailable || prod.moderationStatus === 'hidden') {
       throw new PricingError(
         400,
         `Item "${prod.name}" is currently unavailable.`,
         'PRODUCT_UNAVAILABLE'
+      );
+    }
+    if (isProductInInactiveCategory(prod, inactiveCategories)) {
+      throw new PricingError(
+        400,
+        `Category "${prod.category}" for "${prod.name}" is currently inactive, so this item cannot be purchased.`,
+        'CATEGORY_INACTIVE'
       );
     }
 
@@ -943,8 +1012,15 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     ? Math.max(0, Math.min(toPaise(offerEvaluation.discount), subtotalPaise))
     : 0;
 
-  const zonesQuery = DeliveryZone.find({ business: String(business._id) }).lean();
-  const businessZones = params.session ? await zonesQuery.session(params.session) : await zonesQuery;
+  const zonesQuery = DeliveryZone.find({
+    business: String(business._id),
+    scope: { $ne: 'platform' },
+  }).lean();
+  const platZonesQuery = DeliveryZone.find({ scope: 'platform' }).lean();
+  const [businessZones, platformZones] = await Promise.all([
+    params.session ? zonesQuery.session(params.session) : zonesQuery,
+    params.session ? platZonesQuery.session(params.session) : platZonesQuery,
+  ]);
 
   let resolvedDeliveryMode: 'merchant' | 'third_party' | null = null;
   let thirdPartyQuote: {
@@ -971,12 +1047,72 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
   }
 
   if (deliveryType === 'delivery' && resolvedDeliveryMode === 'third_party') {
+    if (!platformDeliveryCfg.thirdPartyDeliveryEnabled) {
+      throw new PricingError(
+        400,
+        'Third-party courier delivery is disabled platform-wide by administrator settings.',
+        'PLATFORM_THIRD_PARTY_DISABLED'
+      );
+    }
     if (!business.deliveryConfig?.thirdPartyDeliveryEnabled) {
       throw new PricingError(
         400,
         `Third-party delivery partner fulfillment is not enabled by ${business.name}.`,
         'THIRD_PARTY_DELIVERY_DISABLED'
       );
+    }
+
+    const storeCoords = resolveValidBusinessCoordinates(business);
+    const hasCustCoords =
+      typeof resolvedAddress?.latitude === 'number' &&
+      typeof resolvedAddress?.longitude === 'number';
+    const directDistKm =
+      storeCoords && hasCustCoords
+        ? computeHaversineKm(
+            storeCoords.latitude,
+            storeCoords.longitude,
+            resolvedAddress!.latitude!,
+            resolvedAddress!.longitude!
+          )
+        : null;
+
+    if (
+      platformDeliveryCfg.maxDeliveryDistanceKm !== null &&
+      directDistKm !== null &&
+      directDistKm > platformDeliveryCfg.maxDeliveryDistanceKm
+    ) {
+      throw new PricingError(
+        400,
+        `Your delivery address (${directDistKm} km) exceeds the platform maximum delivery distance (${platformDeliveryCfg.maxDeliveryDistanceKm} km).`,
+        'EXCEEDS_PLATFORM_MAX_DISTANCE'
+      );
+    }
+
+    if (platformDeliveryCfg.enforceGlobalServiceAreas) {
+      const tpAreaEval = matchAddressAgainstZoneList({
+        zones: platformZones as any,
+        business,
+        normalizedPin: normalizePostalCode(resolvedAddress?.postalCode),
+        localityFields: [
+          typeof resolvedAddress?.area === 'string' ? resolvedAddress.area.trim() : '',
+          typeof resolvedAddress?.street === 'string' ? resolvedAddress.street.trim() : '',
+          typeof resolvedAddress?.landmark === 'string' ? resolvedAddress.landmark.trim() : '',
+          typeof resolvedAddress?.city === 'string' ? resolvedAddress.city.trim() : '',
+        ].filter(Boolean),
+        hasCustomerCoords: hasCustCoords,
+        custLat: resolvedAddress?.latitude ?? null,
+        custLng: resolvedAddress?.longitude ?? null,
+        directDistanceKm: directDistKm,
+        subtotal: normalizedSubtotal,
+        baseMinOrder: platformDeliveryCfg.minOrderAmountForDelivery,
+      });
+      if (!tpAreaEval.bestMatch) {
+        throw new PricingError(
+          400,
+          'Your delivery address is outside supported marketplace delivery service areas.',
+          'OUTSIDE_PLATFORM_SERVICE_AREA'
+        );
+      }
     }
 
     const provider = getActiveDeliveryProviderAdapter();
@@ -1019,7 +1155,10 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
       isOpenNow,
       nextWindow
     );
-    const minOrderAmt = fromPaise(resolveBusinessMinOrderPaise(business));
+    const baseMinPaise = resolveBusinessMinOrderPaise(business);
+    const minOrderAmt = fromPaise(
+      baseMinPaise > 0 ? baseMinPaise : toPaise(platformDeliveryCfg.minOrderAmountForDelivery)
+    );
     const now = new Date();
     const ruleDesc = `${quote.providerLabel}${quote.isMockAdapter ? ' (Test Adapter)' : ''} Quote: ${formatCurrency(quote.deliveryCharge)}`;
 
@@ -1104,6 +1243,8 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
       deliveryType,
       address: resolvedAddress,
       subtotal: normalizedSubtotal,
+      platformDeliveryConfig: platformDeliveryCfg,
+      platformZones: platformZones as any,
     });
   }
 
@@ -1159,6 +1300,7 @@ export async function calculateAuthoritativeCheckoutPricing(params: {
     deliveryType,
     deliveryFulfillmentMode: resolvedDeliveryMode === 'third_party' ? 'third_party' : 'merchant',
     totalAmount: pricing.totalAmount,
+    platformDeliveryConfig: platformDeliveryCfg,
   });
 
   return {
@@ -1202,7 +1344,10 @@ export async function validateCartStateAgainstDb(params: {
   }
 
   const productIds = Array.from(new Set(normalizedItems.map(i => i.productId)));
-  const products = await Product.find({ _id: { $in: productIds } }).lean();
+  const [products, inactiveCategories] = await Promise.all([
+    Product.find({ _id: { $in: productIds } }).lean(),
+    Category.find({ isActive: false }).select('_id name slug').lean(),
+  ]);
   const productMap = new Map(products.map(p => [String(p._id), p]));
 
   const distinctStores = new Set<string>();
@@ -1275,7 +1420,8 @@ export async function validateCartStateAgainstDb(params: {
       );
     }
 
-    if (!prod.isAvailable) {
+    const catInactive = isProductInInactiveCategory(prod, inactiveCategories);
+    if (!prod.isAvailable || prod.moderationStatus === 'hidden' || catInactive) {
       const rawVar =
         item.variantId && Array.isArray(prod.variants)
           ? prod.variants.find((v: any) => String(v._id) === item.variantId) || null
@@ -1286,9 +1432,11 @@ export async function validateCartStateAgainstDb(params: {
         variantId: item.variantId,
         name: prod.name,
         variantName: rawVar ? formatVariantLabel(rawVar.options || {}, rawVar.name) : '',
-        reason: 'unavailable',
+        reason: catInactive ? 'category_inactive' : 'unavailable',
         availabilityStatus: 'product_unavailable',
-        message: `"${prod.name}" is currently unavailable.`,
+        message: catInactive
+          ? `Category "${prod.category}" for "${prod.name}" is currently inactive.`
+          : `"${prod.name}" is currently unavailable.`,
       });
       validatedItems.push({
         key,

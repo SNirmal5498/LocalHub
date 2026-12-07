@@ -5,6 +5,7 @@ import {
   IDeliveryZone,
 } from '../models/DeliveryZone.js';
 import { IOrderDeliverySnapshot } from '../models/Order.js';
+import { IPlatformDeliveryConfig } from '../models/PlatformSetting.js';
 import { formatCurrency } from '../utils/currency.js';
 import { isSanFranciscoPlaceholder, isValidCoordinate } from '../utils/geocoder.js';
 
@@ -22,6 +23,61 @@ export class DeliveryZoneError extends Error {
 
 export const VALID_ZONE_TYPES: readonly DeliveryZoneType[] = ['pincode', 'locality', 'radius'];
 export const VALID_PRICING_TYPES: readonly DeliveryPricingType[] = ['fixed', 'distance_based'];
+
+export const DEFAULT_PLATFORM_DELIVERY_CONFIG: IPlatformDeliveryConfig = {
+  platformDeliveryEnabled: true,
+  pickupEnabled: true,
+  merchantDeliveryEnabled: true,
+  thirdPartyDeliveryEnabled: true,
+  enforceGlobalServiceAreas: false,
+  defaultDeliveryCharge: null,
+  minOrderAmountForDelivery: 0,
+  freeDeliveryThreshold: null,
+  defaultEstimatedTimeMin: null,
+  defaultEstimatedTimeMax: null,
+  maxDeliveryDistanceKm: null,
+  currency: 'INR',
+};
+
+export function resolveEffectivePlatformDeliveryConfig(
+  platformSettingDoc?: { deliveryConfig?: Partial<IPlatformDeliveryConfig> | null } | null
+): IPlatformDeliveryConfig {
+  const raw = platformSettingDoc?.deliveryConfig || {};
+  return {
+    platformDeliveryEnabled: raw.platformDeliveryEnabled !== false,
+    pickupEnabled: raw.pickupEnabled !== false,
+    merchantDeliveryEnabled: raw.merchantDeliveryEnabled !== false,
+    thirdPartyDeliveryEnabled: raw.thirdPartyDeliveryEnabled !== false,
+    enforceGlobalServiceAreas: Boolean(raw.enforceGlobalServiceAreas),
+    defaultDeliveryCharge:
+      typeof raw.defaultDeliveryCharge === 'number' && Number.isFinite(raw.defaultDeliveryCharge) && raw.defaultDeliveryCharge >= 0
+        ? roundMoney(raw.defaultDeliveryCharge)
+        : null,
+    minOrderAmountForDelivery:
+      typeof raw.minOrderAmountForDelivery === 'number' && Number.isFinite(raw.minOrderAmountForDelivery) && raw.minOrderAmountForDelivery >= 0
+        ? roundMoney(raw.minOrderAmountForDelivery)
+        : 0,
+    freeDeliveryThreshold:
+      typeof raw.freeDeliveryThreshold === 'number' && Number.isFinite(raw.freeDeliveryThreshold) && raw.freeDeliveryThreshold >= 0
+        ? roundMoney(raw.freeDeliveryThreshold)
+        : null,
+    defaultEstimatedTimeMin:
+      typeof raw.defaultEstimatedTimeMin === 'number' && Number.isInteger(raw.defaultEstimatedTimeMin)
+        ? raw.defaultEstimatedTimeMin
+        : null,
+    defaultEstimatedTimeMax:
+      typeof raw.defaultEstimatedTimeMax === 'number' && Number.isInteger(raw.defaultEstimatedTimeMax)
+        ? raw.defaultEstimatedTimeMax
+        : null,
+    maxDeliveryDistanceKm:
+      typeof raw.maxDeliveryDistanceKm === 'number' && Number.isFinite(raw.maxDeliveryDistanceKm) && raw.maxDeliveryDistanceKm > 0
+        ? Number(raw.maxDeliveryDistanceKm.toFixed(2))
+        : null,
+    currency: 'INR',
+    updatedBy: raw.updatedBy || '',
+    updatedAt: raw.updatedAt ?? null,
+  };
+}
 
 const ZONE_SPECIFICITY_RANK: Record<DeliveryZoneType, number> = {
   pincode: 3,
@@ -592,7 +648,7 @@ export function ensureNoZoneConflicts(
   if (duplicateName) {
     throw new DeliveryZoneError(
       400,
-      `A delivery zone named "${duplicateName.name}" already exists for this business.`,
+      `A delivery zone named "${duplicateName.name}" already exists in this scope.`,
       'DUPLICATE_ZONE_NAME'
     );
   }
@@ -793,6 +849,179 @@ function buildZonePricingOutcome(
   };
 }
 
+export function matchAddressAgainstZoneList(params: {
+  zones: IDeliveryZone[];
+  business: any;
+  normalizedPin: string;
+  localityFields: string[];
+  hasCustomerCoords: boolean;
+  custLat: number | null;
+  custLng: number | null;
+  directDistanceKm: number | null;
+  subtotal: number;
+  baseMinOrder: number;
+}): {
+  bestMatch: {
+    zone: IDeliveryZone;
+    matchedBy: string;
+    distanceKm: number | null;
+    pricing: ReturnType<typeof buildZonePricingOutcome>;
+  } | null;
+  inactiveMatch: IDeliveryZone | null;
+  blockedByMissingCoords: boolean;
+  blockedByMaxDistance: boolean;
+} {
+  const {
+    zones,
+    business,
+    normalizedPin,
+    localityFields,
+    hasCustomerCoords,
+    custLat,
+    custLng,
+    directDistanceKm,
+    subtotal,
+    baseMinOrder,
+  } = params;
+
+  const activeZones = zones.filter((z) => z.isActive);
+  const matches: Array<{
+    zone: IDeliveryZone;
+    matchedBy: string;
+    distanceKm: number | null;
+    pricing: ReturnType<typeof buildZonePricingOutcome>;
+  }> = [];
+
+  let blockedByMissingCoords = false;
+  let blockedByMaxDistance = false;
+
+  for (const zone of activeZones) {
+    const zoneCenter = resolveZoneCenterCoordinates(zone, business);
+    const zoneDistanceKm =
+      hasCustomerCoords && zoneCenter
+        ? computeHaversineKm(zoneCenter.latitude, zoneCenter.longitude, custLat!, custLng!)
+        : directDistanceKm;
+
+    let isMatch = false;
+    let matchedBy = '';
+
+    if (zone.zoneType === 'pincode') {
+      if (
+        normalizedPin &&
+        (zone.postalCodes || []).some((p) => normalizePostalCode(p) === normalizedPin)
+      ) {
+        isMatch = true;
+        matchedBy = `PIN ${normalizedPin}`;
+      }
+    } else if (zone.zoneType === 'locality') {
+      const matchedLoc = (zone.localities || []).find((loc) =>
+        localityMatchesAddressFields(loc, localityFields)
+      );
+      if (matchedLoc) {
+        isMatch = true;
+        matchedBy = `Locality ${matchedLoc}`;
+      }
+    } else if (zone.zoneType === 'radius') {
+      if (!hasCustomerCoords || !zoneCenter || zoneDistanceKm === null) {
+        blockedByMissingCoords = true;
+        continue;
+      }
+      const minR = Number(zone.minRadiusKm || 0);
+      const maxR = Number(zone.radiusKm || 0);
+      if (zoneDistanceKm >= minR && zoneDistanceKm <= maxR) {
+        isMatch = true;
+        matchedBy = `Within ${zoneDistanceKm} km (≤ ${maxR} km)`;
+      }
+    }
+
+    if (!isMatch) continue;
+
+    if (zone.maxDistanceKm !== null && zone.maxDistanceKm !== undefined) {
+      if (zoneDistanceKm === null) {
+        blockedByMissingCoords = true;
+        continue;
+      }
+      if (zoneDistanceKm > zone.maxDistanceKm) {
+        blockedByMaxDistance = true;
+        continue;
+      }
+    }
+
+    if (zone.pricingType === 'distance_based' && zoneDistanceKm === null) {
+      blockedByMissingCoords = true;
+      continue;
+    }
+
+    const pricing = buildZonePricingOutcome(
+      zone,
+      subtotal,
+      zoneDistanceKm ?? directDistanceKm,
+      baseMinOrder,
+      matchedBy
+    );
+
+    matches.push({
+      zone,
+      matchedBy,
+      distanceKm: zoneDistanceKm ?? directDistanceKm,
+      pricing,
+    });
+  }
+
+  if (matches.length > 0) {
+    matches.sort((a, b) => {
+      if (a.zone.priority !== b.zone.priority) {
+        return b.zone.priority - a.zone.priority;
+      }
+      const specDiff = ZONE_SPECIFICITY_RANK[b.zone.zoneType] - ZONE_SPECIFICITY_RANK[a.zone.zoneType];
+      if (specDiff !== 0) return specDiff;
+      if (a.zone.zoneType === 'radius' && b.zone.zoneType === 'radius') {
+        const rA = Number(a.zone.radiusKm || Number.MAX_SAFE_INTEGER);
+        const rB = Number(b.zone.radiusKm || Number.MAX_SAFE_INTEGER);
+        if (rA !== rB) return rA - rB;
+      }
+      if (a.pricing.finalFee !== b.pricing.finalFee) {
+        return a.pricing.finalFee - b.pricing.finalFee;
+      }
+      return String(a.zone._id).localeCompare(String(b.zone._id));
+    });
+    return {
+      bestMatch: matches[0],
+      inactiveMatch: null,
+      blockedByMissingCoords,
+      blockedByMaxDistance,
+    };
+  }
+
+  const inactiveMatch =
+    zones
+      .filter((z) => !z.isActive)
+      .find((z) => {
+        if (z.zoneType === 'pincode' && normalizedPin) {
+          return (z.postalCodes || []).some((p) => normalizePostalCode(p) === normalizedPin);
+        }
+        if (z.zoneType === 'locality') {
+          return (z.localities || []).some((loc) =>
+            localityMatchesAddressFields(loc, localityFields)
+          );
+        }
+        if (z.zoneType === 'radius' && hasCustomerCoords) {
+          const zCenter = resolveZoneCenterCoordinates(z, business);
+          if (!zCenter) return false;
+          const dist = computeHaversineKm(zCenter.latitude, zCenter.longitude, custLat!, custLng!);
+          return dist >= Number(z.minRadiusKm || 0) && dist <= Number(z.radiusKm || 0);
+        }
+        return false;
+      }) || null;
+
+  return {
+    bestMatch: null,
+    inactiveMatch,
+    blockedByMissingCoords,
+    blockedByMaxDistance,
+  };
+}
+
 /**
  * Deterministic backend delivery coverage & fee engine.
  * Used by both checkout preview (`POST /api/delivery-zones/check`) and atomic order creation (`order.service.ts`).
@@ -803,15 +1032,24 @@ export function evaluateBusinessDelivery(params: {
   deliveryType: 'delivery' | 'pickup';
   address?: DeliveryCheckAddressInput | null;
   subtotal?: number;
+  platformDeliveryConfig?: Partial<IPlatformDeliveryConfig> | null;
+  platformZones?: IDeliveryZone[];
 }): DeliveryEvaluationResult {
   const { business, zones, deliveryType, address } = params;
+  const platformCfg = resolveEffectivePlatformDeliveryConfig({
+    deliveryConfig: params.platformDeliveryConfig || undefined,
+  });
+  const platformZones = Array.isArray(params.platformZones) ? params.platformZones : [];
   const subtotal =
     typeof params.subtotal === 'number' && Number.isFinite(params.subtotal) && params.subtotal >= 0
       ? roundMoney(params.subtotal)
       : 0;
 
-  const pickupAvailable = business.pickupAvailable === true;
-  const deliveryAvailable = business.deliveryAvailable === true;
+  const pickupAvailable = platformCfg.pickupEnabled && business.pickupAvailable === true;
+  const deliveryAvailable =
+    platformCfg.platformDeliveryEnabled &&
+    platformCfg.merchantDeliveryEnabled &&
+    business.deliveryAvailable === true;
   const isStoreOpenNow = business.openingHours
     ? calculateIsOpenNow(business.openingHours, business.timezone)
     : true;
@@ -899,7 +1137,13 @@ export function evaluateBusinessDelivery(params: {
 
   // Pickup flow: always zero delivery fee, no zone restrictions
   if (deliveryType === 'pickup') {
-    if (!pickupAvailable) {
+    if (!platformCfg.pickupEnabled) {
+      return buildUnavailableResult(
+        'PLATFORM_PICKUP_DISABLED',
+        'In-store pickup is currently disabled across the marketplace.'
+      );
+    }
+    if (business.pickupAvailable !== true) {
       return buildUnavailableResult(
         'PICKUP_DISABLED',
         'In-store pickup is not available for this business.'
@@ -976,7 +1220,19 @@ export function evaluateBusinessDelivery(params: {
   }
 
   // Delivery flow
-  if (!deliveryAvailable) {
+  if (!platformCfg.platformDeliveryEnabled) {
+    return buildUnavailableResult(
+      'PLATFORM_DELIVERY_DISABLED',
+      `Delivery is currently disabled platform-wide.${pickupAvailable ? ' You may select In-Store Pickup.' : ''}`
+    );
+  }
+  if (!platformCfg.merchantDeliveryEnabled) {
+    return buildUnavailableResult(
+      'MERCHANT_DELIVERY_DISABLED',
+      `Merchant-managed delivery is currently disabled platform-wide.${pickupAvailable ? ' You may select In-Store Pickup.' : ''}`
+    );
+  }
+  if (business.deliveryAvailable !== true) {
     return buildUnavailableResult(
       'DELIVERY_DISABLED',
       'Local delivery is not available for this business.'
@@ -1015,65 +1271,245 @@ export function evaluateBusinessDelivery(params: {
       ? computeHaversineKm(businessCenter.latitude, businessCenter.longitude, custLat!, custLng!)
       : null;
 
-  // Storewide fallback mode (zero zones configured and zone restriction not enabled)
+  if (
+    platformCfg.maxDeliveryDistanceKm !== null &&
+    directDistanceKm !== null &&
+    directDistanceKm > platformCfg.maxDeliveryDistanceKm
+  ) {
+    return buildUnavailableResult(
+      'EXCEEDS_PLATFORM_MAX_DISTANCE',
+      `Your delivery address (${directDistanceKm} km) exceeds the platform maximum delivery distance (${platformCfg.maxDeliveryDistanceKm} km).${pickupAvailable ? ' In-Store Pickup is still available.' : ''}`,
+      { distanceKm: directDistanceKm }
+    );
+  }
+
+  const platformZoneEval =
+    platformZones.length > 0
+      ? matchAddressAgainstZoneList({
+          zones: platformZones,
+          business,
+          normalizedPin,
+          localityFields,
+          hasCustomerCoords,
+          custLat,
+          custLng,
+          directDistanceKm,
+          subtotal,
+          baseMinOrder: businessMinOrder > 0 ? businessMinOrder : platformCfg.minOrderAmountForDelivery,
+        })
+      : { bestMatch: null, inactiveMatch: null, blockedByMissingCoords: false, blockedByMaxDistance: false };
+
+  if (platformCfg.enforceGlobalServiceAreas) {
+    if (!platformZoneEval.bestMatch) {
+      if (platformZoneEval.inactiveMatch) {
+        return buildUnavailableResult(
+          'PLATFORM_ZONE_INACTIVE',
+          `Delivery to service area "${platformZoneEval.inactiveMatch.name}" is currently disabled.${pickupAvailable ? ' You may choose In-Store Pickup instead.' : ''}`,
+          { distanceKm: directDistanceKm }
+        );
+      }
+      return buildUnavailableResult(
+        'OUTSIDE_PLATFORM_SERVICE_AREA',
+        `Your delivery address is outside supported marketplace delivery service areas.${pickupAvailable ? ' You may switch to In-Store Pickup.' : ''}`,
+        {
+          distanceKm: directDistanceKm,
+          requiresCoordinatesHint: platformZoneEval.blockedByMissingCoords,
+        }
+      );
+    }
+  }
+
+  // Storewide fallback mode (zero business zones configured and zone restriction not enabled)
   if (!enforceZones) {
     const config = business.deliveryConfig;
+    const explicitUsePlatformDefaults = Boolean(config?.usePlatformDefaults);
     const rawDefaultFee = config?.defaultDeliveryFee;
+    const hasMerchantFee =
+      !explicitUsePlatformDefaults &&
+      config &&
+      rawDefaultFee !== null &&
+      rawDefaultFee !== undefined &&
+      Number.isFinite(Number(rawDefaultFee)) &&
+      Number(rawDefaultFee) >= 0;
+
+    // Tier 3 precedence: Matched active Platform Zone (when store delegates to platform defaults or has no custom store fee)
+    if (!hasMerchantFee && platformZoneEval.bestMatch) {
+      const best = platformZoneEval.bestMatch;
+      const z = best.zone;
+      const p = best.pricing;
+      const effMin = z.estimatedTimeMin ?? platformCfg.defaultEstimatedTimeMin;
+      const effMax = z.estimatedTimeMax ?? platformCfg.defaultEstimatedTimeMax;
+      const zoneEstimate = buildDeliveryEstimateSummary(effMin, effMax, isStoreOpenNow, nextOperatingWindow);
+      const meetsMinOrder = subtotal >= p.effectiveMinOrder;
+      const shortfall = meetsMinOrder ? 0 : roundMoney(p.effectiveMinOrder - subtotal);
+      const threshold =
+        z.freeDeliveryThreshold !== null && z.freeDeliveryThreshold !== undefined
+          ? roundMoney(Number(z.freeDeliveryThreshold))
+          : platformCfg.freeDeliveryThreshold;
+      const freeApplied = threshold !== null && subtotal >= threshold;
+      const finalFee = freeApplied ? 0 : p.finalFee;
+      const amountToFree =
+        threshold !== null && !freeApplied && subtotal < threshold
+          ? roundMoney(threshold - subtotal)
+          : null;
+
+      const snapshot: IOrderDeliverySnapshot = {
+        fulfillmentMethod: 'delivery',
+        pricingMode: p.pricingMode,
+        zoneId: String(z._id),
+        zoneName: `${z.name} (Platform Area)`,
+        zoneType: z.zoneType,
+        matchedBy: best.matchedBy,
+        baseDeliveryFee: p.baseFee,
+        additionalFee: p.additionalFee,
+        finalDeliveryFee: finalFee,
+        freeDeliveryApplied: freeApplied,
+        freeDeliveryThreshold: threshold,
+        minOrderAmount: p.effectiveMinOrder,
+        distanceKm: best.distanceKm,
+        estimatedTimeMin: zoneEstimate.estimatedTimeMin,
+        estimatedTimeMax: zoneEstimate.estimatedTimeMax,
+        estimatedDeliveryTime: zoneEstimate.estimatedDeliveryTime,
+        estimateAvailable: zoneEstimate.estimateAvailable,
+        estimateStatus: zoneEstimate.estimateStatus,
+        estimateDisplay: zoneEstimate.estimateDisplay,
+        estimateDisclaimer: zoneEstimate.estimateDisclaimer,
+        isStoreOpenNow,
+        nextOperatingWindow,
+        ruleDescription: p.ruleDescription,
+        capturedAt: now,
+      };
+
+      return {
+        deliverable: true,
+        deliveryType: 'delivery',
+        businessId: String(business._id),
+        businessName: business.name,
+        pickupAvailable,
+        deliveryAvailable,
+        isStoreOpenNow,
+        enforceZones: false,
+        reasonCode: 'PLATFORM_ZONE_MATCHED',
+        message: p.ruleDescription,
+        requiresCoordinatesHint: false,
+        matchedZone: {
+          _id: String(z._id),
+          name: z.name,
+          zoneType: z.zoneType,
+          pricingType: z.pricingType,
+          priority: z.priority,
+          estimatedDeliveryTime: zoneEstimate.estimatedDeliveryTime,
+          estimateAvailable: zoneEstimate.estimateAvailable,
+          estimateStatus: zoneEstimate.estimateStatus,
+          estimateDisplay: zoneEstimate.estimateDisplay,
+          minOrderAmount: p.effectiveMinOrder,
+          freeDeliveryThreshold: threshold,
+        },
+        matchedBy: best.matchedBy,
+        distanceKm: best.distanceKm,
+        pricingMode: p.pricingMode,
+        baseDeliveryFee: p.baseFee,
+        additionalFee: p.additionalFee,
+        finalDeliveryFee: finalFee,
+        freeDeliveryApplied: freeApplied,
+        freeDeliveryThreshold: threshold,
+        amountToFreeDelivery: amountToFree,
+        effectiveMinOrder: p.effectiveMinOrder,
+        meetsMinOrder,
+        shortfallForMinOrder: shortfall,
+        estimatedTimeMin: zoneEstimate.estimatedTimeMin,
+        estimatedTimeMax: zoneEstimate.estimatedTimeMax,
+        estimatedDeliveryTime: zoneEstimate.estimatedDeliveryTime,
+        estimateAvailable: zoneEstimate.estimateAvailable,
+        estimateStatus: zoneEstimate.estimateStatus,
+        estimateDisplay: zoneEstimate.estimateDisplay,
+        estimateDisclaimer: zoneEstimate.estimateDisclaimer,
+        nextOperatingWindow,
+        ruleDescription: p.ruleDescription,
+        snapshot,
+      };
+    }
+
+    // Tier 2 (merchant storewide) or Tier 4 (Platform Global Default fallback)
+    const resolvedFeeSource = hasMerchantFee
+      ? Number(rawDefaultFee)
+      : platformCfg.defaultDeliveryCharge;
+
     if (
-      !config ||
-      rawDefaultFee === null ||
-      rawDefaultFee === undefined ||
-      !Number.isFinite(Number(rawDefaultFee)) ||
-      Number(rawDefaultFee) < 0
+      resolvedFeeSource === null ||
+      resolvedFeeSource === undefined ||
+      !Number.isFinite(Number(resolvedFeeSource)) ||
+      Number(resolvedFeeSource) < 0
     ) {
       return buildUnavailableResult(
         'DELIVERY_FEE_UNCONFIGURED',
         `Delivery pricing is not configured for ${business.name}. Please choose In-Store Pickup or contact the store.`
       );
     }
-    const defaultFee = roundMoney(Math.max(0, Number(rawDefaultFee)));
+
+    const defaultFee = roundMoney(Math.max(0, Number(resolvedFeeSource)));
+    const freeThresholdRaw = hasMerchantFee
+      ? config.freeDeliveryThreshold
+      : platformCfg.freeDeliveryThreshold;
     const freeThreshold =
-      config.freeDeliveryThreshold !== null && config.freeDeliveryThreshold !== undefined
-        ? roundMoney(Math.max(0, Number(config.freeDeliveryThreshold)))
+      freeThresholdRaw !== null && freeThresholdRaw !== undefined
+        ? roundMoney(Math.max(0, Number(freeThresholdRaw)))
         : null;
     const freeApplied = freeThreshold !== null && subtotal >= freeThreshold;
     const finalFee = freeApplied ? 0 : defaultFee;
+
+    const effectiveEstMin =
+      hasMerchantFee && config.estimatedTimeMin != null
+        ? config.estimatedTimeMin
+        : !hasMerchantFee
+          ? platformCfg.defaultEstimatedTimeMin
+          : config.estimatedTimeMin;
+    const effectiveEstMax =
+      hasMerchantFee && config.estimatedTimeMax != null
+        ? config.estimatedTimeMax
+        : !hasMerchantFee
+          ? platformCfg.defaultEstimatedTimeMax
+          : config.estimatedTimeMax;
+
     const storeEstimate = buildDeliveryEstimateSummary(
-      config.estimatedTimeMin,
-      config.estimatedTimeMax,
+      effectiveEstMin,
+      effectiveEstMax,
       isStoreOpenNow,
       nextOperatingWindow
     );
     const pricingMode: IOrderDeliverySnapshot['pricingMode'] =
       finalFee === 0 ? 'store_default_free' : 'store_default_fixed';
-    const meetsMinOrder = subtotal >= businessMinOrder;
-    const shortfall = meetsMinOrder ? 0 : roundMoney(businessMinOrder - subtotal);
+    const effectiveMinOrder =
+      businessMinOrder > 0 ? businessMinOrder : platformCfg.minOrderAmountForDelivery;
+    const meetsMinOrder = subtotal >= effectiveMinOrder;
+    const shortfall = meetsMinOrder ? 0 : roundMoney(effectiveMinOrder - subtotal);
     const amountToFree =
       freeThreshold !== null && !freeApplied && subtotal < freeThreshold
         ? roundMoney(freeThreshold - subtotal)
         : null;
+    const scopeLabel = hasMerchantFee ? 'local delivery' : 'platform default delivery';
     const ruleDesc =
       finalFee === 0 && freeThreshold !== null && freeApplied
-        ? `Free local delivery unlocked (>= ${formatCurrency(freeThreshold)})`
+        ? `Free ${scopeLabel} unlocked (>= ${formatCurrency(freeThreshold)})`
         : finalFee === 0
-          ? 'Free local store delivery'
+          ? `Free ${scopeLabel}`
           : freeThreshold !== null
-            ? `Standard local delivery: ${formatCurrency(defaultFee)} (Free >= ${formatCurrency(freeThreshold)})`
-            : `Standard local delivery: ${formatCurrency(defaultFee)}`;
+            ? `Standard ${scopeLabel}: ${formatCurrency(defaultFee)} (Free >= ${formatCurrency(freeThreshold)})`
+            : `Standard ${scopeLabel}: ${formatCurrency(defaultFee)}`;
 
     const snapshot: IOrderDeliverySnapshot = {
       fulfillmentMethod: 'delivery',
       pricingMode,
       zoneId: null,
-      zoneName: 'Storewide Local Delivery',
+      zoneName: hasMerchantFee ? 'Storewide Local Delivery' : 'Platform Default Delivery',
       zoneType: null,
-      matchedBy: 'store_default',
+      matchedBy: hasMerchantFee ? 'store_default' : 'platform_default',
       baseDeliveryFee: defaultFee,
       additionalFee: 0,
       finalDeliveryFee: finalFee,
       freeDeliveryApplied: freeApplied,
       freeDeliveryThreshold: freeThreshold,
-      minOrderAmount: businessMinOrder,
+      minOrderAmount: effectiveMinOrder,
       distanceKm: directDistanceKm,
       estimatedTimeMin: storeEstimate.estimatedTimeMin,
       estimatedTimeMax: storeEstimate.estimatedTimeMax,
@@ -1097,11 +1533,11 @@ export function evaluateBusinessDelivery(params: {
       deliveryAvailable,
       isStoreOpenNow,
       enforceZones,
-      reasonCode: 'STORE_DEFAULT_DELIVERY',
+      reasonCode: hasMerchantFee ? 'STORE_DEFAULT_DELIVERY' : 'PLATFORM_DEFAULT_DELIVERY',
       message: ruleDesc,
       requiresCoordinatesHint: false,
       matchedZone: null,
-      matchedBy: 'store_default',
+      matchedBy: hasMerchantFee ? 'store_default' : 'platform_default',
       distanceKm: directDistanceKm,
       pricingMode,
       baseDeliveryFee: defaultFee,
@@ -1110,7 +1546,7 @@ export function evaluateBusinessDelivery(params: {
       freeDeliveryApplied: freeApplied,
       freeDeliveryThreshold: freeThreshold,
       amountToFreeDelivery: amountToFree,
-      effectiveMinOrder: businessMinOrder,
+      effectiveMinOrder,
       meetsMinOrder,
       shortfallForMinOrder: shortfall,
       estimatedTimeMin: storeEstimate.estimatedTimeMin,
