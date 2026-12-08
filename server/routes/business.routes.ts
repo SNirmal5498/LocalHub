@@ -6,11 +6,24 @@ import { isAdminRole, verifyBusinessOwnership } from '../middleware/rbac.js';
 import { geocodeAddress, isSanFranciscoPlaceholder, isValidCoordinate } from '../utils/geocoder.js';
 import { isIndiaCountry } from '../utils/addressValidation.js';
 import { validateVerificationDocumentPayload } from './upload.routes.js';
+import {
+  reconcileOwnedImageReplacements,
+  resolvePrivateAttachmentBuffer,
+  validateImageAssetInput,
+} from '../services/secureUpload.service.js';
 import { queryMarketplaceProducts } from '../services/productQuery.js';
 import { fromPaise, toPaise } from '../utils/currency.js';
 import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import { escapeRegex } from '../utils/offerHelpers.js';
+import { validateStrictPagination } from '../utils/schema.js';
+import { businessListQuerySchema, geocodeQuerySchema } from '../validation/schemas.js';
 
 const router = Router();
+const publicSearchLimiter = createRateLimiter(RATE_LIMIT_POLICIES.publicSearch);
+const geocodeLimiter = createRateLimiter(RATE_LIMIT_POLICIES.geocode);
+const merchantCatalogWriteLimiter = createRateLimiter(RATE_LIMIT_POLICIES.merchantCatalogWrite);
 const VALID_BUSINESS_IDENTIFIER = /^[a-zA-Z0-9_-]{1,120}$/;
 const MAX_MIN_ORDER_AMOUNT_INR = 10_000_000;
 
@@ -112,17 +125,88 @@ function slugify(text: string): string {
 }
 
 // Get all businesses (with discovery search, pagination, active-only enforcement & distance sorting)
-router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
+router.get('/', optionalAuth, publicSearchLimiter, validateRequest({ query: businessListQuerySchema }), async (req: AuthRequest, res: Response) => {
   try {
     const { q, category, minRating, openNow, sort, city, limit, page, lat, lng } = req.query;
+
+    if (limit !== undefined || page !== undefined) {
+      const pagCheck = validateStrictPagination({ page, limit }, { maxLimit: 100, defaultLimit: 12, maxPage: 2000 });
+      if (!pagCheck.ok) {
+        return res.status(400).json({ success: false, code: pagCheck.code, message: pagCheck.message });
+      }
+    }
+
+    if (minRating !== undefined && String(minRating).trim() !== '') {
+      const minNum = Number(minRating);
+      if (!Number.isFinite(minNum) || minNum < 1 || minNum > 5) {
+        return res.status(400).json({ success: false, message: 'minRating must be between 1 and 5.' });
+      }
+    }
 
     const isAdmin = isAdminRole(req.user?.role);
     const dbFilter: Record<string, any> = { isDeleted: { $ne: true } };
     if (!isAdmin) {
       dbFilter.status = 'active';
     }
+    if (minRating !== undefined && String(minRating).trim() !== '') {
+      const min = parseFloat(String(minRating));
+      if (Number.isFinite(min)) {
+        dbFilter.rating = { $gte: min };
+      }
+    }
 
-    const rawBusinesses = await Business.find(dbFilter);
+    const publicProjection =
+      '-documents -applicantDetails -registrationDetails -statusAudit -statusReason -reviewedAt -reviewedBy -isDeleted -deletedAt -deletedBy -deliveryAdminControl -settlementConfig.linkedAccountId -__v';
+
+    const parsedLimit = limit ? Math.min(50, Math.max(1, parseInt(String(limit), 10) || 12)) : 0;
+    const parsedPage = page ? Math.max(1, parseInt(String(page), 10) || 1) : 1;
+
+    const userLat = lat !== undefined ? Number(lat) : NaN;
+    const userLng = lng !== undefined ? Number(lng) : NaN;
+    const hasValidUserCoords =
+      Number.isFinite(userLat) &&
+      Number.isFinite(userLng) &&
+      Math.abs(userLat) <= 90 &&
+      Math.abs(userLng) <= 180;
+
+    const canPaginateDirectlyInDb =
+      parsedLimit > 0 &&
+      (!category || category === 'all' || category === 'All Categories') &&
+      !city &&
+      openNow !== 'true' &&
+      !q &&
+      sort !== 'distance' &&
+      !hasValidUserCoords;
+
+    if (canPaginateDirectlyInDb) {
+      const sortSpec: Record<string, 1 | -1> =
+        sort === 'reviews'
+          ? { reviewCount: -1, _id: -1 }
+          : sort === 'name'
+            ? { name: 1, _id: 1 }
+            : { rating: -1, _id: -1 };
+      const skip = (parsedPage - 1) * parsedLimit;
+      const [totalCount, pagedDocs] = await Promise.all([
+        Business.countDocuments(dbFilter),
+        Business.find(dbFilter)
+          .select(publicProjection)
+          .sort(sortSpec)
+          .skip(skip)
+          .limit(parsedLimit)
+          .lean(),
+      ]);
+      const data = pagedDocs.map(b => sanitizePublicBusiness(b));
+      return res.json({
+        success: true,
+        data,
+        count: data.length,
+        total: totalCount,
+        page: parsedPage,
+        limit: parsedLimit,
+      });
+    }
+
+    const rawBusinesses = await Business.find(dbFilter).select(publicProjection).lean();
 
     // Dynamically calculate Open Now status for every business and strip private verification fields
     let businesses = rawBusinesses.map(b => sanitizePublicBusiness(b));
@@ -151,63 +235,53 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
       );
     }
 
-    if (minRating) {
-      const min = parseFloat(String(minRating));
-      businesses = businesses.filter(b => (b.rating || 0) >= min);
-    }
-
     if (openNow === 'true') {
       businesses = businesses.filter(b => b.isOpen === true);
     }
 
     if (q) {
-      const queryStr = String(q).toLowerCase();
-      // Search in matching products and services in MongoDB
-      const matchingProducts = await Product.find({
-        isDeleted: { $ne: true },
-        isAvailable: true,
-        moderationStatus: { $ne: 'hidden' },
-        $or: [
-          { name: { $regex: queryStr, $options: 'i' } },
-          { description: { $regex: queryStr, $options: 'i' } },
-          { category: { $regex: queryStr, $options: 'i' } },
-        ],
-      });
-      const matchingServices = await Service.find({
-        $or: [
-          { name: { $regex: queryStr, $options: 'i' } },
-          { description: { $regex: queryStr, $options: 'i' } },
-        ],
-      });
+      const normalizedQ = String(q).trim().toLowerCase();
+      const escapedQuery = escapeRegex(normalizedQ);
+      const [matchingProductBizIds, matchingServiceBizIds] = await Promise.all([
+        Product.distinct('business', {
+          isDeleted: { $ne: true },
+          isAvailable: true,
+          moderationStatus: { $ne: 'hidden' },
+          $or: [
+            { name: { $regex: escapedQuery, $options: 'i' } },
+            { description: { $regex: escapedQuery, $options: 'i' } },
+            { category: { $regex: escapedQuery, $options: 'i' } },
+          ],
+        }),
+        Service.distinct('business', {
+          $or: [
+            { name: { $regex: escapedQuery, $options: 'i' } },
+            { description: { $regex: escapedQuery, $options: 'i' } },
+          ],
+        }),
+      ]);
       const matchedBusinessIds = new Set([
-        ...matchingProducts.map(p => p.business.toString()),
-        ...matchingServices.map(s => s.business.toString()),
+        ...matchingProductBizIds.map((id: any) => String(id)),
+        ...matchingServiceBizIds.map((id: any) => String(id)),
       ]);
 
       // Search in business name, tagline, description, address, city, category, or matching catalog items
       businesses = businesses.filter(b => {
         const idStr = b._id.toString();
         return (
-          b.name?.toLowerCase().includes(queryStr) ||
-          b.tagline?.toLowerCase().includes(queryStr) ||
-          b.description?.toLowerCase().includes(queryStr) ||
-          b.category?.toLowerCase().includes(queryStr) ||
-          b.city?.toLowerCase().includes(queryStr) ||
-          b.address?.toLowerCase().includes(queryStr) ||
-          b.state?.toLowerCase().includes(queryStr) ||
+          b.name?.toLowerCase().includes(normalizedQ) ||
+          b.tagline?.toLowerCase().includes(normalizedQ) ||
+          b.description?.toLowerCase().includes(normalizedQ) ||
+          b.category?.toLowerCase().includes(normalizedQ) ||
+          b.city?.toLowerCase().includes(normalizedQ) ||
+          b.address?.toLowerCase().includes(normalizedQ) ||
+          b.state?.toLowerCase().includes(normalizedQ) ||
           matchedBusinessIds.has(idStr)
         );
       });
     }
 
     // Optional reliable coordinate distance calculation
-    const userLat = lat !== undefined ? Number(lat) : NaN;
-    const userLng = lng !== undefined ? Number(lng) : NaN;
-    const hasValidUserCoords =
-      Number.isFinite(userLat) &&
-      Number.isFinite(userLng) &&
-      Math.abs(userLat) <= 90 &&
-      Math.abs(userLng) <= 180;
 
     if (hasValidUserCoords) {
       const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -249,8 +323,6 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
     }
 
     const total = businesses.length;
-    const parsedLimit = limit ? Math.min(50, Math.max(1, parseInt(String(limit), 10) || 12)) : 0;
-    const parsedPage = page ? Math.max(1, parseInt(String(page), 10) || 1) : 1;
 
     if (parsedLimit > 0) {
       const start = (parsedPage - 1) * parsedLimit;
@@ -271,7 +343,7 @@ router.get('/', optionalAuth, async (req: AuthRequest, res: Response) => {
 });
 
 // Geocode an address/city on the fly
-router.get('/geocode', async (req, res) => {
+router.get('/geocode', geocodeLimiter, validateRequest({ query: geocodeQuerySchema }), async (req, res) => {
   try {
     const { address, city, state, postalCode, country } = req.query;
     const result = await geocodeAddress({
@@ -296,7 +368,10 @@ router.get('/owner/my-businesses', authenticateToken, requireRole('owner', 'admi
     const businesses = await Business.find({
       owner: req.user!._id,
       isDeleted: { $ne: true },
-    }).sort({ createdAt: 1 });
+    })
+      .select('-documents.storageData')
+      .sort({ createdAt: 1 })
+      .lean();
     const enriched = businesses.map((b: any) => {
       const doc = typeof b.toObject === 'function' ? b.toObject() : { ...b };
       doc.isOpen = calculateIsOpenNow(b.openingHours, b.timezone);
@@ -317,7 +392,9 @@ router.get('/owner/my-business', authenticateToken, requireRole('owner', 'admin'
     const requestedBusinessId = typeof req.query.businessId === 'string' ? req.query.businessId.trim() : '';
 
     if (requestedBusinessId) {
-      const selected = await Business.findById(requestedBusinessId);
+      const selected = await Business.findById(requestedBusinessId)
+        .select('-documents.storageData')
+        .lean();
       if (!selected || selected.isDeleted) {
         return res.status(404).json({ success: false, message: 'Business not found.' });
       }
@@ -335,7 +412,10 @@ router.get('/owner/my-business', authenticateToken, requireRole('owner', 'admin'
     const owned = await Business.find({
       owner: req.user!._id,
       isDeleted: { $ne: true },
-    }).sort({ createdAt: 1 });
+    })
+      .select('-documents.storageData')
+      .sort({ createdAt: 1 })
+      .lean();
     if (!owned || owned.length === 0) {
       return res.status(404).json({ success: false, message: 'No business profile found for this owner.' });
     }
@@ -361,7 +441,10 @@ router.get('/applications/my', authenticateToken, async (req: AuthRequest, res: 
     const applications = await Business.find({
       owner: req.user!._id,
       isDeleted: { $ne: true },
-    }).sort({ createdAt: -1 });
+    })
+      .select('-documents.storageData')
+      .sort({ createdAt: -1 })
+      .lean();
 
     return res.json({
       success: true,
@@ -484,8 +567,31 @@ router.put('/applications/:id', authenticateToken, async (req: AuthRequest, res:
     application.state = cleanState;
     application.country = cleanCountry;
     application.postalCode = cleanPostal;
-    if (body.logo !== undefined) application.logo = String(body.logo || '');
-    if (body.coverImage !== undefined) application.coverImage = String(body.coverImage || '');
+    const previousAppImages = [application.logo, application.coverImage];
+    if (body.logo !== undefined) {
+      const rawLogo = String(body.logo || '').trim();
+      if (!rawLogo) {
+        application.logo = '';
+      } else {
+        const logoCheck = validateImageAssetInput(rawLogo, { category: 'business' });
+        if (!logoCheck.valid) {
+          return res.status(400).json({ success: false, message: logoCheck.message });
+        }
+        application.logo = logoCheck.url;
+      }
+    }
+    if (body.coverImage !== undefined) {
+      const rawCover = String(body.coverImage || '').trim();
+      if (!rawCover) {
+        application.coverImage = '';
+      } else {
+        const coverCheck = validateImageAssetInput(rawCover, { category: 'business' });
+        if (!coverCheck.valid) {
+          return res.status(400).json({ success: false, message: coverCheck.message });
+        }
+        application.coverImage = coverCheck.url;
+      }
+    }
     if (body.openingHours) application.openingHours = body.openingHours;
 
     if (body.applicantDetails && typeof body.applicantDetails === 'object') {
@@ -524,6 +630,17 @@ router.put('/applications/:id', authenticateToken, async (req: AuthRequest, res:
     }
 
     await application.save();
+
+    if (body.logo !== undefined || body.coverImage !== undefined) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: previousAppImages,
+        nextUrls: [application.logo, application.coverImage],
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'business',
+        entityId: String(application._id),
+      });
+    }
 
     if (requestedStatus === 'pending') {
       await Notification.create({
@@ -564,6 +681,20 @@ router.get('/:id/documents/:docId', authenticateToken, async (req: AuthRequest, 
       return res.status(404).json({ success: false, message: 'Verification document not found.' });
     }
 
+    let resolvedDocDataUrl = doc.storageData;
+    if (
+      typeof doc.storageData === 'string' &&
+      doc.storageData.startsWith('cloudinary-auth://')
+    ) {
+      const buf = await resolvePrivateAttachmentBuffer(doc.storageData);
+      if (!buf) {
+        return res.status(404).json({ success: false, message: 'Private verification document bytes unavailable.' });
+      }
+      resolvedDocDataUrl = `data:${doc.mimeType};base64,${buf.toString('base64')}`;
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
     return res.json({
       success: true,
       data: {
@@ -573,7 +704,7 @@ router.get('/:id/documents/:docId', authenticateToken, async (req: AuthRequest, 
         fileName: doc.fileName,
         mimeType: doc.mimeType,
         sizeBytes: doc.sizeBytes,
-        dataUrl: doc.storageData,
+        dataUrl: resolvedDocDataUrl,
         uploadedAt: doc.uploadedAt,
       },
     });
@@ -665,7 +796,7 @@ router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
 });
 
 // Create business / submit merchant onboarding application
-router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/', authenticateToken, merchantCatalogWriteLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const effectiveSettings = await getEffectivePlatformSettings();
     if (
@@ -763,6 +894,24 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
     const postalErr = validateOptionalPostal(cleanPostal, cleanCountry);
     if (postalErr) {
       return res.status(400).json({ success: false, message: postalErr });
+    }
+
+    let sanitizedLogo = '';
+    if (typeof logo === 'string' && logo.trim()) {
+      const logoCheck = validateImageAssetInput(logo, { category: 'business' });
+      if (!logoCheck.valid) {
+        return res.status(400).json({ success: false, message: logoCheck.message });
+      }
+      sanitizedLogo = logoCheck.url;
+    }
+
+    let sanitizedCoverImage = '';
+    if (typeof coverImage === 'string' && coverImage.trim()) {
+      const coverCheck = validateImageAssetInput(coverImage, { category: 'business' });
+      if (!coverCheck.valid) {
+        return res.status(400).json({ success: false, message: coverCheck.message });
+      }
+      sanitizedCoverImage = coverCheck.url;
     }
 
     const validatedDocuments = [];
@@ -891,8 +1040,8 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       ],
       rating: 0,
       reviewCount: 0,
-      logo: logo || '',
-      coverImage: coverImage || '',
+      logo: sanitizedLogo,
+      coverImage: sanitizedCoverImage,
       deliveryAvailable: true,
       deliveryInstructions: '',
       pickupAvailable: true,
@@ -976,7 +1125,7 @@ const ALLOWED_BUSINESS_UPDATE_FIELDS = new Set([
 ]);
 
 // Update business (Owning Merchant or Admin profile edits; status changes belong to /api/admin/businesses/:id/status)
-router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.put('/:id', authenticateToken, requireRole('owner', 'admin'), merchantCatalogWriteLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const business = await Business.findById(req.params.id);
     if (!business || business.isDeleted) {
@@ -1036,7 +1185,20 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
         if (typeof body[field] !== 'string') {
           return res.status(400).json({ success: false, message: `${field} must be a string.` });
         }
-        updates[field] = field === 'logo' || field === 'coverImage' ? body[field] : body[field].trim();
+        if (field === 'logo' || field === 'coverImage') {
+          const cleanMedia = body[field].trim();
+          if (!cleanMedia) {
+            updates[field] = '';
+          } else {
+            const mediaCheck = validateImageAssetInput(cleanMedia, { category: 'business' });
+            if (!mediaCheck.valid) {
+              return res.status(400).json({ success: false, message: mediaCheck.message });
+            }
+            updates[field] = mediaCheck.url;
+          }
+        } else {
+          updates[field] = body[field].trim();
+        }
       }
     }
 
@@ -1439,11 +1601,22 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       }
     }
 
+    const prevBusinessMedia = [business.logo, business.coverImage];
     const updated = await Business.findByIdAndUpdate(
       req.params.id,
       { $set: updates },
       { returnDocument: 'after' }
     );
+    if (updated && (updates.logo !== undefined || updates.coverImage !== undefined)) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: prevBusinessMedia,
+        nextUrls: [updated.logo, updated.coverImage],
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'business',
+        entityId: String(updated._id),
+      });
+    }
     return res.json({
       success: true,
       message: 'Business profile updated successfully.',

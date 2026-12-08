@@ -13,8 +13,15 @@ import {
 } from '../services/cart.service.js';
 
 import { PricingError } from '../services/pricing.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
 
 const router = Router();
+const cartWriteLimiter = createRateLimiter(RATE_LIMIT_POLICIES.merchantCatalogWrite);
+router.use(authenticateToken);
+router.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  return cartWriteLimiter(req as AuthRequest, res, next);
+});
 
 function handleCartError(res: Response, error: any, fallback: string) {
   if (error instanceof CartError || error instanceof PricingError) {

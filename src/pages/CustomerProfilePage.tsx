@@ -6,6 +6,7 @@ import MessagingPreferencesCard from '../components/notifications/MessagingPrefe
 import { AddressType, UserAddress } from '../types/index.js';
 import { AddressFormCard } from '../components/common/AddressFormCard.js';
 import { formatAddressLines } from '../utils/addressValidation.js';
+import { SecureImageUploader } from '../components/common/SecureImageUploader.js';
 import {
   User,
   Phone,
@@ -85,17 +86,6 @@ export const CustomerProfilePage: React.FC = () => {
       </div>
     );
   }
-
-  const handleImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setProfileImage(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,41 +218,19 @@ export const CustomerProfilePage: React.FC = () => {
         className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 space-y-6 shadow-sm"
       >
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-neutral-100 dark:border-neutral-800">
-          <div className="flex items-center gap-4">
-            <div className="relative group">
-              {profileImage ? (
-                <img
-                  src={profileImage}
-                  alt={user.name}
-                  className="w-14 h-14 rounded-full object-cover border-2 border-amber-500 shrink-0"
-                />
-              ) : (
-                <div className="w-14 h-14 rounded-full bg-amber-500 text-neutral-950 flex items-center justify-center font-black text-xl shrink-0">
-                  {(name || user.name).charAt(0)}
-                </div>
-              )}
-              <label className="absolute bottom-0 right-0 bg-neutral-900 text-white p-1 rounded-full cursor-pointer hover:bg-neutral-800 transition-colors shadow-md">
-                <Camera className="w-3 h-3 text-amber-400" />
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleImageFile}
-                  className="hidden"
-                />
-              </label>
-            </div>
-            <div>
+          <div className="flex-1 min-w-[260px]">
+            <SecureImageUploader
+              category="profile"
+              value={profileImage}
+              onChange={setProfileImage}
+              previewVariant="avatar"
+              avatarFallbackText={name || user.name}
+              hint="Avatar: PNG, JPG, or WEBP · Max 3 MB · Click Save Profile below to persist"
+              disabled={savingProfile}
+            />
+            <div className="mt-2">
               <p className="font-bold text-sm text-neutral-900 dark:text-white">{name || user.name}</p>
               <p className="text-xs text-neutral-500">{user.email}</p>
-              <label className="text-[11px] text-amber-600 dark:text-amber-400 hover:underline cursor-pointer">
-                Change avatar
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleImageFile}
-                  className="hidden"
-                />
-              </label>
             </div>
           </div>
 

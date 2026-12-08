@@ -14,8 +14,10 @@ import {
   serializePublicReview,
 } from '../services/review.service.js';
 import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
 
 const router = Router();
+const reviewsWriteLimiter = createRateLimiter(RATE_LIMIT_POLICIES.reviewsWrite);
 
 const MAX_REVIEW_IMAGES = 4;
 const ALLOWED_SORTS = new Set(['recent', 'highest', 'lowest', 'helpful']);
@@ -386,7 +388,7 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
 });
 
 // Create a review (Product review requires verified completed purchase; Business review supports store & sub-ratings)
-router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/', authenticateToken, reviewsWriteLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const {
       businessId: rawBusinessId,

@@ -23,6 +23,7 @@ import {
 } from './paymentProvider/helpers.js';
 import { createSafeOrderNotification } from './orderNotifications.service.js';
 import { dispatchOrderStatusMessaging } from './messagingNotifications.service.js';
+import { processOrderLoyaltyAndReferralOnStateChange } from './referral.service.js';
 
 export class PickupOtpError extends Error {
   statusCode: number;
@@ -865,6 +866,16 @@ export async function verifyPickupOtpAndCompleteHandover(
       throw new PickupOtpError(409, 'Pickup order state changed concurrently.', 'PICKUP_CONCURRENT_CONFLICT');
     }
 
+    try {
+      await processOrderLoyaltyAndReferralOnStateChange({
+        order: overridden,
+        actorId: String(input.actorId),
+        actorRole: input.actorRole,
+      });
+    } catch (loyaltyErr) {
+      console.warn('[Pickup Override Loyalty Warning]:', loyaltyErr);
+    }
+
     return sanitizeOrderForCaller(overridden, 'admin');
   }
 
@@ -1113,6 +1124,16 @@ export async function verifyPickupOtpAndCompleteHandover(
     });
   } catch {
     // Non-blocking notification
+  }
+
+  try {
+    await processOrderLoyaltyAndReferralOnStateChange({
+      order: completed,
+      actorId: String(input.actorId),
+      actorRole: input.actorRole,
+    });
+  } catch (loyaltyErr) {
+    console.warn('[Pickup Completion Loyalty Warning]:', loyaltyErr);
   }
 
   return sanitizeOrderForCaller(completed, isAdmin ? 'admin' : 'merchant');

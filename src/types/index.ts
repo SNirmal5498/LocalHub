@@ -6342,3 +6342,190 @@ export interface SuperAdminPlatformSettingsOverview {
   };
   recentChangeHistory: PlatformSettingsAuditEntry[];
 }
+
+export type LoyaltyTierKey = 'bronze' | 'silver' | 'gold' | 'platinum';
+
+export interface LoyaltyTierConfig {
+  key: LoyaltyTierKey;
+  name: string;
+  description: string;
+  minQualifyingPoints: number;
+  minQualifyingSpend: number;
+  bonusEarnMultiplier: number;
+  badgeColor: string;
+  benefits: string[];
+}
+
+export interface LoyaltyConfig {
+  enabled: boolean;
+  pointsPerAmount: number;
+  amountStep: number;
+  roundingMode: 'floor' | 'round' | 'ceil';
+  qualifyingOrderStatuses: string[];
+  minOrderAmountForPoints: number;
+  maxPointsPerOrder: number | null;
+  includeTaxAndDelivery: boolean;
+  pointsToInrRate: number;
+  minRedemptionPoints: number;
+  maxRedemptionPointsPerReward: number;
+  rewardValidityDays: number;
+  pointsExpiryDays: number | null;
+  expiryReminderDays: number;
+  reversePointsOnRefundOrCancel: boolean;
+  clawbackShortfallPolicy: 'clamp_zero' | 'allow_negative';
+  tierEvaluationWindowDays: number | null;
+  tierDowngradePolicy: 'never_downgrade' | 'rolling_window_step_down';
+  tiers: LoyaltyTierConfig[];
+}
+
+export interface ReferralConfig {
+  enabled: boolean;
+  referrerRewardPoints: number;
+  refereeRewardPoints: number;
+  qualifyingAction: 'first_completed_paid_order';
+  minQualifyingOrderAmount: number;
+  maxSuccessfulReferralsPerUser: number | null;
+  rewardClaimWindowDays: number;
+  campaignExpiresAt: string | null;
+  reverseOnQualifyingOrderRefund: boolean;
+  suspiciousDailyReferralThreshold: number;
+}
+
+export interface CustomerLoyaltySummary {
+  account: {
+    _id: string;
+    customer: string;
+    referralCode: string;
+    availablePoints: number;
+    lifetimePointsEarned: number;
+    lifetimePointsRedeemed: number;
+    lifetimePointsExpired: number;
+    lifetimePointsReversed: number;
+    qualifyingSpendTotal: number;
+    currentTier: LoyaltyTierKey;
+    highestTierReached: LoyaltyTierKey;
+    tierUpdatedAt?: string | null;
+  };
+  expiry: {
+    pointsExpiryDays: number | null;
+    pointsExpiringSoon: number;
+    nextExpiryDate: string | null;
+  };
+  tier: {
+    current: LoyaltyTierConfig;
+    next: LoyaltyTierConfig | null;
+    allTiers: LoyaltyTierConfig[];
+    qualifyingPointsInWindow: number;
+    qualifyingSpendInWindow: number;
+    pointsNeededForNextTier: number;
+    spendNeededForNextTier: number;
+    evaluationWindowDays: number | null;
+    downgradePolicy: string;
+  };
+  programConfig: {
+    loyaltyEnabled: boolean;
+    referralEnabled: boolean;
+    pointsPerAmount: number;
+    amountStep: number;
+    minOrderAmountForPoints: number;
+    pointsToInrRate: number;
+    minRedemptionPoints: number;
+    maxRedemptionPointsPerReward: number;
+    rewardValidityDays: number;
+    reversePointsOnRefundOrCancel: boolean;
+    clawbackShortfallPolicy: string;
+    qualifyingOrderStatuses: string[];
+  };
+  activeVouchers: Array<{
+    _id: string;
+    rewardTitle: string;
+    rewardType: string;
+    pointsSpent: number;
+    rewardValue: number;
+    discountType: 'fixed' | 'percentage';
+    minimumOrder: number;
+    couponCode: string;
+    expiresAt: string;
+    status: string;
+  }>;
+}
+
+export interface LoyaltyRewardItem {
+  _id: string;
+  title: string;
+  description: string;
+  rewardType: 'discount_coupon' | 'fixed_checkout_discount' | 'special_reward';
+  pointsRequired: number;
+  rewardValue: number;
+  discountType: 'fixed' | 'percentage';
+  minimumOrder: number;
+  maximumDiscount?: number | null;
+  validityDays: number;
+  maxRedemptionsPerCustomer?: number | null;
+  totalQuota?: number | null;
+  redeemedCount: number;
+  minTierRequired: LoyaltyTierKey;
+  isActive: boolean;
+  usedByCustomer?: number;
+  tierEligible?: boolean;
+  customerLimitReached?: boolean;
+  globalExhausted?: boolean;
+  canRedeemNow?: boolean;
+}
+
+export interface LoyaltyTransactionItem {
+  _id: string;
+  type: string;
+  pointsDelta: number;
+  balanceAfter: number;
+  status: 'completed' | 'expired' | 'reversed';
+  source: string;
+  orderNumber?: string;
+  couponCode?: string;
+  expiresAt?: string | null;
+  reason: string;
+  createdAt: string;
+}
+
+export interface CustomerReferralSummary {
+  referralCode: string;
+  sharePath: string;
+  config: {
+    enabled: boolean;
+    referrerRewardPoints: number;
+    refereeRewardPoints: number;
+    qualifyingAction: string;
+    minQualifyingOrderAmount: number;
+    maxSuccessfulReferralsPerUser: number | null;
+    rewardClaimWindowDays: number;
+    campaignExpiresAt: string | null;
+  };
+  stats: {
+    totalReferred: number;
+    pendingCount: number;
+    rewardedCount: number;
+    reversedCount: number;
+    totalPointsEarnedFromReferrals: number;
+    remainingQuota: number | null;
+  };
+  incomingReferral?: {
+    status: string;
+    referralCodeUsed: string;
+    refereePointsAwarded: number;
+    qualifyingOrderNumber?: string;
+    rewardedAt?: string | null;
+    expiresAt?: string | null;
+  } | null;
+  referrals: Array<{
+    _id: string;
+    referredDisplayName: string;
+    status: string;
+    referrerPointsAwarded: number;
+    qualifyingOrderAmount: number;
+    qualifiedAt?: string | null;
+    rewardedAt?: string | null;
+    expiresAt?: string | null;
+    createdAt: string;
+  }>;
+}
+

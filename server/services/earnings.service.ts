@@ -177,9 +177,13 @@ export async function resolveActivePlatformSettings() {
 }
 
 export async function resolveCommissionAndPayoutConfig(
-  business: any
+  business: any,
+  preloaded?: {
+    settings?: any;
+    categoryRatesByName?: Map<string, number>;
+  }
 ): Promise<ResolvedCommissionRule> {
-  const settings = await resolveActivePlatformSettings();
+  const settings = preloaded?.settings ?? (await resolveActivePlatformSettings());
   const basis: CommissionCalculationBasis =
     settings?.commissionBasis === 'product_subtotal_after_discount' ||
     settings?.commissionBasis === 'subtotal_minus_discount_plus_tax'
@@ -258,18 +262,22 @@ export async function resolveCommissionAndPayoutConfig(
   }
 
   if (categoryName) {
-    const cat = await Category.findOne({ name: categoryName, isActive: true })
-      .select('name commissionRate')
-      .lean();
-    if (
-      typeof (cat as any)?.commissionRate === 'number' &&
-      Number.isFinite((cat as any).commissionRate) &&
-      (cat as any).commissionRate >= 0
-    ) {
+    let catRate: number | undefined;
+    if (preloaded?.categoryRatesByName) {
+      catRate = preloaded.categoryRatesByName.get(categoryName);
+    } else {
+      const cat = await Category.findOne({ name: categoryName, isActive: true })
+        .select('name commissionRate')
+        .lean();
+      if (typeof (cat as any)?.commissionRate === 'number') {
+        catRate = (cat as any).commissionRate;
+      }
+    }
+    if (typeof catRate === 'number' && Number.isFinite(catRate) && catRate >= 0) {
       return {
         commissionConfigured: true,
         commissionEnabled: true,
-        commissionRatePercent: Number((cat as any).commissionRate.toFixed(2)),
+        commissionRatePercent: Number(catRate.toFixed(2)),
         commissionSource: 'category_rate',
         commissionBasis: basis,
         roundingMode,
@@ -681,11 +689,7 @@ const VALID_EARNINGS_RANGES = new Set([
   'all',
 ]);
 
-async function loadActiveSettlementOrderMap(businessId: string) {
-  const settlements = await Settlement.find({ business: businessId })
-    .sort({ createdAt: -1 })
-    .lean();
-
+function summarizeSettlementsForBusiness(settlements: any[]) {
   const orderMap = new Map<string, { settlementId: string; status: string }>();
   let pendingPaise = 0;
   let eligiblePaise = 0;
@@ -750,6 +754,13 @@ async function loadActiveSettlementOrderMap(businessId: string) {
       settlementExtraDeductionsPaise,
     },
   };
+}
+
+async function loadActiveSettlementOrderMap(businessId: string) {
+  const settlements = await Settlement.find({ business: businessId })
+    .sort({ createdAt: -1 })
+    .lean();
+  return summarizeSettlementsForBusiness(settlements);
 }
 
 function resolveDateWindowSafe(params: {
@@ -3641,26 +3652,63 @@ export async function updateAdminSettlementConfig(
 }
 
 export async function getAdminMerchantPayableBalances() {
-  const [businesses, activeSettings] = await Promise.all([
+  const [businesses, activeSettings, activeCategories] = await Promise.all([
     Business.find({ isDeleted: { $ne: true } })
       .select('+settlementConfig.linkedAccountId')
       .sort({ name: 1 })
       .lean(),
     resolveActivePlatformSettings(),
+    Category.find({ isActive: true }).select('name commissionRate').lean(),
   ]);
+
+  const categoryRatesByName = new Map<string, number>();
+  for (const cat of activeCategories as any[]) {
+    if (typeof cat?.commissionRate === 'number' && Number.isFinite(cat.commissionRate)) {
+      categoryRatesByName.set(String(cat.name), cat.commissionRate);
+    }
+  }
+
+  const bizIds = businesses.map((b: any) => String(b._id));
+  const [allOrdersBatch, allSettlementsBatch] =
+    bizIds.length > 0
+      ? await Promise.all([
+          Order.find({ business: { $in: bizIds } })
+            .select(
+              '_id business orderNumber subtotal discount taxAmount deliveryFee refundedAmount totalAmount paymentStatus orderStatus financialSnapshot refunds refundRequest settlementId settlementStatus paymentConfirmedAt deliveredAt createdAt'
+            )
+            .lean(),
+          Settlement.find({ business: { $in: bizIds } })
+            .select('_id business status netSettlementAmount deductionDetails orderIds createdAt')
+            .sort({ createdAt: -1 })
+            .lean(),
+        ])
+      : [[], []];
+
+  const ordersByBiz = new Map<string, any[]>();
+  for (const ord of allOrdersBatch as any[]) {
+    const key = String(ord.business || '');
+    const arr = ordersByBiz.get(key);
+    if (arr) arr.push(ord);
+    else ordersByBiz.set(key, [ord]);
+  }
+
+  const settlementsByBiz = new Map<string, any[]>();
+  for (const stl of allSettlementsBatch as any[]) {
+    const key = String(stl.business || '');
+    const arr = settlementsByBiz.get(key);
+    if (arr) arr.push(stl);
+    else settlementsByBiz.set(key, [stl]);
+  }
 
   const rows = [];
   for (const biz of businesses) {
     const bizId = String(biz._id);
-    const [commissionRule, allOrders, settlementState] = await Promise.all([
-      resolveCommissionAndPayoutConfig(biz),
-      Order.find({ business: bizId })
-        .select(
-          '_id orderNumber subtotal discount taxAmount deliveryFee refundedAmount totalAmount paymentStatus orderStatus financialSnapshot refunds refundRequest settlementId settlementStatus paymentConfirmedAt deliveredAt createdAt'
-        )
-        .lean(),
-      loadActiveSettlementOrderMap(bizId),
-    ]);
+    const commissionRule = await resolveCommissionAndPayoutConfig(biz, {
+      settings: activeSettings,
+      categoryRatesByName,
+    });
+    const allOrders = ordersByBiz.get(bizId) || [];
+    const settlementState = summarizeSettlementsForBusiness(settlementsByBiz.get(bizId) || []);
 
     let grossPaise = 0;
     let refundPaise = 0;

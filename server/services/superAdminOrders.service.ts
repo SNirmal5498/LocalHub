@@ -8,6 +8,7 @@ import {
 import { sanitizeOrderForCaller } from './pickupOtp.service.js';
 import { restockOrderInventoryOnce } from './inventory.service.js';
 import { restoreCouponForOrderIfPermitted } from './offer.service.js';
+import { reverseOrderLoyaltyAndReferralOnRefundOrCancel } from './referral.service.js';
 import { syncOfflineCollectionCancelledIfPending } from './payment.service.js';
 import { ensureRefundRequestForCancelledPaidOrderOnce } from './cancellationRefund.service.js';
 import { cancelDeliveryOrderWithProviderSync, DeliveryFailureError } from './deliveryFailure.service.js';
@@ -1011,6 +1012,19 @@ export async function cancelSuperAdminOrder(params: {
     });
   } catch (couponErr) {
     console.warn('[SuperAdmin Cancel Coupon Restore Warning]:', couponErr);
+  }
+
+  try {
+    await reverseOrderLoyaltyAndReferralOnRefundOrCancel({
+      order: updated,
+      trigger: 'cancelled',
+      trancheKey: `superadmin_cancel:${String(updated._id)}`,
+      actorId: String(params.actor._id),
+      actorRole: params.actor.role,
+      reason: auditReason,
+    });
+  } catch (loyaltyErr) {
+    console.warn('[SuperAdmin Cancel Loyalty Reversal Warning]:', loyaltyErr);
   }
 
   // If payment was verified paid, create refund request cleanly via existing refund workflow (never faking refunded!)

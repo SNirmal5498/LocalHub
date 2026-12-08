@@ -465,6 +465,23 @@ export async function getOrCreateOrderConversation(params: {
   }
 }
 
+async function aggregateTotalUnreadCount(
+  match: Record<string, any>,
+  role: 'customer' | 'merchant'
+): Promise<number> {
+  const unreadField = role === 'merchant' ? '$merchantUnreadCount' : '$customerUnreadCount';
+  const rows = await OrderConversation.aggregate([
+    { $match: match },
+    {
+      $group: {
+        _id: null,
+        total: { $sum: { $ifNull: [unreadField, 0] } },
+      },
+    },
+  ]);
+  return Number(rows[0]?.total || 0);
+}
+
 export async function listConversationsForParticipant(params: {
   actorId: string;
   actorRole: string;
@@ -541,16 +558,14 @@ export async function listConversationsForParticipant(params: {
       ? { merchant: String(params.actorId), ...(cleanBusinessId ? { business: cleanBusinessId } : {}) }
       : { customer: String(params.actorId) };
 
-  const [items, total, unreadList] = await Promise.all([
+  const [items, total, totalUnreadCount] = await Promise.all([
     OrderConversation.find(query)
       .sort({ lastMessageAt: -1, updatedAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean(),
     OrderConversation.countDocuments(query),
-    OrderConversation.find(unreadAggMatch)
-      .select('customerUnreadCount merchantUnreadCount')
-      .lean(),
+    aggregateTotalUnreadCount(unreadAggMatch, rawScope),
   ]);
 
   const orderIds = items.map((c: any) => String(c.order));
@@ -560,15 +575,6 @@ export async function listConversationsForParticipant(params: {
         .lean()
     : [];
   const orderMap = new Map(orders.map((o: any) => [String(o._id), o]));
-
-  const totalUnreadCount = unreadList.reduce(
-    (sum: number, c: any) =>
-      sum +
-      (rawScope === 'merchant'
-        ? Number(c.merchantUnreadCount || 0)
-        : Number(c.customerUnreadCount || 0)),
-    0
-  );
 
   const serialized = items.map((c: any) => {
     const linkedOrder = orderMap.get(String(c.order));
@@ -651,14 +657,7 @@ async function computeTotalUnreadForUser(userId: string, role: 'customer' | 'mer
     role === 'merchant'
       ? { merchant: userId, ...(businessId ? { business: businessId } : {}) }
       : { customer: userId };
-  const rows = await OrderConversation.find(filter)
-    .select('customerUnreadCount merchantUnreadCount')
-    .lean();
-  return rows.reduce(
-    (sum: number, row: any) =>
-      sum + (role === 'merchant' ? Number(row.merchantUnreadCount || 0) : Number(row.customerUnreadCount || 0)),
-    0
-  );
+  return aggregateTotalUnreadCount(filter, role);
 }
 
 export async function getUnreadOrderMessageCount(params: {

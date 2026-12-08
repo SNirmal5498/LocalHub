@@ -8,8 +8,16 @@ import {
   listMerchantInventory,
   updateProductThresholdSetting,
 } from '../services/inventory.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import {
+  inventoryAdjustBodySchema,
+  inventoryThresholdBodySchema,
+  productIdParamSchema,
+} from '../validation/schemas.js';
 
 const router = Router();
+const inventoryWriteLimiter = createRateLimiter(RATE_LIMIT_POLICIES.merchantCatalogWrite);
 
 // List merchant inventory with search, stock status filters, sorting, pagination & summary KPIs
 router.get('/', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
@@ -97,7 +105,13 @@ router.all('/history*', authenticateToken, (_req: AuthRequest, res: Response) =>
 });
 
 // Atomic stock adjustment (add, reduce, set) with optimistic concurrency & negative stock checks
-router.patch('/:productId/adjust', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.patch(
+  '/:productId/adjust',
+  authenticateToken,
+  requireRole('owner', 'admin'),
+  inventoryWriteLimiter,
+  validateRequest({ params: productIdParamSchema, body: inventoryAdjustBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const result = await adjustInventoryStock({
       productId: req.params.productId,
@@ -130,7 +144,13 @@ router.patch('/:productId/adjust', authenticateToken, requireRole('owner', 'admi
 });
 
 // Update product low-stock alert threshold or inventory tracking mode
-router.patch('/:productId/threshold', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.patch(
+  '/:productId/threshold',
+  authenticateToken,
+  requireRole('owner', 'admin'),
+  inventoryWriteLimiter,
+  validateRequest({ params: productIdParamSchema, body: inventoryThresholdBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const updated = await updateProductThresholdSetting({
       productId: req.params.productId,

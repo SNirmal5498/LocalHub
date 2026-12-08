@@ -1,0 +1,389 @@
+import assert from 'node:assert/strict';
+import { ChildProcess, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import mongoose from 'mongoose';
+
+dotenv.config();
+
+import {
+  getAccessTokenExpiry,
+  getAllowedCorsOrigins,
+  getAppEnvironment,
+  getOrderedEnvFilesForMode,
+  getTrustProxySetting,
+  loadEnvironmentFiles,
+  redactConnectionUri,
+  validateRuntimeEnvironment,
+} from '../config/env.js';
+import { getJwtSecret } from '../middleware/auth.js';
+import { connectMongo } from '../db/mongo.js';
+import { getConfiguredFrontendUrl } from '../services/email.service.js';
+
+function resolveIsolatedTestMongoUri(dbName: string): string {
+  const baseUri = process.env.MONGO_URI?.trim() || 'mongodb://127.0.0.1:27017/localhub';
+  if (baseUri.startsWith('mongodb+srv://')) {
+    return `mongodb://127.0.0.1:27017/${dbName}`;
+  }
+  try {
+    const u = new URL(baseUri);
+    u.pathname = `/${dbName}`;
+    return u.toString();
+  } catch {
+    return `mongodb://127.0.0.1:27017/${dbName}`;
+  }
+}
+
+async function runProductionConfigTests() {
+  const runId = Date.now();
+  const prevEnvSnapshot = { ...process.env };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `lh_env_${runId}_`));
+  let server: http.Server | null = null;
+  let spawnedChild: ChildProcess | null = null;
+  let connected = false;
+
+  try {
+    // 1. Environment mode detection & ordered dotenv loading isolation
+    assert.equal(getAppEnvironment({ NODE_ENV: 'production' }), 'production');
+    assert.equal(getAppEnvironment({ NODE_ENV: 'test' }), 'test');
+    assert.equal(getAppEnvironment({ NODE_ENV: 'development' }), 'development');
+    assert.equal(getAppEnvironment({}), 'development');
+
+    assert.deepEqual(getOrderedEnvFilesForMode('production'), ['.env.production', '.env']);
+    assert.equal(getOrderedEnvFilesForMode('production').includes('.env.local'), false);
+    assert.deepEqual(getOrderedEnvFilesForMode('test'), ['.env.test', '.env']);
+    assert.equal(getOrderedEnvFilesForMode('test').includes('.env.production'), false);
+
+    fs.writeFileSync(path.join(tmpDir, '.env.local'), 'SAMPLE_ORIGIN_FLAG=local_dev_override\n');
+    fs.writeFileSync(path.join(tmpDir, '.env.production'), 'SAMPLE_ORIGIN_FLAG=prod_only\nHOST_VAR=from_file\n');
+    fs.writeFileSync(path.join(tmpDir, '.env'), 'SAMPLE_ORIGIN_FLAG=base_env\n');
+
+    delete process.env.SAMPLE_ORIGIN_FLAG;
+    process.env.HOST_VAR = 'from_host';
+    process.env.NODE_ENV = 'production';
+    loadEnvironmentFiles({ cwd: tmpDir, force: true });
+    assert.equal(
+      process.env.SAMPLE_ORIGIN_FLAG,
+      'prod_only',
+      'Production loader must read .env.production and NEVER load .env.local'
+    );
+    assert.equal(
+      process.env.HOST_VAR,
+      'from_host',
+      'Pre-set host environment variables must never be overwritten by dotenv files'
+    );
+
+    // 2. Base valid production env baseline & validation rules (using synthetic test values)
+    const strongTestJwt = 'synthetic_prod_jwt_key_at_least_32_characters_long_001';
+    const validProdEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: 'production',
+      PORT: '4000',
+      MONGO_URI: 'mongodb://127.0.0.1:27017/localhub_synthetic',
+      JWT_SECRET: strongTestJwt,
+      JWT_EXPIRY: '30m',
+      REFRESH_TOKEN_EXPIRES_IN: '14d',
+      CLIENT_URL: 'https://shop.example.com',
+      APP_BASE_URL: 'https://shop.example.com',
+    };
+
+    const okResult = validateRuntimeEnvironment(validProdEnv);
+    assert.equal(okResult.mode, 'production');
+    assert.equal(okResult.port, 4000);
+    assert.equal(getAccessTokenExpiry(validProdEnv), '30m');
+    assert.equal(getTrustProxySetting(validProdEnv), 1);
+    assert.deepEqual(getAllowedCorsOrigins(validProdEnv), ['https://shop.example.com']);
+
+    // 3. Missing / invalid / placeholder config rejection + secret non-disclosure in error text
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, MONGO_URI: '' }),
+      /MONGO_URI is required/
+    );
+    assert.throws(
+      () =>
+        validateRuntimeEnvironment({
+          ...validProdEnv,
+          MONGO_URI: 'mongodb+srv://admin:<password>@cluster.example.net/db',
+        }),
+      /placeholder credentials/
+    );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, JWT_SECRET: 'short_dev_key_16_char' }),
+      /at least 32 characters/
+    );
+    assert.throws(
+      () =>
+        validateRuntimeEnvironment({
+          ...validProdEnv,
+          JWT_SECRET: 'your_jwt_secret_here_padded_to_over_32_chars'.slice(0, 20),
+        }),
+      /32 characters/
+    );
+    assert.throws(
+      () =>
+        validateRuntimeEnvironment({
+          ...validProdEnv,
+          JWT_SECRET: 'your_jwt_secret_here',
+        }),
+      /32 characters|placeholder/
+    );
+    assert.throws(
+      () =>
+        validateRuntimeEnvironment({
+          ...validProdEnv,
+          JWT_SECRET: 'your_jwt_secret_here',
+          NODE_ENV: 'production',
+        })
+    );
+    assert.throws(
+      () =>
+        validateRuntimeEnvironment({
+          ...validProdEnv,
+          CORS_ORIGINS: '',
+          CLIENT_URL: '',
+          APP_BASE_URL: '',
+          FRONTEND_URL: '',
+        }),
+      /requires CORS_ORIGINS, CLIENT_URL, or APP_BASE_URL/
+    );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, PORT: '99999' }),
+      /PORT must be an integer/
+    );
+
+    // Partial Cloudinary error lists ONLY variable names, NEVER values!
+    let cloudErrMsg = '';
+    try {
+      validateRuntimeEnvironment({
+        ...validProdEnv,
+        CLOUDINARY_CLOUD_NAME: 'demo-cloud',
+        CLOUDINARY_API_KEY: 'SECRET_KEY_MUST_NOT_LEAK',
+        CLOUDINARY_API_SECRET: '',
+      });
+    } catch (e: any) {
+      cloudErrMsg = String(e?.message || '');
+    }
+    assert.match(cloudErrMsg, /CLOUDINARY_API_SECRET/);
+    assert.equal(cloudErrMsg.includes('SECRET_KEY_MUST_NOT_LEAK'), false);
+
+    // Mock payment / delivery providers strictly prohibited in production
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, PAYMENT_GATEWAY_MODE: 'mock' }),
+      /prohibited in production/
+    );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, DELIVERY_PROVIDER_MODE: 'mock' }),
+      /prohibited in production/
+    );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, EMAIL_PROVIDER: 'smtp', SMTP_HOST: 'smtp.example.com' }),
+      /SMTP_HOST, SMTP_USER, and SMTP_PASS/
+    );
+
+    // Development env works cleanly with dev-length >= 16 JWT secret and optional blanks
+    const devResult = validateRuntimeEnvironment({
+      NODE_ENV: 'development',
+      PORT: '3000',
+      MONGO_URI: 'mongodb://127.0.0.1:27017/localhub',
+      JWT_SECRET: 'dev_secret_16chars',
+      CLOUDINARY_CLOUD_NAME: '',
+      CLOUDINARY_API_KEY: '',
+      CLOUDINARY_API_SECRET: '',
+    });
+    assert.equal(devResult.mode, 'development');
+
+    // 4. Mongo URI credential redaction & no silent local fallback in production
+    const rawCredUri = 'mongodb+srv://produser:VerySecretPass123@cluster0.mongodb.net/localhub';
+    const redacted = redactConnectionUri(rawCredUri);
+    assert.equal(redacted.includes('VerySecretPass123'), false);
+    assert.equal(redacted, 'mongodb+srv://***:***@cluster0.mongodb.net/localhub');
+
+    process.env.NODE_ENV = 'production';
+    process.env.MONGO_URI = 'mongodb://produser:SecretMongo99@127.0.0.1:27999/unreachable_db';
+    process.env.JWT_SECRET = strongTestJwt;
+    let mongoFailMsg = '';
+    try {
+      await connectMongo();
+    } catch (mongoErr: any) {
+      mongoFailMsg = String(mongoErr?.message || '');
+    }
+    assert.ok(mongoFailMsg.length > 0, 'Production DB failure must throw cleanly without silent local fallback');
+    assert.equal(mongoFailMsg.includes('SecretMongo99'), false, 'DB failure message must never leak URI password');
+
+    // 5. Real production Express app checks (CORS, headers, health check, error masking, URL resolution)
+    process.env.MONGO_URI = prevEnvSnapshot.MONGO_URI;
+    const testMongoUri = resolveIsolatedTestMongoUri(`localhub_prod_cfg_test_${runId}`);
+    process.env.NODE_ENV = 'production';
+    process.env.MONGO_URI = testMongoUri;
+    process.env.JWT_SECRET = strongTestJwt;
+    process.env.CLIENT_URL = 'https://shop.example.com';
+    process.env.APP_BASE_URL = 'https://shop.example.com';
+
+    assert.equal(getJwtSecret(), strongTestJwt);
+    assert.equal(getConfiguredFrontendUrl(), 'https://shop.example.com');
+
+    await mongoose.connect(testMongoUri, { serverSelectionTimeoutMS: 5000 });
+    connected = true;
+
+    const { createServerApp, attachFinalErrorHandler } = await import('../../server.js');
+    const app = createServerApp();
+    app.get('/api/test-error-leak-check', (_req, _res, next) => {
+      next(new Error('INTERNAL_DB_SENSITIVE_DETAIL /var/secret/key'));
+    });
+    attachFinalErrorHandler(app);
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server!.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Health check + security headers
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('x-powered-by'), null);
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.status, 'ok');
+    assert.equal(healthJson.database, 'connected');
+    assert.equal(healthJson.environment, 'production');
+    assert.equal(JSON.stringify(healthJson).includes(strongTestJwt), false);
+
+    // CORS allowlist vs foreign origin rejection in production
+    const allowedOriginRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://shop.example.com' },
+    });
+    assert.equal(allowedOriginRes.status, 200);
+    assert.equal(
+      allowedOriginRes.headers.get('access-control-allow-origin'),
+      'https://shop.example.com'
+    );
+
+    const blockedOriginRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://malicious.example.org' },
+    });
+    assert.equal(blockedOriginRes.status, 403);
+
+    // Global 500 error masking in production (no stack trace or internal error leak)
+    const errRes = await fetch(`${baseUrl}/api/test-error-leak-check`);
+    assert.equal(errRes.status, 500);
+    const errJson = await errRes.json();
+    assert.equal(errJson.success, false);
+    assert.equal(errJson.stack, undefined);
+    assert.equal(JSON.stringify(errJson).includes('INTERNAL_DB_SENSITIVE_DETAIL'), false);
+
+    // 6. Real `server.ts` process startup in production mode (fail-fast + healthy boot + SPA serving)
+    const tsxCliPath = path.resolve(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
+    // 6a. Missing production config triggers clean non-zero startup exit
+    const failExitCode = await new Promise<number | null>((resolve) => {
+      const badChild = spawn(process.execPath, [tsxCliPath, 'server.ts'], {
+        cwd: process.cwd(),
+        env: {
+          ...prevEnvSnapshot,
+          NODE_ENV: 'production',
+          PORT: '0',
+          MONGO_URI: testMongoUri,
+          JWT_SECRET: strongTestJwt,
+          CLIENT_URL: '',
+          APP_BASE_URL: '',
+          FRONTEND_URL: '',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      badChild.on('exit', (code) => resolve(code));
+      setTimeout(() => {
+        badChild.kill();
+        resolve(-1);
+      }, 10000);
+    });
+    assert.notEqual(failExitCode, 0, 'Production server must refuse to start cleanly without CLIENT_URL/APP_BASE_URL');
+
+    // 6b. Valid production configuration starts full-stack server and serves `/api/health` + `dist/`
+    const freePort = await new Promise<number>((resolve, reject) => {
+      const probe = net.createServer();
+      probe.listen(0, '127.0.0.1', () => {
+        const p = (probe.address() as net.AddressInfo).port;
+        probe.close((e) => (e ? reject(e) : resolve(p)));
+      });
+    });
+
+    spawnedChild = spawn(process.execPath, [tsxCliPath, 'server.ts'], {
+      cwd: process.cwd(),
+      env: {
+        ...prevEnvSnapshot,
+        NODE_ENV: 'production',
+        PORT: String(freePort),
+        MONGO_URI: testMongoUri,
+        JWT_SECRET: strongTestJwt,
+        CLIENT_URL: `http://127.0.0.1:${freePort}`,
+        APP_BASE_URL: `http://127.0.0.1:${freePort}`,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let childLogs = '';
+    spawnedChild.stdout?.on('data', (d) => {
+      childLogs += d.toString();
+    });
+    spawnedChild.stderr?.on('data', (d) => {
+      childLogs += d.toString();
+    });
+
+    const prodBase = `http://127.0.0.1:${freePort}`;
+    let bootHealth: any = null;
+    for (let i = 0; i < 60; i++) {
+      if (spawnedChild.exitCode !== null) break;
+      try {
+        const res = await fetch(`${prodBase}/api/health`);
+        if (res.status === 200) {
+          bootHealth = await res.json();
+          break;
+        }
+      } catch {
+        // wait until listening
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    assert.ok(bootHealth, `Expected production server boot at ${prodBase}, logs: ${childLogs}`);
+    assert.equal(bootHealth.status, 'ok');
+    assert.equal(bootHealth.environment, 'production');
+    assert.equal(bootHealth.database, 'connected');
+
+    if (fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'))) {
+      const spaRes = await fetch(`${prodBase}/`);
+      assert.equal(spaRes.status, 200);
+      const html = await spaRes.text();
+      assert.match(html, /LocalHub/i);
+    }
+
+    console.log('ALL PRODUCTION ENVIRONMENT CONFIGURATION TESTS PASSED!');
+  } finally {
+    process.env = prevEnvSnapshot;
+    if (spawnedChild && !spawnedChild.killed) {
+      spawnedChild.kill();
+    }
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    if (connected) {
+      try {
+        await mongoose.connection.dropDatabase();
+      } catch {
+        // ignore cleanup error
+      }
+      await mongoose.disconnect();
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+runProductionConfigTests().catch((err) => {
+  console.error('PRODUCTION CONFIG TEST FAILED:', err);
+  process.exit(1);
+});

@@ -145,9 +145,8 @@ const SupportTicketSchema = new Schema<ISupportTicket>(
       type: String,
       enum: SUPPORT_TICKET_STATUSES,
       default: 'Open',
-      index: true,
     },
-    createdBy: { type: String, required: true, index: true },
+    createdBy: { type: String, required: true },
     createdByRole: {
       type: String,
       enum: ['customer', 'merchant'],
@@ -155,18 +154,18 @@ const SupportTicketSchema = new Schema<ISupportTicket>(
       index: true,
     },
     creatorDisplayName: { type: String, required: true, trim: true, maxlength: 120 },
-    relatedBusiness: { type: String, default: null, index: true },
+    relatedBusiness: { type: String, default: null },
     relatedBusinessName: { type: String, default: '', trim: true, maxlength: 160 },
     relatedOrder: { type: String, default: null, index: true },
     relatedOrderNumber: { type: String, default: '', trim: true, maxlength: 80 },
-    assignedAdmin: { type: String, default: null, index: true },
+    assignedAdmin: { type: String, default: null },
     assignedAdminName: { type: String, default: '', trim: true, maxlength: 120 },
     assignedAt: { type: Date, default: null },
     attachments: { type: [SupportAttachmentSchema], default: [] },
     statusHistory: { type: [SupportStatusHistorySchema], default: [] },
     publicMessageCount: { type: Number, default: 0, min: 0 },
     internalNoteCount: { type: Number, default: 0, min: 0 },
-    lastActivityAt: { type: Date, default: Date.now, index: true },
+    lastActivityAt: { type: Date, default: Date.now },
     lastPublicReplyAt: { type: Date, default: null },
     lastPublicReplyRole: {
       type: String,
@@ -208,6 +207,8 @@ const SupportTicketSchema = new Schema<ISupportTicket>(
 SupportTicketSchema.index({ createdBy: 1, createdAt: -1 });
 SupportTicketSchema.index({ relatedBusiness: 1, createdAt: -1 });
 SupportTicketSchema.index({ status: 1, priority: 1, createdAt: -1 });
+SupportTicketSchema.index({ status: 1, lastActivityAt: -1, createdAt: -1 });
+SupportTicketSchema.index({ lastActivityAt: -1, createdAt: -1 });
 SupportTicketSchema.index({ assignedAdmin: 1, status: 1, lastActivityAt: -1 });
 
 export const SupportTicket =

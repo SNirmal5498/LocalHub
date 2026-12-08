@@ -15,6 +15,8 @@ import {
   Trash2,
   ShieldCheck,
 } from 'lucide-react';
+import { SecureImageUploader } from '../../components/common/SecureImageUploader.js';
+import { validateClientUploadFile } from '../../utils/fileUpload.js';
 
 const DEFAULT_CATEGORIES: Category[] = [
   { _id: 'cat-1', name: 'Food & Bakery', slug: 'food-bakery', icon: 'Cake', isActive: true },
@@ -127,57 +129,33 @@ export const BusinessCreatePage: React.FC = () => {
     e.target.value = '';
     if (!file) return;
 
-    const allowedTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      setError('Only PDF, PNG, JPG, and WEBP supporting documents are accepted.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Each verification document must be 5 MB or smaller.');
-      return;
-    }
     if (documents.length >= 5) {
       setError('You can attach at most 5 supporting documents.');
       return;
     }
 
+    const clientCheck = await validateClientUploadFile(file, 'document');
+    if (!clientCheck.valid) {
+      setError(clientCheck.error);
+      return;
+    }
+
     setError(null);
     setUploadingDoc(true);
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const dataUrl = String(reader.result || '');
-      const uploadRes = await api.uploadVerificationDocument({
-        fileName: file.name,
-        mimeType: file.type,
-        dataUrl,
+    const uploadRes = await api.uploadFileMultipart(
+      '/upload/document',
+      file,
+      {
         title: file.name,
         documentType: docTypeSelection,
-      });
-      setUploadingDoc(false);
-      if (uploadRes.success && uploadRes.data) {
-        setDocuments(prev => [...prev, uploadRes.data]);
-      } else {
-        setError(uploadRes.message || 'Failed to validate supporting document.');
+        category: 'document',
       }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => setLogo(reader.result as string);
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleCoverFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => setCoverImage(reader.result as string);
-      reader.readAsDataURL(file);
+    );
+    setUploadingDoc(false);
+    if (uploadRes.success && uploadRes.data) {
+      setDocuments(prev => [...prev, uploadRes.data]);
+    } else {
+      setError(uploadRes.message || 'Failed to validate supporting document.');
     }
   };
 
@@ -583,55 +561,25 @@ export const BusinessCreatePage: React.FC = () => {
           </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                Store Logo
-              </label>
-              <div className="flex items-center gap-3">
-                {logo ? (
-                  <img src={logo} alt="Logo preview" className="w-12 h-12 rounded-xl object-cover border" />
-                ) : (
-                  <div className="w-12 h-12 rounded-xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-neutral-400">
-                    <ImageIcon className="w-5 h-5" />
-                  </div>
-                )}
-                <div className="flex-1 space-y-1">
-                  <input
-                    type="url"
-                    value={logo}
-                    onChange={e => setLogo(e.target.value)}
-                    placeholder="Image URL or upload"
-                    className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800"
-                  />
-                  <label className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                    <ImageIcon className="w-3 h-3" /> Upload file
-                    <input type="file" accept="image/*" onChange={handleLogoFile} className="hidden" />
-                  </label>
-                </div>
-              </div>
-            </div>
+            <SecureImageUploader
+              category="business"
+              value={logo}
+              onChange={setLogo}
+              label="Store Logo"
+              allowUrlInput
+              urlPlaceholder="Image URL or upload"
+              previewVariant="square"
+            />
 
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                Store Cover Banner
-              </label>
-              <div className="space-y-2">
-                {coverImage && (
-                  <img src={coverImage} alt="Banner preview" className="w-full h-16 rounded-xl object-cover border" />
-                )}
-                <input
-                  type="url"
-                  value={coverImage}
-                  onChange={e => setCoverImage(e.target.value)}
-                  placeholder="Banner Image URL or upload"
-                  className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800"
-                />
-                <label className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                  <ImageIcon className="w-3 h-3" /> Upload file
-                  <input type="file" accept="image/*" onChange={handleCoverFile} className="hidden" />
-                </label>
-              </div>
-            </div>
+            <SecureImageUploader
+              category="business"
+              value={coverImage}
+              onChange={setCoverImage}
+              label="Store Cover Banner"
+              allowUrlInput
+              urlPlaceholder="Banner Image URL or upload"
+              previewVariant="banner"
+            />
           </div>
         </div>
 
@@ -726,7 +674,7 @@ export const BusinessCreatePage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <p className="text-xs font-bold text-neutral-900 dark:text-white">
-                  Upload Private Verification Document (PDF, PNG, JPG, WEBP · Max 5 MB)
+                  Upload Private Verification Document (PDF, PNG, JPG, WEBP · Max 10 MB)
                 </p>
                 <p className="text-[11px] text-neutral-500">
                   Stored privately for administrator review only — never displayed publicly.

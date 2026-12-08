@@ -501,6 +501,20 @@ export async function reviewCancellationRequest(params: {
     console.warn('[Cancellation Approval Coupon Restore Warning]:', couponErr);
   }
 
+  try {
+    const { reverseOrderLoyaltyAndReferralOnRefundOrCancel } = await import('./referral.service.js');
+    await reverseOrderLoyaltyAndReferralOnRefundOrCancel({
+      order: approved,
+      trigger: 'cancelled',
+      trancheKey: `cancel_approved:${String(approved._id)}`,
+      actorId: String(params.actorId),
+      actorRole: params.actorRole,
+      reason: approvalNote,
+    });
+  } catch (loyaltyErr) {
+    console.warn('[Cancellation Approval Loyalty Reversal Warning]:', loyaltyErr);
+  }
+
   await writeAuditTrail({
     actor: String(params.actorId),
     actorRole: params.actorRole,

@@ -16,8 +16,15 @@ import {
   verifyUserCanJoinConversationStream,
 } from '../services/orderMessaging.service.js';
 
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+
 const router = Router();
+const messagingWriteLimiter = createRateLimiter(RATE_LIMIT_POLICIES.messagingWrite);
 router.use(authenticateToken);
+router.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  return messagingWriteLimiter(req as AuthRequest, res, next);
+});
 
 function handleOrderMessagingError(res: Response, error: any, fallbackMessage: string) {
   if (error instanceof OrderMessagingError) {

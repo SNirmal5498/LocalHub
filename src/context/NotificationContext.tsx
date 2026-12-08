@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { Notification } from '../types/index.js';
-import { api } from '../services/api.js';
+import { api, API_BASE } from '../services/api.js';
 import { useAuth } from './AuthContext.js';
 
 interface NotificationContextType {
@@ -117,7 +117,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       try {
-        const res = await fetch('/api/notifications/stream', {
+        const res = await fetch(`${API_BASE}/notifications/stream`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: abortController.signal,
         });

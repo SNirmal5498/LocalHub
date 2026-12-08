@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../../services/api.js';
 import { Category, Product } from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
+import { validateClientUploadFile } from '../../utils/fileUpload.js';
 import {
   buildCombinationPreview,
   CombinationGroupDraft,
@@ -197,23 +198,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setUploadingImage(true);
     try {
       for (const file of files) {
-        if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
-          setError(`"${file.name}" is unsupported. Please upload PNG, JPG, or WEBP images.`);
-          continue;
-        }
-        if (file.size === 0 || file.size > MAX_IMAGE_BYTES) {
-          setError(`"${file.name}" exceeds the 5 MB limit.`);
+        const clientCheck = await validateClientUploadFile(file, 'product');
+        if (!clientCheck.valid) {
+          setError(clientCheck.error);
           continue;
         }
 
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
-          reader.readAsDataURL(file);
-        });
-
-        const uploadRes = await api.uploadProductImage(dataUrl, businessId);
+        const uploadRes = await api.uploadFileMultipart('/upload/product', file, { businessId });
         if (uploadRes.success && uploadRes.data?.url) {
           setImages(prev =>
             prev.includes(uploadRes.data.url) || prev.length >= MAX_PRODUCT_IMAGES

@@ -664,6 +664,9 @@ export interface IOrder {
   couponRestored?: boolean;
   couponRestoredAt?: Date | null;
   couponRestoredReason?: string;
+  loyaltyPointsAwarded?: number;
+  loyaltyPointsReversed?: number;
+  loyaltyTransactionId?: string | null;
   totalAmount: number;
   deliveryType: 'delivery' | 'pickup';
   deliveryAddress?: {
@@ -794,9 +797,9 @@ const RefundRecordSchema = new Schema<IRefundRequest>(
 const OrderSchema = new Schema<IOrder>({
   _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
   orderNumber: { type: String, required: true, unique: true, index: true },
-  customer: { type: String, required: true, index: true },
+  customer: { type: String, required: true },
   customerName: { type: String, required: true },
-  business: { type: String, required: true, index: true },
+  business: { type: String, required: true },
   businessName: { type: String, required: true },
   items: [{
     product: { type: String, required: true },
@@ -1036,6 +1039,9 @@ const OrderSchema = new Schema<IOrder>({
   couponRestored: { type: Boolean, default: false },
   couponRestoredAt: { type: Date, default: null },
   couponRestoredReason: { type: String, default: '' },
+  loyaltyPointsAwarded: { type: Number, default: 0, min: 0 },
+  loyaltyPointsReversed: { type: Number, default: 0, min: 0 },
+  loyaltyTransactionId: { type: String, default: null },
   totalAmount: { type: Number, required: true, min: [0, 'Total amount cannot be negative'] },
   deliveryType: { type: String, enum: ['delivery', 'pickup'], default: 'pickup' },
   deliveryAddress: {
@@ -1455,9 +1461,12 @@ const OrderSchema = new Schema<IOrder>({
 });
 
 OrderSchema.index({ createdAt: -1 });
+OrderSchema.index({ customer: 1, createdAt: -1, _id: -1 });
+OrderSchema.index({ customer: 1, orderStatus: 1, createdAt: -1 });
 OrderSchema.index({ paymentStatus: 1, orderStatus: 1, createdAt: -1 });
 OrderSchema.index({ paymentMethod: 1, paymentStatus: 1, createdAt: -1 });
 OrderSchema.index({ business: 1, createdAt: -1 });
+OrderSchema.index({ business: 1, orderStatus: 1, createdAt: -1 });
 OrderSchema.index({ business: 1, lastStatusUpdateAt: -1 });
 OrderSchema.index({ business: 1, deliveryType: 1, orderStatus: 1, createdAt: -1 });
 OrderSchema.index({ business: 1, 'deliveryAssignment.deliveryPersonId': 1, orderStatus: 1, createdAt: -1 });

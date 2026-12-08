@@ -11,6 +11,7 @@ import {
   Product,
   User,
 } from '../db/db.js';
+import { validateImageAssetInput } from './secureUpload.service.js';
 import {
   CAMPAIGN_STATUSES,
   CAMPAIGN_TYPES,
@@ -86,27 +87,14 @@ function sanitizeBannerUrl(raw: unknown): string {
   }
   const clean = raw.trim();
   if (!clean) return '';
-  if (clean.startsWith('/uploads/') || clean.startsWith('/assets/')) {
-    if (clean.includes('..') || clean.length > 400) {
-      throw new CampaignError(400, 'Invalid local banner path.', 'INVALID_BANNER');
-    }
-    return clean;
+  const checked = validateImageAssetInput(clean, {
+    category: 'campaign',
+    allowRelativeAsset: true,
+  });
+  if (!checked.valid) {
+    throw new CampaignError(400, checked.message, 'INVALID_BANNER');
   }
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(clean)) {
-    if (clean.length > 2_500_000) {
-      throw new CampaignError(400, 'Banner data URL exceeds size limit.', 'BANNER_TOO_LARGE');
-    }
-    return clean;
-  }
-  try {
-    const parsed = new URL(clean);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new Error('Invalid protocol');
-    }
-    return clean.slice(0, 500);
-  } catch {
-    throw new CampaignError(400, 'bannerImage must be an uploaded asset or valid HTTP(S) URL.', 'INVALID_BANNER');
-  }
+  return checked.url;
 }
 
 export async function dispatchPromotionalCampaignAlerts(params: {
@@ -1010,6 +998,12 @@ export async function getCustomerAvailableCouponsAndCampaigns(params: {
 
   const availableCoupons = rawOffers
     .filter((o: any) => {
+      if (
+        o.restrictedToCustomerId &&
+        (!params.customerId || String(o.restrictedToCustomerId) !== String(params.customerId))
+      ) {
+        return false;
+      }
       if (!isOfferCurrentlyValid(o, now)) return false;
       const own = o.ownershipType || 'merchant';
       if (own === 'merchant') {

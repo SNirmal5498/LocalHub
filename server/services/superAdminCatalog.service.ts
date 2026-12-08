@@ -28,6 +28,7 @@ import {
   validateProductTags,
 } from '../utils/productValidation.js';
 import { validateImageAssetInput } from '../routes/upload.routes.js';
+import { reconcileOwnedImageReplacements } from './secureUpload.service.js';
 
 export class SuperAdminCatalogError extends Error {
   statusCode: number;
@@ -1445,7 +1446,7 @@ export async function createSuperAdminCategory(params: {
 
   let safeImage = '';
   if (params.image !== undefined && String(params.image).trim() !== '') {
-    const imgCheck = validateImageAssetInput(params.image);
+    const imgCheck = validateImageAssetInput(params.image, { category: 'category' });
     if (!imgCheck.valid) {
       throw new SuperAdminCatalogError(400, imgCheck.message);
     }
@@ -1534,11 +1535,12 @@ export async function updateSuperAdminCategory(params: {
     category.icon =
       typeof params.icon === 'string' && params.icon.trim() ? params.icon.trim().slice(0, 40) : 'Tag';
   }
+  const previousCatImage = String(category.image || '');
   if (params.image !== undefined) {
     if (String(params.image || '').trim() === '') {
       category.image = '';
     } else {
-      const imgCheck = validateImageAssetInput(params.image);
+      const imgCheck = validateImageAssetInput(params.image, { category: 'category' });
       if (!imgCheck.valid) {
         throw new SuperAdminCatalogError(400, imgCheck.message);
       }
@@ -1553,6 +1555,16 @@ export async function updateSuperAdminCategory(params: {
   }
 
   await category.save();
+  if (params.image !== undefined) {
+    await reconcileOwnedImageReplacements({
+      previousUrls: [previousCatImage],
+      nextUrls: [category.image],
+      ownerId: String(params.actor._id),
+      isAdmin: true,
+      entityType: 'category',
+      entityId: String(category._id),
+    });
+  }
 
   // Propagate category rename cleanly across linked products and businesses
   if (nameChanged) {

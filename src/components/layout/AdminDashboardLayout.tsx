@@ -28,6 +28,7 @@ import {
   Truck,
   BarChart3,
   FileClock,
+  Award,
 } from 'lucide-react';
 
 export const AdminDashboardLayout: React.FC = () => {
@@ -62,6 +63,7 @@ export const AdminDashboardLayout: React.FC = () => {
     ...(user?.role === 'superadmin'
       ? [
         { label: 'Campaigns & Coupons', icon: Tags, path: '/admin/campaigns' },
+        { label: 'Loyalty & Referrals', icon: Award, path: '/admin/loyalty' },
         { label: 'Returns & Disputes', icon: RotateCcw, path: '/admin/returns' },
         { label: 'Disputes', icon: ShieldAlert, path: '/admin/disputes' },
         { label: 'Support Tickets', icon: LifeBuoy, path: '/admin/support' },

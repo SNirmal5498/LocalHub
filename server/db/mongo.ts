@@ -2,9 +2,39 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User.js';
 import { Category } from '../models/Category.js';
+import {
+  getAppEnvironment,
+  getMongoPoolConfig,
+  isProductionEnv,
+  redactConnectionUri,
+} from '../config/env.js';
 
 let isConnected = false;
 let cachedTxSupport: { connectionId: number; supported: boolean } | null = null;
+let listenersAttached = false;
+
+function attachMongoLifecycleListeners() {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  mongoose.connection.on('connected', () => {
+    isConnected = true;
+  });
+  mongoose.connection.on('reconnected', () => {
+    isConnected = true;
+    cachedTxSupport = null;
+    console.log('[MongoDB] Connection restored cleanly.');
+  });
+  mongoose.connection.on('disconnected', () => {
+    isConnected = false;
+    cachedTxSupport = null;
+    console.warn('[MongoDB] Connection lost; awaiting reconnect or shutdown.');
+  });
+  mongoose.connection.on('error', err => {
+    cachedTxSupport = null;
+    console.error('[MongoDB Connection Error]', redactConnectionUri(err?.message || 'Unknown error'));
+  });
+}
 
 /**
  * Checks whether the connected MongoDB deployment supports multi-document ACID transactions
@@ -31,41 +61,97 @@ export async function supportsMongoTransactions(): Promise<boolean> {
 }
 
 export async function connectMongo(): Promise<void> {
-  if (isConnected) return;
-
-  const mongoUri = process.env.MONGO_URI;
-
-  if (!mongoUri || !mongoUri.trim()) {
-    console.error('\n❌ [Environment Error] MONGO_URI is missing or empty in your .env file.');
-    console.error('Please configure MONGO_URI in D:\\Projects\\LocalHub\\.env\n');
-    throw new Error('[Environment Error] MONGO_URI is required in .env');
+  if (isConnected && mongoose.connection.readyState === 1) {
+    return;
   }
+  isConnected = false;
+
+  const mongoUri = process.env.MONGO_URI?.trim() || '';
+  const mode = getAppEnvironment();
+  const isProd = isProductionEnv();
+
+  if (!mongoUri) {
+    console.error('[Environment Error] MONGO_URI is missing or empty in server configuration.');
+    throw new Error('[Environment Error] MONGO_URI is required.');
+  }
+
+  const poolConfig = getMongoPoolConfig();
+  attachMongoLifecycleListeners();
+
+  const mongooseOptions: mongoose.ConnectOptions = {
+    serverSelectionTimeoutMS: poolConfig.serverSelectionTimeoutMS,
+    connectTimeoutMS: poolConfig.connectTimeoutMS,
+    socketTimeoutMS: poolConfig.socketTimeoutMS,
+    maxPoolSize: poolConfig.maxPoolSize,
+    minPoolSize: poolConfig.minPoolSize,
+    maxIdleTimeMS: poolConfig.maxIdleTimeMS,
+    heartbeatFrequencyMS: poolConfig.heartbeatFrequencyMS,
+    autoIndex: poolConfig.autoIndex,
+  };
 
   try {
-    console.log(`[MongoDB] Connecting to MongoDB at MONGO_URI...`);
-    await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 5000,
-    });
+    console.log(`[MongoDB] Connecting to configured ${mode} database (${redactConnectionUri(mongoUri)})...`);
+    await mongoose.connect(mongoUri, mongooseOptions);
     isConnected = true;
-    console.log(`[MongoDB] ✅ Successfully connected to MongoDB database.`);
+    console.log('[MongoDB] Connected cleanly to MongoDB database.');
     await initBaseSystemData();
   } catch (err: any) {
-    console.warn(`\n⚠️ [MongoDB Connection Warning] Failed to connect to primary MONGO_URI: ${err.message}`);
-    const localUri = 'mongodb://127.0.0.1:27017/localhub';
-    if (mongoUri !== localUri) {
-      console.log(`[MongoDB] Attempting fallback to local MongoDB (${localUri})...`);
-      try {
-        await mongoose.connect(localUri, { serverSelectionTimeoutMS: 4000 });
-        isConnected = true;
-        console.log(`[MongoDB] ✅ Successfully connected to local MongoDB fallback database.`);
-        await initBaseSystemData();
-        return;
-      } catch (localErr: any) {
-        console.error(`❌ [MongoDB Local Fallback Error] ${localErr.message}`);
+    const safeMsg = redactConnectionUri(err?.message || 'Connection failed');
+    console.warn(`[MongoDB Connection Error] Primary connection failed: ${safeMsg}`);
+
+    // Never silently fall back to local loopback DB in production or automated testing
+    if (mode === 'development') {
+      const localUri = 'mongodb://127.0.0.1:27017/localhub';
+      if (mongoUri !== localUri) {
+        console.log('[MongoDB] Attempting local development MongoDB fallback...');
+        try {
+          await mongoose.connect(localUri, { serverSelectionTimeoutMS: 4000 });
+          isConnected = true;
+          console.log('[MongoDB] Connected to local development MongoDB fallback.');
+          await initBaseSystemData();
+          return;
+        } catch (localErr: any) {
+          console.error(`[MongoDB Local Fallback Error] ${redactConnectionUri(localErr?.message || '')}`);
+        }
       }
     }
-    throw err;
+    await mongoose.disconnect().catch(() => {});
+    throw new Error(`MongoDB connection failed (${mode}): ${safeMsg}`);
   }
+}
+
+/**
+ * Gracefully drains active queries and closes the MongoDB connection pool.
+ */
+export async function disconnectMongo(): Promise<void> {
+  isConnected = false;
+  cachedTxSupport = null;
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
+  }
+}
+
+/**
+ * Controlled non-destructive index deployment utility for production migrations:
+ * ensures declared schema indexes exist without deleting existing collections/records.
+ */
+export async function ensureDatabaseIndexes(): Promise<{
+  modelsProcessed: number;
+  errors: Array<{ model: string; message: string }>;
+}> {
+  if (mongoose.connection.readyState !== 1) {
+    throw new Error('Cannot ensure database indexes before MongoDB connection is ready.');
+  }
+  const modelNames = mongoose.modelNames();
+  const errors: Array<{ model: string; message: string }> = [];
+  for (const name of modelNames) {
+    try {
+      await mongoose.models[name].createIndexes();
+    } catch (err: any) {
+      errors.push({ model: name, message: err?.message || 'Index creation failed' });
+    }
+  }
+  return { modelsProcessed: modelNames.length, errors };
 }
 
 /**
@@ -94,7 +180,7 @@ async function initBaseSystemData() {
           profileImage: '',
           favorites: [],
         });
-        console.log(`[MongoDB Security] Initial Platform SuperAdmin created (${adminEmail}).`);
+        console.log('[MongoDB Security] Initial Platform SuperAdmin created.');
       }
     }
 
@@ -145,8 +231,10 @@ async function initBaseSystemData() {
       console.log(`[MongoDB] Cleaned up legacy demo storefronts and records.`);
     }
 
-    // 4. Automatically heal and geocode real business locations
-    await healBusinessLocations();
+    // 4. Heal missing business coordinates in local development only
+    if (getAppEnvironment() === 'development') {
+      await healBusinessLocations();
+    }
   } catch (err) {
     console.error('[MongoDB] Error during system initialization:', err);
   }
@@ -161,7 +249,9 @@ export async function healBusinessLocations() {
     const { Business } = await import('../models/Business.js');
     const { geocodeAddress, isSanFranciscoPlaceholder, isValidCoordinate } = await import('../utils/geocoder.js');
 
-    const businesses = await Business.find({});
+    const businesses = await Business.find({ isDeleted: { $ne: true } })
+      .select('_id name address city state postalCode country latitude longitude')
+      .lean();
     for (const b of businesses) {
       const needsHeal =
         !isValidCoordinate(b.latitude, b.longitude) ||
@@ -178,17 +268,24 @@ export async function healBusinessLocations() {
         });
 
         if (result && isValidCoordinate(result.latitude, result.longitude)) {
-          b.latitude = result.latitude;
-          b.longitude = result.longitude;
-          if (!b.country) b.country = 'India';
-          await b.save();
+          await Business.updateOne(
+            { _id: b._id },
+            {
+              $set: {
+                latitude: result.latitude,
+                longitude: result.longitude,
+                ...(!b.country ? { country: 'India' } : {}),
+              },
+            }
+          );
           console.log(`[Location Healing] ✅ Updated "${b.name}" coordinates to [${result.latitude}, ${result.longitude}] (${result.displayName})`);
         } else {
           // If geocoding fails, clear the misleading SF placeholder rather than leaving it pointing to San Francisco
           if (isSanFranciscoPlaceholder(b.latitude, b.longitude, b.city)) {
-            b.latitude = null;
-            b.longitude = null;
-            await b.save();
+            await Business.updateOne(
+              { _id: b._id },
+              { $set: { latitude: null, longitude: null } }
+            );
             console.log(`[Location Healing] ⚠️ Unset unintended placeholder coordinates for "${b.name}".`);
           }
         }

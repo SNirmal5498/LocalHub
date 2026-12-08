@@ -807,6 +807,17 @@ export async function confirmOfflinePayment(
   });
 
   try {
+    const { processOrderLoyaltyAndReferralOnStateChange } = await import('./referral.service.js');
+    await processOrderLoyaltyAndReferralOnStateChange({
+      order: updated,
+      actorId: input.actorId,
+      actorRole: input.actorRole,
+    });
+  } catch (loyaltyErr) {
+    console.warn('[Loyalty Hook Warning]:', loyaltyErr);
+  }
+
+  try {
     await Promise.all([
       ensureOrderInvoiceDocument(updated, {
         actorId: input.actorId,
@@ -2040,6 +2051,16 @@ export async function verifyOnlinePaymentResponse(params: {
         actorId: String(params.customerId),
         actorRole: 'customer',
       });
+      try {
+        const { processOrderLoyaltyAndReferralOnStateChange } = await import('./referral.service.js');
+        await processOrderLoyaltyAndReferralOnStateChange({
+          order: fresh,
+          actorId: String(params.customerId),
+          actorRole: 'customer',
+        });
+      } catch (loyaltyErr) {
+        console.warn('[Loyalty Hook Warning]:', loyaltyErr);
+      }
       return { idempotentReplay: true, verified: true, processing: false, order: fresh };
     }
     throw new PaymentError(409, 'Payment state changed concurrently. Please refresh.', 'CONCURRENT_VERIFY');
@@ -2049,6 +2070,17 @@ export async function verifyOnlinePaymentResponse(params: {
     actorId: String(params.customerId),
     actorRole: 'customer',
   });
+
+  try {
+    const { processOrderLoyaltyAndReferralOnStateChange } = await import('./referral.service.js');
+    await processOrderLoyaltyAndReferralOnStateChange({
+      order: updated,
+      actorId: String(params.customerId),
+      actorRole: 'customer',
+    });
+  } catch (loyaltyErr) {
+    console.warn('[Loyalty Hook Warning]:', loyaltyErr);
+  }
 
   try {
     await Promise.all([
@@ -3480,6 +3512,21 @@ export async function applyVerifiedGatewayRefundSettlement(params: {
     }
   }
 
+  try {
+    const { reverseOrderLoyaltyAndReferralOnRefundOrCancel } = await import('./referral.service.js');
+    await reverseOrderLoyaltyAndReferralOnRefundOrCancel({
+      order: saved,
+      trigger: nextPaymentStatus === 'refunded' ? 'full_refund' : 'partial_refund',
+      refundAmount: trancheRupees,
+      trancheKey: cleanRef,
+      actorId: params.actorId,
+      actorRole: params.actorRole,
+      reason: cleanReason || 'Verified refund settled',
+    });
+  } catch (loyaltyRevErr) {
+    console.warn('[Loyalty Reversal Warning] Refund loyalty reversal failed:', loyaltyRevErr);
+  }
+
   return { order: saved, refund: updatedRecord, duplicate: false, ignoredOutOfOrder: false };
 }
 
@@ -3750,6 +3797,17 @@ export async function reconcileOrderPaymentStatus(params: {
         actorId: params.actorId,
         actorRole: params.actorRole,
       });
+
+      try {
+        const { processOrderLoyaltyAndReferralOnStateChange } = await import('./referral.service.js');
+        await processOrderLoyaltyAndReferralOnStateChange({
+          order: paidUpdated,
+          actorId: params.actorId,
+          actorRole: params.actorRole,
+        });
+      } catch (loyaltyErr) {
+        console.warn('[Loyalty Hook Warning]:', loyaltyErr);
+      }
 
       try {
         await Promise.all([
@@ -5553,6 +5611,17 @@ export async function handleOnlinePaymentWebhook(
         actorRole: 'system',
         providerEventId: normalizedEventId,
       });
+
+      try {
+        const { processOrderLoyaltyAndReferralOnStateChange } = await import('./referral.service.js');
+        await processOrderLoyaltyAndReferralOnStateChange({
+          order: updated,
+          actorId: 'gateway_webhook',
+          actorRole: 'system',
+        });
+      } catch (loyaltyErr) {
+        console.warn('[Loyalty Hook Warning]:', loyaltyErr);
+      }
 
       try {
         await Promise.all([

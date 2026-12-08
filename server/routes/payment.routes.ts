@@ -16,8 +16,19 @@ import { executeUnifiedCheckout } from '../services/checkout.service.js';
 import { buildCheckoutInputFromRequest } from './order.routes.js';
 import { OrderError } from '../services/order.service.js';
 import { EarningsError } from '../services/earnings.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import {
+  idParamSchema,
+  paymentAttemptOutcomeBodySchema,
+  paymentMockCompleteBodySchema,
+  paymentSessionBodySchema,
+  paymentVerifyBodySchema,
+} from '../validation/schemas.js';
 
 const router = Router();
+const paymentOpsLimiter = createRateLimiter(RATE_LIMIT_POLICIES.paymentOps);
+const checkoutRateLimiter = createRateLimiter(RATE_LIMIT_POLICIES.customerCheckout);
 
 function conditionalRawWebhookMiddleware(req: Request, res: Response, next: NextFunction) {
   if (Buffer.isBuffer(req.body) || (req as any).rawBody !== undefined || (req as any)._body) {
@@ -125,7 +136,8 @@ router.get('/config-status', (_req: Request, res: Response) => {
 });
 
 // Unified authenticated checkout initiation alias (creates pending order + payment session)
-router.post('/checkout', authenticateToken, async (req: AuthRequest, res: Response) => {
+// Alias unified checkout route under /api/payments/checkout cleanly
+router.post('/checkout', authenticateToken, checkoutRateLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const parsed = buildCheckoutInputFromRequest(req);
     if (!parsed.ok) {
@@ -161,7 +173,12 @@ router.post('/checkout', authenticateToken, async (req: AuthRequest, res: Respon
 });
 
 // Owning Customer: Create or safely resume an online payment session for a pending online order
-router.post('/orders/:id/session', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post(
+  '/orders/:id/session',
+  authenticateToken,
+  paymentOpsLimiter,
+  validateRequest({ params: idParamSchema, body: paymentSessionBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const idempotencyKey = extractIdempotencyHeader(req) ?? req.body?.idempotencyKey;
     const session = await createOrResumeOnlinePaymentSession({
@@ -184,7 +201,12 @@ router.post('/orders/:id/session', authenticateToken, async (req: AuthRequest, r
 });
 
 // Owning Customer: Cryptographically verify gateway payment response on server
-router.post('/orders/:id/verify', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post(
+  '/orders/:id/verify',
+  authenticateToken,
+  paymentOpsLimiter,
+  validateRequest({ params: idParamSchema, body: paymentVerifyBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const result = await verifyOnlinePaymentResponse({
       orderId: req.params.id,
@@ -213,7 +235,12 @@ router.post('/orders/:id/verify', authenticateToken, async (req: AuthRequest, re
 });
 
 // Owning Customer: Record non-successful modal outcome (failed/cancelled/expired); never marks paid
-router.post('/orders/:id/attempt-outcome', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post(
+  '/orders/:id/attempt-outcome',
+  authenticateToken,
+  paymentOpsLimiter,
+  validateRequest({ params: idParamSchema, body: paymentAttemptOutcomeBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const outcome = await recordOnlinePaymentAttemptOutcome({
       orderId: req.params.id,
@@ -238,7 +265,12 @@ router.post('/orders/:id/attempt-outcome', authenticateToken, async (req: AuthRe
 });
 
 // Sandbox Mock Checkout Simulator (strictly blocked unless PAYMENT_GATEWAY_MODE="mock")
-router.post('/orders/:id/mock-complete', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post(
+  '/orders/:id/mock-complete',
+  authenticateToken,
+  paymentOpsLimiter,
+  validateRequest({ params: idParamSchema, body: paymentMockCompleteBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const rawOutcome = String(req.body?.outcome || 'successful').trim().toLowerCase();
     if (!['successful', 'failed', 'cancelled', 'expired'].includes(rawOutcome)) {
@@ -291,7 +323,12 @@ router.get('/orders/:id/status', authenticateToken, async (req: AuthRequest, res
 });
 
 // Authorized Caller (Owning Customer, Owning Merchant, or Admin): Reconcile pending/authorized/interrupted payment directly against active provider
-router.post('/orders/:id/reconcile', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post(
+  '/orders/:id/reconcile',
+  authenticateToken,
+  paymentOpsLimiter,
+  validateRequest({ params: idParamSchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     const result = await reconcileOrderPaymentStatus({
       orderId: req.params.id,

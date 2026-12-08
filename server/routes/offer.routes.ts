@@ -9,7 +9,6 @@ import {
   CampaignError,
 } from '../services/campaign.service.js';
 import {
-  enforceCouponValidationRateLimit,
   EvaluatedCartLine,
   evaluateOfferForCart,
   generateUniqueCouponCode,
@@ -25,8 +24,12 @@ import {
   resolveProductOrVariantPricePaise,
 } from '../services/pricing.service.js';
 import { fromPaise } from '../utils/currency.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import { offerValidateBodySchema } from '../validation/schemas.js';
 
 const router = Router();
+const couponValidateLimiter = createRateLimiter(RATE_LIMIT_POLICIES.couponValidate);
 
 function handleOfferError(res: Response, error: any) {
   if (error instanceof OfferServiceError) {
@@ -395,12 +398,8 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
 });
 
 // Validate coupon code (and calculate backend discount against real catalog items if provided)
-router.post('/validate', optionalAuth, async (req: AuthRequest, res) => {
+router.post('/validate', optionalAuth, couponValidateLimiter, validateRequest({ body: offerValidateBodySchema }), async (req: AuthRequest, res) => {
   try {
-    const rateKey = req.user?._id
-      ? `cust:${String(req.user._id)}`
-      : `ip:${String(req.ip || 'unknown')}`;
-    enforceCouponValidationRateLimit(rateKey);
 
     const { businessId, couponCode, subtotal, items } = req.body || {};
 

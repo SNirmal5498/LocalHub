@@ -7,6 +7,7 @@ import { getEffectivePlatformSettings } from '../services/superAdminPlatformSett
 import { CartError, reorderFromCustomerOrder } from '../services/cart.service.js';
 import { restockOrderInventoryOnce } from '../services/inventory.service.js';
 import { restoreCouponForOrderIfPermitted } from '../services/offer.service.js';
+import { reverseOrderLoyaltyAndReferralOnRefundOrCancel } from '../services/referral.service.js';
 import { escapeRegex } from '../utils/offerHelpers.js';
 import {
   confirmOfflinePayment,
@@ -37,6 +38,7 @@ import {
   sanitizeDeliveryAssignmentForCustomer,
   serializeOrderForDeliveryPerson,
 } from '../services/delivery.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
 import {
   clearPickupOtpRateLimitsForTesting,
   createInitialPickupOtpRecord,
@@ -115,6 +117,9 @@ const PROTECTED_ORDER_CREATION_FIELDS = [
   'adminNotes',
   'investigation',
 ] as const;
+
+const customerCheckoutLimiter = createRateLimiter(RATE_LIMIT_POLICIES.customerCheckout);
+const merchantOrderOpsLimiter = createRateLimiter(RATE_LIMIT_POLICIES.merchantOrderOps);
 
 const VALID_ORDER_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const REORDER_RATE_WINDOW_MS = 60 * 1000;
@@ -221,7 +226,7 @@ export function buildCheckoutInputFromRequest(req: AuthRequest) {
 }
 
 // Unified authenticated online/offline checkout (creates validated pending order + initial payment session for online orders)
-router.post('/checkout', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/checkout', authenticateToken, customerCheckoutLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const effectiveSettings = await getEffectivePlatformSettings();
     if (effectiveSettings.maintenanceMode && !isAdminRole(req.user!.role)) {
@@ -268,7 +273,7 @@ router.post('/checkout', authenticateToken, async (req: AuthRequest, res: Respon
 });
 
 // Place order (Customer)
-router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/', authenticateToken, customerCheckoutLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const effectiveSettings = await getEffectivePlatformSettings();
     if (effectiveSettings.maintenanceMode && !isAdminRole(req.user!.role)) {
@@ -669,7 +674,8 @@ router.get('/my-orders', authenticateToken, async (req: AuthRequest, res: Respon
       Order.find(filter)
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
-        .limit(limit),
+        .limit(limit)
+        .lean(),
       computeOrderSummaryCounts(customerScope),
     ]);
 
@@ -1039,8 +1045,8 @@ async function queryScopedMerchantOrders(params: {
   const [total, orders, summaryCounts] = await Promise.all([
     Order.countDocuments(filter),
     hasPagination
-      ? Order.find(filter).sort(sortSpec).skip((page - 1) * limit).limit(limit)
-      : Order.find(filter).sort(sortSpec),
+      ? Order.find(filter).sort(sortSpec).skip((page - 1) * limit).limit(limit).lean()
+      : Order.find(filter).sort(sortSpec).limit(200).lean(),
     computeOrderSummaryCounts(baseScope),
   ]);
 
@@ -1246,7 +1252,7 @@ router.get(
       }
 
       const [orders, allAssigned] = await Promise.all([
-        Order.find(filter).sort({ createdAt: -1 }),
+        Order.find(filter).sort({ createdAt: -1 }).lean(),
         Order.find(baseFilter).select('orderStatus').lean(),
       ]);
 
@@ -1558,6 +1564,19 @@ router.post('/:id/cancel', authenticateToken, async (req: AuthRequest, res: Resp
       });
     } catch (couponErr) {
       console.warn('[Order Cancel Coupon Restore Warning]:', couponErr);
+    }
+
+    try {
+      await reverseOrderLoyaltyAndReferralOnRefundOrCancel({
+        order: cancelled,
+        trigger: 'cancelled',
+        trancheKey: `cancel:${String(cancelled._id)}`,
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        reason: cleanReason,
+      });
+    } catch (loyaltyErr) {
+      console.warn('[Order Cancel Loyalty Reversal Warning]:', loyaltyErr);
     }
 
     const business = await Business.findById(order.business);
@@ -1911,6 +1930,19 @@ async function executeOrderStatusTransition(params: {
     } catch (couponErr) {
       console.warn('[Order Status Coupon Restore Warning]:', couponErr);
     }
+
+    try {
+      await reverseOrderLoyaltyAndReferralOnRefundOrCancel({
+        order: updated,
+        trigger: 'cancelled',
+        trancheKey: `cancel_status:${String(updated._id)}`,
+        actorId: String(req.user!._id),
+        actorRole: req.user!.role,
+        reason: historyReason || `Order marked ${targetStatus}`,
+      });
+    } catch (loyaltyErr) {
+      console.warn('[Order Status Loyalty Reversal Warning]:', loyaltyErr);
+    }
   }
 
   let responseOrder: any = updated;
@@ -1979,7 +2011,7 @@ async function executeOrderStatusTransition(params: {
 }
 
 // Accept an incoming pending order (Owning Merchant or Admin; preserves existing checkout stock deduction)
-router.post('/:id/accept', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.post('/:id/accept', authenticateToken, requireRole('owner', 'admin'), merchantOrderOpsLimiter, async (req: AuthRequest, res: Response) => {
   try {
     return await executeOrderStatusTransition({
       orderId: req.params.id,
@@ -1995,7 +2027,7 @@ router.post('/:id/accept', authenticateToken, requireRole('owner', 'admin'), asy
 });
 
 // Reject a pending order with mandatory reason & idempotent stock restoration
-router.post('/:id/reject', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.post('/:id/reject', authenticateToken, requireRole('owner', 'admin'), merchantOrderOpsLimiter, async (req: AuthRequest, res: Response) => {
   try {
     return await executeOrderStatusTransition({
       orderId: req.params.id,
@@ -2197,7 +2229,7 @@ router.post(
 );
 
 // Record an active fulfillment/delivery progress note in statusHistory without altering state
-router.post('/:id/progress', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.post('/:id/progress', authenticateToken, requireRole('owner', 'admin'), merchantOrderOpsLimiter, async (req: AuthRequest, res: Response) => {
   try {
     for (const field of [...PROTECTED_PAYMENT_BODY_FIELDS, 'paymentMethod', 'statusHistory', 'lastStatusUpdateAt'] as const) {
       if (req.body?.[field] !== undefined) {
@@ -2294,7 +2326,7 @@ router.post('/:id/progress', authenticateToken, requireRole('owner', 'admin'), a
 });
 
 // Update order status (Owning Merchant, Assigned Delivery Person for delivery transitions, or Admin; keeps paymentStatus strictly separate)
-router.put('/:id/status', authenticateToken, requireRole('owner', 'delivery_person', 'admin'), async (req: AuthRequest, res: Response) => {
+router.put('/:id/status', authenticateToken, requireRole('owner', 'delivery_person', 'admin'), merchantOrderOpsLimiter, async (req: AuthRequest, res: Response) => {
   try {
     return await executeOrderStatusTransition({
       orderId: req.params.id,
@@ -2311,7 +2343,7 @@ router.put('/:id/status', authenticateToken, requireRole('owner', 'delivery_pers
 });
 
 // Separate authorized payment confirmation & outcome endpoint (Owning Merchant, Assigned Delivery Personnel for COD, or Admin)
-router.put('/:id/payment', authenticateToken, requireRole('owner', 'delivery_person', 'admin'), async (req: AuthRequest, res: Response) => {
+router.put('/:id/payment', authenticateToken, requireRole('owner', 'delivery_person', 'admin'), merchantOrderOpsLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { paymentStatus, confirmed, reference, reason, refundAmount, collectedAmount } = req.body || {};
     const isDeliveryStaff = isDeliveryPersonRole(req.user!.role) && !isAdminRole(req.user!.role) && !checkMerchantRole(req.user!.role);

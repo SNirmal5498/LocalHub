@@ -9,8 +9,19 @@ import {
   listDisputesForParticipant,
 } from '../services/disputes.service.js';
 
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+
 const router = Router();
+const disputeCreateLimiter = createRateLimiter(RATE_LIMIT_POLICIES.supportAndReturnsCreate);
+const disputeActionLimiter = createRateLimiter(RATE_LIMIT_POLICIES.messagingWrite);
 router.use(authenticateToken);
+router.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  if (req.method === 'POST' && req.path === '/') {
+    return disputeCreateLimiter(req as AuthRequest, res, next);
+  }
+  return disputeActionLimiter(req as AuthRequest, res, next);
+});
 
 function handleDisputeError(res: Response, error: any, fallbackMessage: string) {
   if (error instanceof DisputeError) {

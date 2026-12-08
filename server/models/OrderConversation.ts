@@ -31,9 +31,9 @@ const OrderConversationSchema = new Schema<IOrderConversation>(
     orderNumber: { type: String, required: true, trim: true, maxlength: 80 },
     business: { type: String, required: true, trim: true, index: true },
     businessName: { type: String, required: true, trim: true, maxlength: 160 },
-    customer: { type: String, required: true, trim: true, index: true },
+    customer: { type: String, required: true, trim: true },
     customerDisplayName: { type: String, required: true, trim: true, maxlength: 120 },
-    merchant: { type: String, required: true, trim: true, index: true },
+    merchant: { type: String, required: true, trim: true },
     merchantDisplayName: { type: String, required: true, trim: true, maxlength: 120 },
     orderStatusSnapshot: { type: String, default: 'Pending', trim: true, maxlength: 60 },
     lastMessagePreview: { type: String, default: '', trim: true, maxlength: 200 },
@@ -59,6 +59,7 @@ const OrderConversationSchema = new Schema<IOrderConversation>(
 OrderConversationSchema.index({ order: 1 }, { unique: true });
 OrderConversationSchema.index({ order: 1, customer: 1, business: 1 }, { unique: true });
 OrderConversationSchema.index({ customer: 1, lastMessageAt: -1, updatedAt: -1 });
+OrderConversationSchema.index({ merchant: 1, lastMessageAt: -1, updatedAt: -1 });
 OrderConversationSchema.index({ merchant: 1, business: 1, lastMessageAt: -1, updatedAt: -1 });
 
 export const OrderConversation =

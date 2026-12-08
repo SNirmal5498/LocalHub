@@ -61,6 +61,7 @@ import { BusinessSettingsPage } from './pages/business/BusinessSettingsPage.js';
 import { CustomerSupportTicketsPage } from './pages/CustomerSupportTicketsPage.js';
 import { CustomerReturnsPage } from './pages/CustomerReturnsPage.js';
 import { CustomerCouponsPage } from './pages/CustomerCouponsPage.js';
+import { CustomerRewardsReferralsPage } from './pages/CustomerRewardsReferralsPage.js';
 
 import { AdminDashboardLayout } from './components/layout/AdminDashboardLayout.js';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage.js';
@@ -79,6 +80,7 @@ import { AdminDisputesPage } from './pages/admin/AdminDisputesPage.js';
 import { AdminReturnsPage } from './pages/admin/AdminReturnsPage.js';
 import { AdminSupportTicketsPage } from './pages/admin/AdminSupportTicketsPage.js';
 import { AdminCampaignsCouponsPage } from './pages/admin/AdminCampaignsCouponsPage.js';
+import { AdminLoyaltyReferralsPage } from './pages/admin/AdminLoyaltyReferralsPage.js';
 import { AdminProductsPage } from './pages/admin/AdminProductsPage.js';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage.js';
 import { AdminDeliverySettingsPage } from './pages/admin/AdminDeliverySettingsPage.js';
@@ -356,6 +358,16 @@ export default function App() {
                       }
                     />
                     <Route
+                      path="/customer/rewards"
+                      element={
+                        <PublicLayout>
+                          <RequireAuth>
+                            <CustomerRewardsReferralsPage />
+                          </RequireAuth>
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
                       path="/customer/favorites"
                       element={
                         <PublicLayout>
@@ -580,6 +592,7 @@ export default function App() {
                       <Route path="disputes" element={<AdminDisputesPage />} />
                       <Route path="returns" element={<AdminReturnsPage />} />
                       <Route path="campaigns" element={<AdminCampaignsCouponsPage />} />
+                      <Route path="loyalty" element={<AdminLoyaltyReferralsPage />} />
                       <Route path="support" element={<AdminSupportTicketsPage />} />
                       <Route path="products" element={<AdminProductsPage />} />
                       <Route path="categories" element={<AdminCategoriesPage />} />

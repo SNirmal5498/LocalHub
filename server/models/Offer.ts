@@ -25,6 +25,7 @@ export interface IOffer {
   applicableBusinesses?: string[];
   applicableProducts?: string[];
   applicableCategories?: string[];
+  restrictedToCustomerId?: string | null;
   firstOrderOnly?: boolean;
   newCustomerOnly?: boolean;
   newCustomerWindowDays?: number | null;
@@ -74,6 +75,7 @@ const OfferSchema = new Schema<IOffer>({
   applicableBusinesses: [{ type: String }],
   applicableProducts: [{ type: String }],
   applicableCategories: [{ type: String }],
+  restrictedToCustomerId: { type: String, default: null, index: true },
   firstOrderOnly: { type: Boolean, default: false },
   newCustomerOnly: { type: Boolean, default: false },
   newCustomerWindowDays: { type: Number, default: 30, min: 1, max: 365 },
@@ -94,6 +96,7 @@ const OfferSchema = new Schema<IOffer>({
   toObject: { virtuals: true },
 });
 
+OfferSchema.index({ business: 1, createdAt: -1 });
 OfferSchema.index({ business: 1, isActive: 1, startDate: 1, endDate: 1 });
 OfferSchema.index({ ownershipType: 1, isActive: 1, isSuspendedByAdmin: 1, startDate: 1, endDate: 1 });
 OfferSchema.index(
@@ -104,7 +107,6 @@ OfferSchema.index(
     partialFilterExpression: {
       isActive: true,
       couponCode: { $gt: '' },
-      business: { $type: 'string' },
     },
   }
 );

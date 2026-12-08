@@ -1,6 +1,7 @@
 import { Business, Category, Offer, Order, Product } from '../db/db.js';
 import { escapeRegex, isOfferCurrentlyValid } from '../utils/offerHelpers.js';
 import { computeProductSummaryFromVariants } from '../utils/variantValidation.js';
+import { validateStrictPagination } from '../utils/schema.js';
 
 export const MAX_PRICE_BOUND = 100_000_000;
 export const ALLOWED_PRODUCT_SORTS = new Set([
@@ -157,6 +158,27 @@ export interface MarketplaceProductQueryResult {
  * Shared MongoDB aggregation query for public marketplace product search,
  * category browsing, filtering, sorting, and pagination.
  */
+function computeEffectivePriceFromDoc(doc: any): number {
+  const variants = Array.isArray(doc?.variants) ? doc.variants : [];
+  if (doc?.hasVariants && variants.length > 0) {
+    const activePrices = variants
+      .filter((v: any) => v?.isActive === true)
+      .map((av: any) =>
+        av.discountPrice !== null && av.discountPrice !== undefined && av.discountPrice >= 0
+          ? Number(av.discountPrice)
+          : Number(av.price)
+      )
+      .filter((n: number) => Number.isFinite(n));
+    if (activePrices.length > 0) {
+      return Math.min(...activePrices);
+    }
+  }
+  if (doc?.discountPrice !== null && doc?.discountPrice !== undefined && doc.discountPrice >= 0) {
+    return Number(doc.discountPrice);
+  }
+  return Number(doc?.price || 0);
+}
+
 export async function queryMarketplaceProducts(
   params: MarketplaceProductQueryParams
 ): Promise<MarketplaceProductQueryResult> {
@@ -176,7 +198,27 @@ export async function queryMarketplaceProducts(
     includeFacets,
   } = params;
 
+  if (q !== undefined && typeof q !== 'string') {
+    return {
+      statusCode: 400,
+      body: { success: false, code: 'INVALID_QUERY', message: 'Search query must be a string.' },
+    };
+  }
   const trimmedQ = typeof q === 'string' ? q.trim().replace(/\s+/g, ' ') : '';
+  if (trimmedQ.length > 150) {
+    return {
+      statusCode: 400,
+      body: { success: false, code: 'QUERY_TOO_LONG', message: 'Search query cannot exceed 150 characters.' },
+    };
+  }
+
+  const pag = validateStrictPagination({ page, limit }, { maxLimit: 50, defaultLimit: 12, maxPage: 2000 });
+  if (!pag.ok) {
+    return {
+      statusCode: 400,
+      body: { success: false, code: pag.code, message: pag.message },
+    };
+  }
   const requestedBusinessId =
     typeof business === 'string' && business.trim()
       ? business.trim()
@@ -242,8 +284,8 @@ export async function queryMarketplaceProducts(
     effectiveSort = 'recent';
   }
 
-  const parsedLimit = Math.min(48, Math.max(1, parseInt(String(limit), 10) || 12));
-  const parsedPage = Math.max(1, parseInt(String(page), 10) || 1);
+  const parsedLimit = Math.min(48, pag.limit);
+  const parsedPage = pag.page;
   const onlyInStock = inStock !== 'false' && inStock !== 'all';
 
   // Load approved active businesses and inactive categories in parallel
@@ -727,232 +769,304 @@ export async function queryMarketplaceProducts(
     }
   }
 
-  const pipeline: any[] = [
-    { $match: { $and: matchAnd } },
-    {
-      $addFields: {
-        _activeVariantPrices: {
-          $map: {
-            input: {
-              $filter: {
-                input: { $ifNull: ['$variants', []] },
-                as: 'v',
-                cond: { $eq: ['$$v.isActive', true] },
+  const baseMatchFilter: Record<string, any> = { $and: matchAnd };
+  const skip = (parsedPage - 1) * parsedLimit;
+  const needsPriceStage =
+    parsedMinPrice !== null ||
+    parsedMaxPrice !== null ||
+    effectiveSort === 'price_asc' ||
+    effectiveSort === 'price_desc';
+
+  let total = 0;
+  let rawItems: any[] = [];
+
+  if (!needsPriceStage && effectiveSort === 'recent') {
+    const [countRes, findRes] = await Promise.all([
+      Product.countDocuments(baseMatchFilter),
+      Product.find(baseMatchFilter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(parsedLimit)
+        .select('-moderationHistory -skuKeys')
+        .lean(),
+    ]);
+    total = countRes;
+    rawItems = findRes.map((doc: any) => ({
+      ...doc,
+      effectivePrice: computeEffectivePriceFromDoc(doc),
+    }));
+  } else {
+    const pipeline: any[] = [{ $match: baseMatchFilter }];
+
+    if (needsPriceStage) {
+      pipeline.push(
+        {
+          $addFields: {
+            _activeVariantPrices: {
+              $map: {
+                input: {
+                  $filter: {
+                    input: { $ifNull: ['$variants', []] },
+                    as: 'v',
+                    cond: { $eq: ['$$v.isActive', true] },
+                  },
+                },
+                as: 'av',
+                in: {
+                  $cond: [
+                    { $and: [{ $ne: ['$$av.discountPrice', null] }, { $gte: ['$$av.discountPrice', 0] }] },
+                    '$$av.discountPrice',
+                    '$$av.price',
+                  ],
+                },
               },
-            },
-            as: 'av',
-            in: {
-              $cond: [
-                { $and: [{ $ne: ['$$av.discountPrice', null] }, { $gte: ['$$av.discountPrice', 0] }] },
-                '$$av.discountPrice',
-                '$$av.price',
-              ],
             },
           },
         },
-      },
-    },
-    {
-      $addFields: {
-        _hasActiveVariantPrices: {
-          $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }],
-        },
-        effectivePrice: {
-          $cond: [
-            { $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }] },
-            { $min: '$_activeVariantPrices' },
-            {
-              $cond: [
-                { $and: [{ $ne: ['$discountPrice', null] }, { $gte: ['$discountPrice', 0] }] },
-                '$discountPrice',
-                '$price',
-              ],
-            },
-          ],
-        },
-      },
-    },
-  ];
-
-  if (parsedMinPrice !== null || parsedMaxPrice !== null) {
-    const priceCond: Record<string, number> = {};
-    if (parsedMinPrice !== null) priceCond.$gte = parsedMinPrice;
-    if (parsedMaxPrice !== null) priceCond.$lte = parsedMaxPrice;
-    pipeline.push({
-      $match: {
-        $or: [
-          { _hasActiveVariantPrices: false, effectivePrice: priceCond },
-          { _hasActiveVariantPrices: true, _activeVariantPrices: { $elemMatch: priceCond } },
-        ],
-      },
-    });
-  }
-
-  if (effectiveSort === 'relevance' && trimmedQ) {
-    const phraseRegexStr = escapeRegex(trimmedQ);
-    const exactLower = trimmedQ.toLowerCase();
-    const searchTerms = trimmedQ.split(/\s+/).filter(Boolean).slice(0, 6);
-    const tokenBoosts = searchTerms.flatMap(term => {
-      const termRegexStr = escapeRegex(term);
-      return [
         {
-          $cond: [
-            { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: termRegexStr, options: 'i' } },
-            18,
-            0,
-          ],
-        },
-        {
-          $cond: [
-            { $regexMatch: { input: { $ifNull: ['$sku', ''] }, regex: termRegexStr, options: 'i' } },
-            10,
-            0,
-          ],
-        },
-      ];
-    });
-    pipeline.push({
-      $addFields: {
-        relevanceScore: {
-          $add: [
-            { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$name', ''] } }, exactLower] }, 120, 0] },
-            {
-              $cond: [
-                { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: `^${phraseRegexStr}`, options: 'i' } },
-                60,
-                0,
-              ],
+          $addFields: {
+            _hasActiveVariantPrices: {
+              $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }],
             },
-            {
+            effectivePrice: {
               $cond: [
-                { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: phraseRegexStr, options: 'i' } },
-                35,
-                0,
-              ],
-            },
-            {
-              $cond: [
-                { $regexMatch: { input: { $ifNull: ['$sku', ''] }, regex: phraseRegexStr, options: 'i' } },
-                28,
-                0,
-              ],
-            },
-            ...tokenBoosts,
-            {
-              $cond: [
-                { $regexMatch: { input: { $ifNull: ['$category', ''] }, regex: phraseRegexStr, options: 'i' } },
-                15,
-                0,
-              ],
-            },
-            {
-              $cond: [
+                { $and: [{ $eq: ['$hasVariants', true] }, { $gt: [{ $size: '$_activeVariantPrices' }, 0] }] },
+                { $min: '$_activeVariantPrices' },
                 {
-                  $gt: [
-                    {
-                      $size: {
-                        $filter: {
-                          input: { $ifNull: ['$tags', []] },
-                          as: 'tagItem',
-                          cond: {
-                            $regexMatch: {
-                              input: { $toString: '$$tagItem' },
-                              regex: phraseRegexStr,
-                              options: 'i',
+                  $cond: [
+                    { $and: [{ $ne: ['$discountPrice', null] }, { $gte: ['$discountPrice', 0] }] },
+                    '$discountPrice',
+                    '$price',
+                  ],
+                },
+              ],
+            },
+          },
+        }
+      );
+    }
+
+    if (parsedMinPrice !== null || parsedMaxPrice !== null) {
+      const priceCond: Record<string, number> = {};
+      if (parsedMinPrice !== null) priceCond.$gte = parsedMinPrice;
+      if (parsedMaxPrice !== null) priceCond.$lte = parsedMaxPrice;
+      pipeline.push({
+        $match: {
+          $or: [
+            { _hasActiveVariantPrices: false, effectivePrice: priceCond },
+            { _hasActiveVariantPrices: true, _activeVariantPrices: { $elemMatch: priceCond } },
+          ],
+        },
+      });
+    }
+
+    if (effectiveSort === 'relevance' && trimmedQ) {
+      const phraseRegexStr = escapeRegex(trimmedQ);
+      const exactLower = trimmedQ.toLowerCase();
+      const searchTerms = trimmedQ.split(/\s+/).filter(Boolean).slice(0, 6);
+      const tokenBoosts = searchTerms.flatMap(term => {
+        const termRegexStr = escapeRegex(term);
+        return [
+          {
+            $cond: [
+              { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: termRegexStr, options: 'i' } },
+              18,
+              0,
+            ],
+          },
+          {
+            $cond: [
+              { $regexMatch: { input: { $ifNull: ['$sku', ''] }, regex: termRegexStr, options: 'i' } },
+              10,
+              0,
+            ],
+          },
+        ];
+      });
+      pipeline.push({
+        $addFields: {
+          relevanceScore: {
+            $add: [
+              { $cond: [{ $eq: [{ $toLower: { $ifNull: ['$name', ''] } }, exactLower] }, 120, 0] },
+              {
+                $cond: [
+                  { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: `^${phraseRegexStr}`, options: 'i' } },
+                  60,
+                  0,
+                ],
+              },
+              {
+                $cond: [
+                  { $regexMatch: { input: { $ifNull: ['$name', ''] }, regex: phraseRegexStr, options: 'i' } },
+                  35,
+                  0,
+                ],
+              },
+              {
+                $cond: [
+                  { $regexMatch: { input: { $ifNull: ['$sku', ''] }, regex: phraseRegexStr, options: 'i' } },
+                  28,
+                  0,
+                ],
+              },
+              ...tokenBoosts,
+              {
+                $cond: [
+                  { $regexMatch: { input: { $ifNull: ['$category', ''] }, regex: phraseRegexStr, options: 'i' } },
+                  15,
+                  0,
+                ],
+              },
+              {
+                $cond: [
+                  {
+                    $gt: [
+                      {
+                        $size: {
+                          $filter: {
+                            input: { $ifNull: ['$tags', []] },
+                            as: 'tagItem',
+                            cond: {
+                              $regexMatch: {
+                                input: { $toString: '$$tagItem' },
+                                regex: phraseRegexStr,
+                                options: 'i',
+                              },
                             },
                           },
                         },
                       },
-                    },
-                    0,
-                  ],
-                },
-                15,
-                0,
-              ],
-            },
-            ...(namePhraseMatchBizIds.length > 0
-              ? [{ $cond: [{ $in: ['$business', namePhraseMatchBizIds] }, 12, 0] }]
-              : []),
-            {
-              $cond: [
-                { $regexMatch: { input: { $ifNull: ['$description', ''] }, regex: phraseRegexStr, options: 'i' } },
-                6,
-                0,
-              ],
-            },
-          ],
-        },
-      },
-    });
-    pipeline.push({ $sort: { relevanceScore: -1, createdAt: -1, _id: -1 } });
-  } else if (effectiveSort === 'price_asc') {
-    pipeline.push({ $sort: { effectivePrice: 1, _id: -1 } });
-  } else if (effectiveSort === 'price_desc') {
-    pipeline.push({ $sort: { effectivePrice: -1, _id: -1 } });
-  } else if (effectiveSort === 'rating') {
-    pipeline.push(
-      {
-        $lookup: {
-          from: Business.collection.name,
-          localField: 'business',
-          foreignField: '_id',
-          as: '_bizArr',
-        },
-      },
-      {
-        $addFields: {
-          _bizObj: { $arrayElemAt: ['$_bizArr', 0] },
-        },
-      },
-      {
-        $addFields: {
-          storeRating: {
-            $cond: [
-              { $gt: [{ $ifNull: ['$_bizObj.reviewCount', 0] }, 0] },
-              { $ifNull: ['$_bizObj.rating', 0] },
-              -1,
+                      0,
+                    ],
+                  },
+                  15,
+                  0,
+                ],
+              },
+              ...(namePhraseMatchBizIds.length > 0
+                ? [{ $cond: [{ $in: ['$business', namePhraseMatchBizIds] }, 12, 0] }]
+                : []),
+              {
+                $cond: [
+                  { $regexMatch: { input: { $ifNull: ['$description', ''] }, regex: phraseRegexStr, options: 'i' } },
+                  6,
+                  0,
+                ],
+              },
             ],
           },
-          storeReviewCount: { $ifNull: ['$_bizObj.reviewCount', 0] },
         },
-      },
-      { $project: { _bizArr: 0, _bizObj: 0 } },
-      { $sort: { storeRating: -1, storeReviewCount: -1, createdAt: -1, _id: -1 } }
-    );
-  } else if (effectiveSort === 'popular') {
-    const branches = Array.from(soldCounts.entries()).map(([prodId, count]) => ({
-      case: { $eq: ['$_id', prodId] },
-      then: count,
-    }));
-    pipeline.push(
-      {
-        $addFields: {
-          soldCount: {
-            $switch: {
-              branches,
-              default: 0,
+      });
+      pipeline.push({ $sort: { relevanceScore: -1, createdAt: -1, _id: -1 } });
+    } else if (effectiveSort === 'price_asc') {
+      pipeline.push({ $sort: { effectivePrice: 1, _id: -1 } });
+    } else if (effectiveSort === 'price_desc') {
+      pipeline.push({ $sort: { effectivePrice: -1, _id: -1 } });
+    } else if (effectiveSort === 'rating') {
+      if (eligibleBizIds.length <= 1000) {
+        const ratingGroups = new Map<string, { score: number; ids: string[] }>();
+        for (const id of eligibleBizIds) {
+          const b = bizMap.get(id);
+          const rc = Number(b?.reviewCount || 0);
+          const r = rc > 0 ? Number(b?.rating || 0) : -1;
+          const compositeScore = rc > 0 ? r * 1_000_000 + Math.min(rc, 999_999) : -1;
+          const key = String(compositeScore);
+          const group = ratingGroups.get(key);
+          if (group) group.ids.push(id);
+          else ratingGroups.set(key, { score: compositeScore, ids: [id] });
+        }
+        const branches = Array.from(ratingGroups.values()).map(g => ({
+          case: g.ids.length === 1 ? { $eq: ['$business', g.ids[0]] } : { $in: ['$business', g.ids] },
+          then: g.score,
+        }));
+        pipeline.push(
+          {
+            $addFields: {
+              _storeRatingSortKey: {
+                $switch: {
+                  branches,
+                  default: -1,
+                },
+              },
+            },
+          },
+          { $sort: { _storeRatingSortKey: -1, createdAt: -1, _id: -1 } },
+          { $project: { _storeRatingSortKey: 0 } }
+        );
+      } else {
+        pipeline.push(
+          {
+            $lookup: {
+              from: Business.collection.name,
+              localField: 'business',
+              foreignField: '_id',
+              as: '_bizArr',
+            },
+          },
+          {
+            $addFields: {
+              _bizObj: { $arrayElemAt: ['$_bizArr', 0] },
+            },
+          },
+          {
+            $addFields: {
+              storeRating: {
+                $cond: [
+                  { $gt: [{ $ifNull: ['$_bizObj.reviewCount', 0] }, 0] },
+                  { $ifNull: ['$_bizObj.rating', 0] },
+                  -1,
+                ],
+              },
+              storeReviewCount: { $ifNull: ['$_bizObj.reviewCount', 0] },
+            },
+          },
+          { $project: { _bizArr: 0, _bizObj: 0 } },
+          { $sort: { storeRating: -1, storeReviewCount: -1, createdAt: -1, _id: -1 } }
+        );
+      }
+    } else if (effectiveSort === 'popular') {
+      const branches = Array.from(soldCounts.entries()).map(([prodId, count]) => ({
+        case: { $eq: ['$_id', prodId] },
+        then: count,
+      }));
+      pipeline.push(
+        {
+          $addFields: {
+            soldCount: {
+              $switch: {
+                branches,
+                default: 0,
+              },
             },
           },
         },
+        { $sort: { soldCount: -1, createdAt: -1, _id: -1 } }
+      );
+    } else {
+      pipeline.push({ $sort: { createdAt: -1, _id: -1 } });
+    }
+
+    pipeline.push({
+      $facet: {
+        metadata: [{ $count: 'total' }],
+        items: [
+          { $skip: skip },
+          { $limit: parsedLimit },
+          { $project: { moderationHistory: 0, skuKeys: 0 } },
+        ],
       },
-      { $sort: { soldCount: -1, createdAt: -1, _id: -1 } }
-    );
-  } else {
-    pipeline.push({ $sort: { createdAt: -1, _id: -1 } });
+    });
+
+    const aggResult = await Product.aggregate(pipeline);
+    total = Number(aggResult[0]?.metadata?.[0]?.total || 0);
+    const facetItems = aggResult[0]?.items || [];
+    rawItems = needsPriceStage
+      ? facetItems
+      : facetItems.map((doc: any) => ({
+          ...doc,
+          effectivePrice: computeEffectivePriceFromDoc(doc),
+        }));
   }
-
-  const skip = (parsedPage - 1) * parsedLimit;
-  pipeline.push({
-    $facet: {
-      metadata: [{ $count: 'total' }],
-      items: [{ $skip: skip }, { $limit: parsedLimit }],
-    },
-  });
-
-  const aggResult = await Product.aggregate(pipeline);
-  const total = Number(aggResult[0]?.metadata?.[0]?.total || 0);
-  const rawItems = aggResult[0]?.items || [];
 
   const enriched = rawItems.map((doc: any) => {
     const biz = bizMap.get(String(doc.business));
@@ -1033,7 +1147,9 @@ export async function hydrateAccessibleProductsByIds(orderedIds: string[]) {
       isDeleted: { $ne: true },
       isAvailable: true,
       moderationStatus: { $ne: 'hidden' },
-    }).lean(),
+    })
+      .select('-moderationHistory -skuKeys')
+      .lean(),
     Category.find({ isActive: false }).select('_id name slug').lean(),
   ]);
 

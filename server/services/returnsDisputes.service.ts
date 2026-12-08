@@ -31,6 +31,7 @@ import {
 } from '../models/ReturnRequest.js';
 import { isAdminRole, isMerchantRole, isSuperAdminRole } from '../middleware/rbac.js';
 import { validateVerificationDocumentPayload } from '../routes/upload.routes.js';
+import { resolvePrivateAttachmentBuffer } from './secureUpload.service.js';
 import { createSafeAuditLog } from './auditLog.service.js';
 import {
   CancellationRefundError,
@@ -185,7 +186,7 @@ function validateAndBuildAttachments(
   const now = new Date();
   const built: IReturnAttachment[] = [];
   for (const item of rawList) {
-    const validated = validateVerificationDocumentPayload(item);
+    const validated = validateVerificationDocumentPayload(item, { category: 'return' });
     if (!validated.valid) {
       throw new ReturnDisputeError(400, validated.message, 'INVALID_ATTACHMENT_PAYLOAD');
     }
@@ -1369,10 +1370,10 @@ export async function getReturnAttachmentAuthorized(params: {
     throw new ReturnDisputeError(404, 'Return evidence file not found.', 'ATTACHMENT_NOT_FOUND');
   }
 
-  const base64Body = attachment.storageData.includes(',')
-    ? attachment.storageData.split(',')[1]
-    : attachment.storageData;
-  const buffer = Buffer.from(base64Body, 'base64');
+  const buffer = await resolvePrivateAttachmentBuffer(attachment.storageData);
+  if (!buffer) {
+    throw new ReturnDisputeError(500, 'Stored return evidence payload is corrupted.', 'ATTACHMENT_CORRUPTED');
+  }
 
   return {
     fileName: attachment.fileName || 'evidence',

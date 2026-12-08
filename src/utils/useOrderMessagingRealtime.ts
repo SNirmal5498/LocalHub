@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../services/api.js';
+import { api, API_BASE } from '../services/api.js';
 import type { OrderConversationMessageItem } from '../types/index.js';
 
 export interface OrderMessageRealtimePayload {
@@ -57,7 +57,7 @@ export function useOrderMessagingRealtime({
         : '';
 
       try {
-        const res = await fetch(`/api/order-messages/stream${qs}`, {
+        const res = await fetch(`${API_BASE}/order-messages/stream${qs}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: abortController.signal,
         });

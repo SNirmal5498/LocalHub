@@ -70,6 +70,14 @@ export function resolveNotificationTargetRoute(
     return `/customer/orders/${encodeURIComponent(orderId)}`;
   }
 
+  if (
+    notif.type === 'loyalty' ||
+    String(notif.eventType || '').startsWith('loyalty_') ||
+    String(notif.eventType || '').startsWith('referral_')
+  ) {
+    if (userRole === 'admin' || userRole === 'superadmin') return '/admin/loyalty';
+    return '/customer/rewards';
+  }
   if (notif.type === 'offer' || notif.type === 'campaign' || Boolean(notif.metadata?.campaignId)) {
     if (userRole === 'admin' || userRole === 'superadmin') return '/admin/campaigns';
     if (userRole === 'owner' || userRole === 'business_owner') return '/business/offers';

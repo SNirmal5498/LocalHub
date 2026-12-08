@@ -42,6 +42,7 @@ import {
   AlertTriangle,
   CreditCard,
   X,
+  Award,
 } from 'lucide-react';
 import { formatCurrency } from '../utils/currency.js';
 import {
@@ -150,6 +151,36 @@ export const CheckoutPage: React.FC = () => {
   const [priceChangeDiffs, setPriceChangeDiffs] = useState<
     Array<{ field: string; confirmed: number; current: number }>
   >([]);
+  const [loyaltyEstimate, setLoyaltyEstimate] = useState<{
+    availablePoints: number;
+    estimatedPoints: number;
+    tierName: string;
+    minRedemptionPoints: number;
+  } | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    if (user?.role === 'customer') {
+      const orderAmt = Math.max(0, (backendQuote?.subtotal ?? subtotal) - (backendQuote?.discount ?? discount));
+      Promise.all([
+        api.getLoyaltySummary(),
+        api.estimateOrderLoyaltyPoints(orderAmt),
+      ]).then(([sumRes, estRes]) => {
+        if (!mounted) return;
+        if (sumRes.success && sumRes.data && estRes.success && estRes.data) {
+          setLoyaltyEstimate({
+            availablePoints: Number(sumRes.data.account?.availablePoints || 0),
+            estimatedPoints: Number(estRes.data.estimatedPoints || 0),
+            tierName: estRes.data.tierName || 'Bronze',
+            minRedemptionPoints: Number(sumRes.data.programConfig?.minRedemptionPoints || 50),
+          });
+        }
+      });
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [user?.role, backendQuote?.subtotal, backendQuote?.discount, subtotal, discount]);
 
   useEffect(() => {
     let active = true;
@@ -958,6 +989,11 @@ export const CheckoutPage: React.FC = () => {
       } else if (/stock|unavailable|no longer available/i.test(msg)) {
         await revalidateCartDiscounts();
         setError(`${msg} Please review your cart quantities before retrying.`);
+      } else if (res.status === 429) {
+        const wait = res.retryAfterSeconds
+          ? ` Please wait about ${res.retryAfterSeconds} seconds before trying again.`
+          : ' Please wait a moment before clicking Place Order again.';
+        setError(`${msg}${wait}`);
       } else {
         setError(msg);
       }
@@ -1896,6 +1932,26 @@ export const CheckoutPage: React.FC = () => {
               {quoteError && (
                 <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
                   {quoteError}
+                </div>
+              )}
+
+              {user?.role === 'customer' && loyaltyEstimate && (
+                <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                    <Award className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>
+                      <strong>{loyaltyEstimate.availablePoints} pts</strong> ({loyaltyEstimate.tierName})
+                      {loyaltyEstimate.estimatedPoints > 0 && (
+                        <> · Earn <strong>+{loyaltyEstimate.estimatedPoints} pts</strong> when completed</>
+                      )}
+                    </span>
+                  </div>
+                  <Link
+                    to="/customer/rewards"
+                    className="font-bold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+                  >
+                    Rewards
+                  </Link>
                 </div>
               )}
 

@@ -16,7 +16,7 @@ export interface IMessage {
 
 const MessageSchema = new Schema<IMessage>({
   _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
-  business: { type: String, default: 'platform', index: true },
+  business: { type: String, default: 'platform' },
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, trim: true, lowercase: true },
   phone: { type: String, default: '', trim: true },
@@ -29,5 +29,8 @@ const MessageSchema = new Schema<IMessage>({
   toJSON: { virtuals: true },
   toObject: { virtuals: true },
 });
+
+MessageSchema.index({ business: 1, createdAt: -1 });
+MessageSchema.index({ type: 1, isRead: 1, createdAt: -1 });
 
 export const Message = mongoose.models.Message || mongoose.model<IMessage>('Message', MessageSchema);

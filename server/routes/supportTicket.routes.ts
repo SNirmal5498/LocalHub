@@ -13,8 +13,19 @@ import {
   updateSupportTicketPermittedFields,
 } from '../services/supportTickets.service.js';
 
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+
 const router = Router();
+const supportCreateLimiter = createRateLimiter(RATE_LIMIT_POLICIES.supportAndReturnsCreate);
+const supportReplyLimiter = createRateLimiter(RATE_LIMIT_POLICIES.messagingWrite);
 router.use(authenticateToken);
+router.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  if (req.method === 'POST' && req.path === '/') {
+    return supportCreateLimiter(req as AuthRequest, res, next);
+  }
+  return supportReplyLimiter(req as AuthRequest, res, next);
+});
 
 function handleSupportTicketError(res: Response, error: any, fallbackMessage: string) {
   if (error instanceof SupportTicketError) {

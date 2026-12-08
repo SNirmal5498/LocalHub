@@ -24,6 +24,7 @@ import {
   SuperAdminCouponsResponse,
 } from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
+import { SecureImageUploader } from '../../components/common/SecureImageUploader.js';
 
 const CAMPAIGN_TYPES_META: Array<{ value: CampaignType; label: string }> = [
   { value: 'festival_promotion', label: 'Festival Promotion' },
@@ -691,6 +692,15 @@ export const AdminCampaignsCouponsPage: React.FC = () => {
               onChange={(e) => setCmpForm((f) => ({ ...f, description: e.target.value }))}
               placeholder="Campaign description..."
               className="w-full px-3 py-2 rounded-xl text-sm bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+            />
+            <SecureImageUploader
+              category="campaign"
+              value={cmpForm.bannerImage}
+              onChange={(url) => setCmpForm((f) => ({ ...f, bannerImage: url }))}
+              label="Campaign Banner Image (Optional)"
+              allowUrlInput
+              urlPlaceholder="https://... or upload PNG/JPG/WEBP banner"
+              previewVariant="banner"
             />
             <div className="grid grid-cols-2 gap-3">
               <select

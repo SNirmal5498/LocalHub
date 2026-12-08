@@ -29,7 +29,7 @@ export interface INotification {
 const NotificationSchema = new Schema<INotification>(
   {
     _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
-    user: { type: String, required: true, index: true },
+    user: { type: String, required: true },
     recipientRole: {
       type: String,
       enum: ['customer', 'merchant', 'admin', 'superadmin', 'delivery_person', 'general'],
@@ -55,6 +55,7 @@ const NotificationSchema = new Schema<INotification>(
 
 NotificationSchema.index({ user: 1, createdAt: -1 });
 NotificationSchema.index({ user: 1, isRead: 1, createdAt: -1 });
+NotificationSchema.index({ user: 1, type: 1, createdAt: -1 });
 NotificationSchema.index({ user: 1, relatedOrder: 1, createdAt: -1 });
 NotificationSchema.index({ eventKey: 1 }, { unique: true, sparse: true });
 

@@ -17,6 +17,7 @@ import {
 } from '../models/SupportTicket.js';
 import { isAdminRole, isMerchantRole, isSuperAdminRole } from '../middleware/rbac.js';
 import { validateVerificationDocumentPayload } from '../routes/upload.routes.js';
+import { resolvePrivateAttachmentBuffer } from './secureUpload.service.js';
 import { createSafeAuditLog } from './auditLog.service.js';
 import { createSafeOrderNotification } from './orderNotifications.service.js';
 
@@ -184,7 +185,7 @@ function validateAndBuildAttachments(
   }
   const now = new Date();
   return rawAttachments.map((item, idx) => {
-    const validated = validateVerificationDocumentPayload(item);
+    const validated = validateVerificationDocumentPayload(item, { category: 'support' });
     if (!validated.valid) {
       throw new SupportTicketError(
         400,
@@ -1124,11 +1125,10 @@ export async function getSupportTicketAttachmentAuthorized(params: {
     throw new SupportTicketError(404, 'Ticket attachment not found.', 'ATTACHMENT_NOT_FOUND');
   }
 
-  const commaIdx = found.storageData.indexOf(',');
-  if (commaIdx === -1) {
+  const buffer = await resolvePrivateAttachmentBuffer(found.storageData);
+  if (!buffer) {
     throw new SupportTicketError(500, 'Corrupted attachment storage encoding.', 'ATTACHMENT_CORRUPTED');
   }
-  const buffer = Buffer.from(found.storageData.slice(commaIdx + 1), 'base64');
   return {
     fileName: found.fileName,
     mimeType: found.mimeType,

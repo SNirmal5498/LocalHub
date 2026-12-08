@@ -65,7 +65,7 @@ router.get('/', async (req, res) => {
     const showAll = req.query.all === 'true';
     const onlyWithProducts = req.query.hasProducts === 'true';
     const query = showAll ? {} : { isActive: true };
-    let categories = await Category.find(query).sort({ name: 1 });
+    let categories = await Category.find(query).sort({ name: 1 }).lean();
 
     if (categories.length === 0 && !showAll) {
       const baseCategories = [

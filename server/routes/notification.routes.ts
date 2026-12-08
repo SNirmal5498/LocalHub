@@ -27,7 +27,10 @@ import {
   verifyWhatsappWebhookSignature,
 } from '../services/messagingNotifications.service.js';
 
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+
 const router = Router();
+const notificationActionLimiter = createRateLimiter(RATE_LIMIT_POLICIES.messagingWrite);
 
 const VALID_NOTIFICATION_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const VALID_TYPE_RE = /^[a-zA-Z0-9_-]{1,40}$/;
@@ -94,15 +97,19 @@ router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
 
     const skip = (parsedPage - 1) * parsedLimit;
 
-    const [items, total, unreadCount] = await Promise.all([
+    const sameAsUnreadCountQuery = rawFilter === 'unread' && !rawType;
+    const [items, total, maybeUnreadCount] = await Promise.all([
       Notification.find(query)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parsedLimit)
         .lean(),
       Notification.countDocuments(query),
-      Notification.countDocuments({ user: userId, isRead: false }),
+      sameAsUnreadCountQuery
+        ? Promise.resolve(null)
+        : Notification.countDocuments({ user: userId, isRead: false }),
     ]);
+    const unreadCount = maybeUnreadCount === null ? total : maybeUnreadCount;
 
     const totalPages = Math.max(1, Math.ceil(total / parsedLimit));
 
@@ -164,7 +171,7 @@ router.get('/stream', authenticateToken, (req: AuthRequest, res: Response) => {
 });
 
 // Mark all notifications as read for logged-in user
-router.put('/read-all', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.put('/read-all', authenticateToken, notificationActionLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const userId = String(req.user!._id);
     await Notification.updateMany({ user: userId, isRead: false }, { $set: { isRead: true } });
@@ -324,7 +331,7 @@ router.get('/preferences', authenticateToken, async (req: AuthRequest, res: Resp
 });
 
 // Update SMS / WhatsApp notification preferences & explicit opt-in consent
-router.put('/preferences', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.put('/preferences', authenticateToken, notificationActionLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const userId = String(req.user!._id);
     const body = req.body || {};
@@ -711,7 +718,7 @@ router.post('/webhooks/sms', async (req: Request, res: Response) => {
 });
 
 // Mark a single notification as read (ownership enforced)
-router.put('/:id/read', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.put('/:id/read', authenticateToken, notificationActionLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const id = String(req.params.id || '').trim();
     if (!VALID_NOTIFICATION_ID_RE.test(id)) {
@@ -767,7 +774,7 @@ router.put('/:id/read', authenticateToken, async (req: AuthRequest, res: Respons
 });
 
 // Delete a single notification (ownership enforced)
-router.delete('/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.delete('/:id', authenticateToken, notificationActionLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const id = String(req.params.id || '').trim();
     if (!VALID_NOTIFICATION_ID_RE.test(id)) {

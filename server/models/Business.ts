@@ -152,7 +152,7 @@ const defaultDay = () => ({ open: '09:00', close: '18:00', isClosed: false });
 
 const BusinessSchema = new Schema<IBusiness>({
   _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
-  owner: { type: String, required: true, index: true },
+  owner: { type: String, required: true },
   name: { type: String, required: true, trim: true },
   slug: { type: String, required: true, unique: true, index: true },
   tagline: { type: String, default: '' },
@@ -207,7 +207,6 @@ const BusinessSchema = new Schema<IBusiness>({
     type: String,
     enum: ['draft', 'pending', 'under_review', 'active', 'changes_requested', 'rejected', 'suspended'],
     default: 'pending',
-    index: true,
   },
   statusReason: { type: String, default: '' },
   submittedAt: { type: Date, default: null },
@@ -297,7 +296,7 @@ const BusinessSchema = new Schema<IBusiness>({
     optedOutAt: { type: Date, default: null },
     updatedAt: { type: Date, default: null },
   },
-  isDeleted: { type: Boolean, default: false, index: true },
+  isDeleted: { type: Boolean, default: false },
   deletedAt: { type: Date, default: null },
   deletedBy: { type: String, default: null },
 }, {
@@ -331,6 +330,9 @@ BusinessSchema.pre('validate', function () {
   }
 });
 
-BusinessSchema.index({ status: 1, isDeleted: 1, rating: -1 });
+BusinessSchema.index({ status: 1, rating: -1, isDeleted: 1 });
+BusinessSchema.index({ status: 1, city: 1, rating: -1, isDeleted: 1 });
+BusinessSchema.index({ status: 1, category: 1, rating: -1, isDeleted: 1 });
+BusinessSchema.index({ owner: 1, createdAt: -1, isDeleted: 1 });
 
 export const Business = mongoose.models.Business || mongoose.model<IBusiness>('Business', BusinessSchema);

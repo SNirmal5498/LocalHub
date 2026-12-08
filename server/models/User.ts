@@ -92,7 +92,7 @@ const UserSchema = new Schema<IUser>({
     default: 'customer',
   },
   assignedBusiness: { type: String, default: null, index: true },
-  status: { type: String, enum: ['active', 'suspended', 'disabled'], default: 'active', index: true },
+  status: { type: String, enum: ['active', 'suspended', 'disabled'], default: 'active' },
   statusReason: { type: String, default: '', trim: true },
   statusUpdatedAt: { type: Date, default: null },
   lastLoginAt: { type: Date, default: null },
@@ -120,5 +120,8 @@ const UserSchema = new Schema<IUser>({
   toJSON: { virtuals: true },
   toObject: { virtuals: true },
 });
+
+UserSchema.index({ role: 1, status: 1, createdAt: -1 });
+UserSchema.index({ status: 1, createdAt: -1 });
 
 export const User = mongoose.models.User || mongoose.model<IUser>('User', UserSchema);

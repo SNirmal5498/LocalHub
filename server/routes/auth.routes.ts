@@ -9,6 +9,7 @@ import {
   getJwtSecret,
   getRefreshTokenSecret,
 } from '../middleware/auth.js';
+import { getAccessTokenExpiry, getRefreshTokenExpiry } from '../config/env.js';
 import { isMerchantRole } from '../middleware/rbac.js';
 import { EmailLog } from '../db/db.js';
 import {
@@ -23,11 +24,33 @@ import {
 } from '../services/email.service.js';
 import { getEffectivePlatformSettings } from '../services/superAdminPlatformSettings.service.js';
 import {
+  attachReferralOnRegistration,
+  validateReferralCodeForSignup,
+} from '../services/referral.service.js';
+import { ensureCustomerLoyaltyAccount, LoyaltyError } from '../services/loyalty.service.js';
+import {
   buildAddressDuplicateKey,
   enforceSingleDefaultAddress,
   normalizePhoneDigitsCount,
   validateAndNormalizeAddress,
 } from '../utils/addressValidation.js';
+import {
+  reconcileOwnedImageReplacements,
+  validateImageAssetInput,
+} from '../services/secureUpload.service.js';
+import {
+  clearAllRateLimitsForTesting,
+  createRateLimiter,
+  RATE_LIMIT_POLICIES,
+} from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import {
+  forgotPasswordBodySchema,
+  loginBodySchema,
+  refreshBodySchema,
+  registerBodySchema,
+  resetPasswordBodySchema,
+} from '../validation/schemas.js';
 
 const router = Router();
 
@@ -35,35 +58,23 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_REGEX = /^[+]?[0-9\s\-().]{10,15}$/;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
-const ACCESS_TOKEN_EXPIRES_IN = (process.env.ACCESS_TOKEN_EXPIRES_IN || '15m') as jwt.SignOptions['expiresIn'];
-const REFRESH_TOKEN_EXPIRES_IN = (process.env.REFRESH_TOKEN_EXPIRES_IN || '7d') as jwt.SignOptions['expiresIn'];
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const RESET_WINDOW_MS = 15 * 60 * 1000;
-const FORGOT_MAX_PER_IP = 5;
-const FORGOT_MAX_PER_EMAIL = 5;
-const RESET_MAX_PER_IP = 10;
-
-const forgotIpBuckets = new Map<string, number[]>();
-const forgotEmailBuckets = new Map<string, number[]>();
-const resetIpBuckets = new Map<string, number[]>();
-
-function hitRateLimit(bucket: Map<string, number[]>, key: string, maxHits: number, windowMs: number): boolean {
-  const now = Date.now();
-  const recent = (bucket.get(key) || []).filter(ts => now - ts < windowMs);
-  if (recent.length >= maxHits) {
-    bucket.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  bucket.set(key, recent);
-  return true;
-}
 
 export function clearPasswordResetRateLimitsForTesting() {
-  forgotIpBuckets.clear();
-  forgotEmailBuckets.clear();
-  resetIpBuckets.clear();
+  void clearAllRateLimitsForTesting();
 }
+
+const authRegisterLimiter = createRateLimiter(RATE_LIMIT_POLICIES.authRegister, {
+  identityExtractor: req => (typeof req.body?.email === 'string' ? req.body.email : undefined),
+});
+const authLoginLimiter = createRateLimiter(RATE_LIMIT_POLICIES.authLogin, {
+  identityExtractor: req => (typeof req.body?.email === 'string' ? req.body.email : undefined),
+});
+const authRefreshLimiter = createRateLimiter(RATE_LIMIT_POLICIES.authRefresh);
+const authForgotPasswordLimiter = createRateLimiter(RATE_LIMIT_POLICIES.authForgotPassword, {
+  identityExtractor: req => (typeof req.body?.email === 'string' ? req.body.email : undefined),
+});
+const authPasswordResetLimiter = createRateLimiter(RATE_LIMIT_POLICIES.authPasswordReset);
 
 function getResetExpiryMinutes(configuredMinutes?: number): number {
   if (process.env.PASSWORD_RESET_EXPIRES_MINUTES) {
@@ -185,7 +196,7 @@ function signAccessToken(userId: string, tokenVersion = 0): string {
   return jwt.sign(
     { id: String(userId), type: 'access', tokenVersion: Number(tokenVersion || 0) },
     getJwtSecret(),
-    { algorithm: 'HS256', expiresIn: ACCESS_TOKEN_EXPIRES_IN }
+    { algorithm: 'HS256', expiresIn: getAccessTokenExpiry() as jwt.SignOptions['expiresIn'] }
   );
 }
 
@@ -196,7 +207,7 @@ async function issueTokenPair(userId: string, tokenVersion = 0, existingFamilyId
   const refreshToken = jwt.sign(
     { id: String(userId), jti, familyId, type: 'refresh' },
     getRefreshTokenSecret(),
-    { algorithm: 'HS256', expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+    { algorithm: 'HS256', expiresIn: getRefreshTokenExpiry() as jwt.SignOptions['expiresIn'] }
   );
 
   const tokenHash = hashToken(refreshToken);
@@ -221,7 +232,7 @@ async function revokeTokenFamily(familyId: string, reason: string) {
 }
 
 // Register
-router.post('/register', async (req: Request, res: Response) => {
+router.post('/register', authRegisterLimiter, validateRequest({ body: registerBodySchema }), async (req: Request, res: Response) => {
   try {
     const effectiveSettings = await getEffectivePlatformSettings();
     if (!effectiveSettings.allowNewRegistrations) {
@@ -232,7 +243,7 @@ router.post('/register', async (req: Request, res: Response) => {
       });
     }
 
-    const { name, email, phone, password, role, profileImage } = req.body || {};
+    const { name, email, phone, password, role, profileImage, referralCode } = req.body || {};
 
     if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
       return res.status(400).json({
@@ -294,8 +305,18 @@ router.post('/register', async (req: Request, res: Response) => {
       });
     }
 
-    if (profileImage !== undefined && typeof profileImage !== 'string') {
-      return res.status(400).json({ success: false, message: 'Invalid profile image format.' });
+    let sanitizedRegisterProfileImage = '';
+    if (profileImage !== undefined) {
+      if (typeof profileImage !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid profile image format.' });
+      }
+      if (profileImage.trim()) {
+        const imgCheck = validateImageAssetInput(profileImage, { category: 'profile' });
+        if (!imgCheck.valid) {
+          return res.status(400).json({ success: false, message: imgCheck.message });
+        }
+        sanitizedRegisterProfileImage = imgCheck.url;
+      }
     }
 
     const cleanEmail = email.toLowerCase().trim();
@@ -305,6 +326,38 @@ router.post('/register', async (req: Request, res: Response) => {
         success: false,
         message: 'An account with this email address already exists. Please sign in instead.',
       });
+    }
+
+    const rawRefCode =
+      typeof referralCode === 'string' ? referralCode.trim().toUpperCase() : '';
+    if (rawRefCode) {
+      if (assignedRole !== 'customer') {
+        return res.status(400).json({
+          success: false,
+          code: 'REFERRAL_CUSTOMER_ONLY',
+          message: 'Referral codes can only be used when registering a customer account.',
+        });
+      }
+      try {
+        await validateReferralCodeForSignup({
+          code: rawRefCode,
+          requesterEmail: cleanEmail,
+          requesterPhone: cleanPhone,
+          ipKey: req.ip || cleanEmail,
+        });
+      } catch (refErr: any) {
+        if (refErr instanceof LoyaltyError) {
+          return res.status(refErr.statusCode).json({
+            success: false,
+            code: refErr.code,
+            message: refErr.message,
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: refErr?.message || 'Invalid referral code.',
+        });
+      }
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -317,12 +370,31 @@ router.post('/register', async (req: Request, res: Response) => {
       role: assignedRole,
       status: 'active',
       lastLoginAt: new Date(),
-      profileImage: typeof profileImage === 'string' ? profileImage : '',
+      profileImage: sanitizedRegisterProfileImage,
       favorites: [],
     });
 
     const now = new Date();
-    await User.updateOne({ _id: String(user._id) }, { $set: { lastLoginAt: now } }).catch(() => {});
+    await User.updateOne({ _id: String(user._id) }, { $set: { lastLoginAt: now } }).catch(() => { });
+
+    if (assignedRole === 'customer') {
+      try {
+        if (rawRefCode) {
+          await attachReferralOnRegistration({
+            newUserId: String(user._id),
+            newUserEmail: cleanEmail,
+            newUserPhone: cleanPhone,
+            newUserRole: assignedRole,
+            rawReferralCode: rawRefCode,
+            signupIp: req.ip || '',
+          });
+        } else {
+          await ensureCustomerLoyaltyAccount(String(user._id));
+        }
+      } catch (refAttachErr) {
+        console.warn('[Referral Attach Warning]:', refAttachErr);
+      }
+    }
 
     try {
       await dispatchTransactionalEmail({
@@ -372,7 +444,7 @@ router.post('/register', async (req: Request, res: Response) => {
 });
 
 // Login
-router.post('/login', async (req: Request, res: Response) => {
+router.post('/login', authLoginLimiter, validateRequest({ body: loginBodySchema }), async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body || {};
 
@@ -410,7 +482,7 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     const now = new Date();
-    await User.updateOne({ _id: String(user._id) }, { $set: { lastLoginAt: now } }).catch(() => {});
+    await User.updateOne({ _id: String(user._id) }, { $set: { lastLoginAt: now } }).catch(() => { });
 
     const { accessToken, refreshToken } = await issueTokenPair(
       String(user._id),
@@ -433,7 +505,7 @@ router.post('/login', async (req: Request, res: Response) => {
 });
 
 // Refresh Access Token (with rotation & reuse detection)
-router.post('/refresh', async (req: Request, res: Response) => {
+router.post('/refresh', authRefreshLimiter, validateRequest({ body: refreshBodySchema }), async (req: Request, res: Response) => {
   try {
     const rawRefresh = req.body?.refreshToken;
     if (typeof rawRefresh !== 'string' || !rawRefresh.trim()) {
@@ -508,7 +580,7 @@ router.post('/refresh', async (req: Request, res: Response) => {
     const newRefreshToken = jwt.sign(
       { id: String(user._id), jti: crypto.randomUUID(), familyId: record.familyId, type: 'refresh' },
       getRefreshTokenSecret(),
-      { algorithm: 'HS256', expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+      { algorithm: 'HS256', expiresIn: getRefreshTokenExpiry() as jwt.SignOptions['expiresIn'] }
     );
     const newHash = hashToken(newRefreshToken);
     const newDecoded = jwt.decode(newRefreshToken) as { exp?: number } | null;
@@ -593,16 +665,8 @@ router.post('/logout-all', authenticateToken, async (req: AuthRequest, res: Resp
 });
 
 // Forgot Password (constant generic response prevents account enumeration)
-router.post('/forgot-password', async (req: Request, res: Response) => {
+router.post('/forgot-password', authForgotPasswordLimiter, validateRequest({ body: forgotPasswordBodySchema }), async (req: Request, res: Response) => {
   try {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!hitRateLimit(forgotIpBuckets, clientIp, FORGOT_MAX_PER_IP, RESET_WINDOW_MS)) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many password reset requests. Please try again in a few minutes.',
-      });
-    }
-
     const rawEmail = req.body?.email;
     if (typeof rawEmail !== 'string' || !rawEmail.trim() || rawEmail.trim().length > 254 || !EMAIL_REGEX.test(rawEmail.trim())) {
       return res.status(400).json({
@@ -612,12 +676,6 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
     }
 
     const cleanEmail = rawEmail.toLowerCase().trim();
-    if (!hitRateLimit(forgotEmailBuckets, `${clientIp}:${cleanEmail}`, FORGOT_MAX_PER_EMAIL, RESET_WINDOW_MS)) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many password reset requests for this email. Please wait before trying again.',
-      });
-    }
 
     const genericSuccess = {
       success: true,
@@ -678,7 +736,7 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
         attempts: 1,
         error: delivery.sent ? '' : delivery.error || '',
         sentAt: delivery.sent ? new Date() : null,
-      }).catch(() => {});
+      }).catch(() => { });
       if (!delivery.sent && delivery.configured) {
         console.warn('[Auth] Password reset email delivery failed:', delivery.error || 'Unknown error');
       }
@@ -696,16 +754,8 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
 });
 
 // Reset Password (atomic single-use verification + full session invalidation)
-router.post('/reset-password', async (req: Request, res: Response) => {
+router.post('/reset-password', authPasswordResetLimiter, validateRequest({ body: resetPasswordBodySchema }), async (req: Request, res: Response) => {
   try {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!hitRateLimit(resetIpBuckets, clientIp, RESET_MAX_PER_IP, RESET_WINDOW_MS)) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many password reset attempts. Please try again later.',
-      });
-    }
-
     const { token, password, confirmPassword } = req.body || {};
 
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token.trim())) {
@@ -865,11 +915,23 @@ router.put('/profile', authenticateToken, async (req: AuthRequest, res: Response
       updates.phone = cleanPhone;
     }
 
+    let previousProfileImage = '';
     if (body.profileImage !== undefined) {
       if (typeof body.profileImage !== 'string') {
         return res.status(400).json({ success: false, message: 'Invalid profile image.' });
       }
-      updates.profileImage = body.profileImage;
+      const trimmedProfile = body.profileImage.trim();
+      if (!trimmedProfile) {
+        updates.profileImage = '';
+      } else {
+        const imgCheck = validateImageAssetInput(trimmedProfile, { category: 'profile' });
+        if (!imgCheck.valid) {
+          return res.status(400).json({ success: false, message: imgCheck.message });
+        }
+        updates.profileImage = imgCheck.url;
+      }
+      const existingProfileUser = await User.findById(req.user!._id).select('profileImage').lean();
+      previousProfileImage = String(existingProfileUser?.profileImage || '');
     }
 
     if (body.addresses !== undefined) {
@@ -904,6 +966,17 @@ router.put('/profile', authenticateToken, async (req: AuthRequest, res: Response
 
     if (!updated) {
       return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (updates.profileImage !== undefined) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [previousProfileImage],
+        nextUrls: [updated.profileImage],
+        ownerId: String(req.user!._id),
+        isAdmin: false,
+        entityType: 'user_profile',
+        entityId: String(req.user!._id),
+      });
     }
 
     return res.json({

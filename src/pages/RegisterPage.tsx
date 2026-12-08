@@ -14,7 +14,9 @@ import {
   EyeOff,
   CheckCircle2,
   Loader2,
+  Gift,
 } from 'lucide-react';
+import { api } from '../services/api.js';
 
 interface FormErrors {
   name?: string;
@@ -46,6 +48,30 @@ export const RegisterPage: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [referralCode, setReferralCode] = useState<string>(() => {
+    const p = new URLSearchParams(location.search).get('ref');
+    return p ? p.trim().toUpperCase() : '';
+  });
+  const [referralPreview, setReferralPreview] = useState<{
+    valid: boolean;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const p = new URLSearchParams(location.search).get('ref');
+    if (p && p.trim() && role === 'customer') {
+      const code = p.trim().toUpperCase();
+      setReferralCode(code);
+      api.validateReferralCode({ code }).then((res) => {
+        if (res.success && res.data) {
+          setReferralPreview({
+            valid: true,
+            message: `Invited by ${res.data.referrerFirstName} (+${res.data.refereeRewardPoints} bonus pts on first qualifying order)`,
+          });
+        }
+      });
+    }
+  }, [location.search, role]);
 
   // Password visibility toggle states
   const [showPassword, setShowPassword] = useState(false);
@@ -54,6 +80,13 @@ export const RegisterPage: React.FC = () => {
   // Submission & Validation States
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const t = setTimeout(() => setCooldownSeconds(c => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldownSeconds]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
 
@@ -124,7 +157,7 @@ export const RegisterPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading || successMessage) return;
+    if (loading || successMessage || cooldownSeconds > 0) return;
     setApiError(null);
 
     if (!validateForm()) {
@@ -140,11 +173,18 @@ export const RegisterPage: React.FC = () => {
         phone: phone.trim(),
         password,
         role,
+        ...(role === 'customer' && referralCode.trim()
+          ? { referralCode: referralCode.trim().toUpperCase() }
+          : {}),
       });
 
       setLoading(false);
 
       if (!regRes.success) {
+        if ((regRes as any).status === 429) {
+          const wait = Math.max(5, Math.min(120, Number((regRes as any).retryAfterSeconds || 15)));
+          setCooldownSeconds(wait);
+        }
         setApiError(regRes.message || 'Registration failed. Please try again.');
         return;
       }
@@ -248,7 +288,10 @@ export const RegisterPage: React.FC = () => {
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="flex-1">
-                <p className="font-semibold">{apiError}</p>
+                <p className="font-semibold">
+                  {apiError}
+                  {cooldownSeconds > 0 ? ` Retry available in ${cooldownSeconds}s.` : ''}
+                </p>
                 {apiError.includes('already exists') && (
                   <p className="mt-1 text-[11px]">
                     <Link to="/login" className="font-bold underline hover:text-red-700 dark:hover:text-red-300">
@@ -367,6 +410,71 @@ export const RegisterPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          {role === 'customer' && (
+            <div>
+              <label
+                htmlFor="reg-referral"
+                className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1"
+              >
+                Referral Code <span className="text-neutral-400 font-normal">(Optional)</span>
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Gift className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                  <input
+                    id="reg-referral"
+                    name="referralCode"
+                    type="text"
+                    disabled={loading}
+                    value={referralCode}
+                    onChange={(e) => {
+                      setReferralCode(e.target.value.toUpperCase());
+                      setReferralPreview(null);
+                    }}
+                    placeholder="e.g. REF-AARON-1A2B3C"
+                    className="w-full pl-10 pr-4 py-2.5 text-xs font-mono uppercase rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                {referralCode.trim().length >= 4 && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={async () => {
+                      const res = await api.validateReferralCode({
+                        code: referralCode.trim().toUpperCase(),
+                        email: email.trim(),
+                        phone: phone.trim(),
+                      });
+                      if (res.success && res.data) {
+                        setReferralPreview({
+                          valid: true,
+                          message: `Valid! Invited by ${res.data.referrerFirstName} (+${res.data.refereeRewardPoints} pts on 1st paid order ≥ ₹${res.data.minQualifyingOrderAmount})`,
+                        });
+                      } else {
+                        setReferralPreview({
+                          valid: false,
+                          message: res.message || 'Invalid referral code.',
+                        });
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 text-xs font-bold text-neutral-800 dark:text-neutral-200 hover:bg-neutral-200"
+                  >
+                    Verify
+                  </button>
+                )}
+              </div>
+              {referralPreview && (
+                <p
+                  className={`text-[11px] mt-1 font-medium ${
+                    referralPreview.valid ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'
+                  }`}
+                >
+                  {referralPreview.message}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* 3. Password and Confirm Password Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

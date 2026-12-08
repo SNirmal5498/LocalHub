@@ -8,6 +8,7 @@ import {
   SuperAdminCategoryListResponse,
 } from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
+import { validateClientUploadFile } from '../../utils/fileUpload.js';
 import {
   Plus,
   X,
@@ -166,27 +167,15 @@ export const AdminCategoriesPage: React.FC = () => {
     if (!file) return;
     setFormError(null);
 
-    if (!ALLOWED_IMAGE_MIMES.has(file.type.toLowerCase())) {
-      setFormError('Only PNG, JPG, or WEBP category images are allowed.');
-      return;
-    }
-    if (file.size === 0 || file.size > MAX_CATEGORY_IMAGE_BYTES) {
-      setFormError('Category image size must be between 1 byte and 5 MB.');
+    const clientCheck = await validateClientUploadFile(file, 'category');
+    if (!clientCheck.valid) {
+      setFormError(clientCheck.error);
       return;
     }
 
     setImageUploading(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read selected image file.'));
-        reader.readAsDataURL(file);
-      });
-
-      const res = isSuperAdmin
-        ? await api.uploadSuperAdminCategoryImage(dataUrl)
-        : await api.uploadImage(dataUrl, 'localhub_categories');
+      const res = await api.uploadFileMultipart('/upload', file, { folder: 'localhub_categories' });
       if (res.success && res.data?.url) {
         setFormImage(res.data.url);
       } else {

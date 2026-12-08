@@ -1,4 +1,10 @@
-import { connectMongo, calculateIsOpenNow, supportsMongoTransactions } from './mongo.js';
+import {
+  connectMongo,
+  calculateIsOpenNow,
+  disconnectMongo,
+  ensureDatabaseIndexes,
+  supportsMongoTransactions,
+} from './mongo.js';
 import { User, IUser } from '../models/User.js';
 import { Business, IBusiness } from '../models/Business.js';
 import { Category, ICategory } from '../models/Category.js';
@@ -56,10 +62,19 @@ import {
   IReturnRequest,
 } from '../models/ReturnRequest.js';
 import { Campaign, ICampaign } from '../models/Campaign.js';
+import { LoyaltyAccount, ILoyaltyAccount } from '../models/LoyaltyAccount.js';
+import { LoyaltyTransaction, ILoyaltyTransaction } from '../models/LoyaltyTransaction.js';
+import { LoyaltyReward, ILoyaltyReward } from '../models/LoyaltyReward.js';
+import { LoyaltyRedemption, ILoyaltyRedemption } from '../models/LoyaltyRedemption.js';
+import { ReferralRecord, IReferralRecord } from '../models/ReferralRecord.js';
+import { MediaAsset, IMediaAsset } from '../models/MediaAsset.js';
+import { RateLimitBucket, IRateLimitBucket } from '../models/RateLimitBucket.js';
 
 export {
   connectMongo,
   calculateIsOpenNow,
+  disconnectMongo,
+  ensureDatabaseIndexes,
   supportsMongoTransactions,
   User,
   Business,
@@ -99,6 +114,13 @@ export {
   SupportTicketMessage,
   ReturnRequest,
   Campaign,
+  LoyaltyAccount,
+  LoyaltyTransaction,
+  LoyaltyReward,
+  LoyaltyRedemption,
+  ReferralRecord,
+  MediaAsset,
+  RateLimitBucket,
 };
 
 export type {
@@ -138,4 +160,11 @@ export type {
   ISupportTicketMessage,
   IReturnRequest,
   ICampaign,
+  ILoyaltyAccount,
+  ILoyaltyTransaction,
+  ILoyaltyReward,
+  ILoyaltyRedemption,
+  IReferralRecord,
+  IMediaAsset,
+  IRateLimitBucket,
 };

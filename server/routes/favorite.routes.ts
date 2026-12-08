@@ -7,18 +7,20 @@ const router = Router();
 // Get current user's favorite businesses
 router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const user = await User.findById(req.user!._id);
+    const user = await User.findById(req.user!._id).select('favorites').lean();
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    const favRecords = await Favorite.find({ user: req.user!._id });
+    const favRecords = await Favorite.find({ user: req.user!._id }).select('business').lean();
     const favIds: string[] = Array.from(new Set([
       ...(user.favorites || []),
       ...favRecords.map(f => f.business),
     ]));
 
-    const favBusinesses = await Business.find({ _id: { $in: favIds }, status: 'active' });
+    const favBusinesses = await Business.find({ _id: { $in: favIds }, status: 'active' })
+      .select('-documents -applicantDetails -registrationDetails -statusAudit -deliveryAdminControl -settlementConfig.linkedAccountId -__v')
+      .lean();
 
     return res.json({
       success: true,

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Star, X, AlertCircle, Image as ImageIcon, CheckCircle2 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { validateClientUploadFile } from '../../utils/fileUpload.js';
 import { useAuth } from '../../context/AuthContext.js';
 import { Review } from '../../types/index.js';
 
@@ -85,14 +86,13 @@ export const WriteReviewModal: React.FC<WriteReviewModalProps> = ({
     setUploadingPhoto(true);
     setError(null);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
-      });
+      const clientCheck = await validateClientUploadFile(file, 'review');
+      if (!clientCheck.valid) {
+        setError(clientCheck.error);
+        return;
+      }
 
-      const res = await api.uploadImage(dataUrl, 'localhub_reviews');
+      const res = await api.uploadFileMultipart('/upload', file, { folder: 'localhub_reviews' });
       if (res.success && res.data?.url) {
         setImages(prev => (prev.length < 4 ? [...prev, res.data.url] : prev));
       } else {

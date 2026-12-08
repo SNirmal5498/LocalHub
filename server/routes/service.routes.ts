@@ -2,6 +2,10 @@ import { Router, Response } from 'express';
 import { Service, Business } from '../db/db.js';
 import { authenticateToken, AuthRequest, optionalAuth, requireRole } from '../middleware/auth.js';
 import { isAdminRole } from '../middleware/rbac.js';
+import {
+  reconcileOwnedImageReplacements,
+  validateImageAssetInput,
+} from '../services/secureUpload.service.js';
 
 const router = Router();
 
@@ -52,6 +56,15 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       return res.status(403).json({ success: false, message: 'Storefront must be approved and active before managing services.' });
     }
 
+    let sanitizedServiceImage = '';
+    if (typeof image === 'string' && image.trim()) {
+      const imgCheck = validateImageAssetInput(image, { category: 'business' });
+      if (!imgCheck.valid) {
+        return res.status(400).json({ success: false, message: imgCheck.message });
+      }
+      sanitizedServiceImage = imgCheck.url;
+    }
+
     const newService = await Service.create({
       business: businessId,
       name: name.trim(),
@@ -60,8 +73,19 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       duration: duration || '30 mins',
       category: category || 'Standard',
       isAvailable: Boolean(isAvailable),
-      image: image || 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=600&q=80',
+      image: sanitizedServiceImage || 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=600&q=80',
     });
+
+    if (sanitizedServiceImage) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [],
+        nextUrls: [sanitizedServiceImage],
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'service',
+        entityId: String(newService._id),
+      });
+    }
 
     return res.status(201).json({
       success: true,
@@ -97,10 +121,41 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
     }
 
     const { business: _b, _id: _id, createdAt: _c, updatedAt: _u, ...safeBody } = req.body || {};
-    const updated = await Service.findByIdAndUpdate(req.params.id, {
-      ...safeBody,
-      ...(safeBody.price !== undefined ? { price: Number(safeBody.price) } : {}),
-    });
+    const prevServiceImage = String(service.image || '');
+    if (safeBody.image !== undefined) {
+      if (typeof safeBody.image !== 'string') {
+        return res.status(400).json({ success: false, message: 'Service image must be a string URL.' });
+      }
+      if (!safeBody.image.trim()) {
+        safeBody.image = '';
+      } else {
+        const imgCheck = validateImageAssetInput(safeBody.image, { category: 'business' });
+        if (!imgCheck.valid) {
+          return res.status(400).json({ success: false, message: imgCheck.message });
+        }
+        safeBody.image = imgCheck.url;
+      }
+    }
+
+    const updated = await Service.findByIdAndUpdate(
+      req.params.id,
+      {
+        ...safeBody,
+        ...(safeBody.price !== undefined ? { price: Number(safeBody.price) } : {}),
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (safeBody.image !== undefined && updated) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [prevServiceImage],
+        nextUrls: [updated.image],
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'service',
+        entityId: String(service._id),
+      });
+    }
 
     return res.json({
       success: true,
@@ -128,7 +183,18 @@ router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (r
       return res.status(403).json({ success: false, message: 'Unauthorized to delete this service.' });
     }
 
+    const deletedServiceImage = String(service.image || '');
     await Service.findByIdAndDelete(req.params.id);
+    if (deletedServiceImage) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [deletedServiceImage],
+        nextUrls: [],
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'service',
+        entityId: String(service._id),
+      });
+    }
     return res.json({
       success: true,
       message: 'Service deleted successfully.',

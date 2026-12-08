@@ -13,6 +13,7 @@ import { CouponOwnershipType, OfferScope } from '../models/Offer.js';
 import { formatCurrency, fromPaise, percentOfPaise, toPaise } from '../utils/currency.js';
 import { createSafeAuditLog } from './auditLog.service.js';
 import { createSafeOrderNotification } from './orderNotifications.service.js';
+import { clearAllRateLimitsForTesting } from '../middleware/rateLimit.js';
 import {
   computeOfferLifecycleStatus,
   generateSafeCouponCodeCandidate,
@@ -79,6 +80,7 @@ const validationBuckets = new Map<string, number[]>();
 
 export function clearCouponValidationRateLimitsForTesting(): void {
   validationBuckets.clear();
+  void clearAllRateLimitsForTesting();
 }
 
 export function enforceCouponValidationRateLimit(actorOrIpKey: string): void {
@@ -789,6 +791,16 @@ export async function evaluateOfferForCart(params: {
       throw new OfferServiceError(400, `Coupon "${normalizedCode}" has expired.`);
     }
 
+    if (offer.restrictedToCustomerId) {
+      if (!customerId || String(customerId) !== String(offer.restrictedToCustomerId)) {
+        throw new OfferServiceError(
+          403,
+          `Coupon "${normalizedCode}" is a personal reward voucher assigned to another customer account.`,
+          'COUPON_RESTRICTED_TO_OWNER'
+        );
+      }
+    }
+
     // Check campaign status & campaign-level targeting if campaign coupon
     let campaignDoc: any = null;
     if (ownershipType === 'campaign' || offer.campaign) {
@@ -1189,6 +1201,17 @@ export async function reserveOfferRedemption(params: {
     throw err;
   }
 
+  try {
+    const { markLoyaltyVoucherUsedOrRestored } = await import('./loyalty.service.js');
+    await markLoyaltyVoucherUsedOrRestored({
+      offerId: evaluation.offerId,
+      orderId,
+      used: true,
+    });
+  } catch {
+    // Non-blocking sync
+  }
+
   return {
     offerId: evaluation.offerId,
     redemptionId,
@@ -1207,6 +1230,12 @@ export async function rollbackReservedOfferRedemption(reservation: ReservedOffer
           totalDiscountGiven: -reservation.discountAmount,
         },
       });
+      const { markLoyaltyVoucherUsedOrRestored } = await import('./loyalty.service.js');
+      await markLoyaltyVoucherUsedOrRestored({
+        offerId: reservation.offerId,
+        orderId: String(deleted.order || ''),
+        used: false,
+      }).catch(() => {});
     }
   } catch (err) {
     console.error('[Offer Rollback Error]:', err);
@@ -1294,6 +1323,17 @@ export async function restoreCouponForOrderIfPermitted(params: {
       couponRestoredReason: reasonText.slice(0, 300),
     },
   });
+
+  try {
+    const { markLoyaltyVoucherUsedOrRestored } = await import('./loyalty.service.js');
+    await markLoyaltyVoucherUsedOrRestored({
+      offerId: String(offer._id),
+      orderId: String(order._id),
+      used: false,
+    });
+  } catch {
+    // Non-blocking sync
+  }
 
   await createSafeAuditLog({
     actor: String(params.actorId || 'system'),

@@ -21,6 +21,7 @@ import {
 } from '../models/Dispute.js';
 import { isSuperAdminRole } from '../middleware/rbac.js';
 import { validateVerificationDocumentPayload } from '../routes/upload.routes.js';
+import { resolvePrivateAttachmentBuffer } from './secureUpload.service.js';
 import {
   CancellationRefundError,
   submitDisputeRefundRequest,
@@ -175,7 +176,7 @@ function validateAndBuildAttachments(
 
   const now = new Date();
   return rawAttachments.map((rawItem, idx) => {
-    const validated = validateVerificationDocumentPayload(rawItem);
+    const validated = validateVerificationDocumentPayload(rawItem, { category: 'dispute' });
     if (!validated.valid) {
       throw new DisputeError(
         400,
@@ -788,12 +789,10 @@ export async function getDisputeAttachmentAuthorized(params: {
     throw new DisputeError(404, 'Dispute attachment not found.', 'ATTACHMENT_NOT_FOUND');
   }
 
-  const commaIdx = attachment.storageData.indexOf(',');
-  if (commaIdx === -1) {
+  const buffer = await resolvePrivateAttachmentBuffer(attachment.storageData);
+  if (!buffer) {
     throw new DisputeError(500, 'Stored attachment data is malformed.', 'MALFORMED_ATTACHMENT');
   }
-  const base64Body = attachment.storageData.slice(commaIdx + 1);
-  const buffer = Buffer.from(base64Body, 'base64');
 
   return {
     fileName: attachment.fileName || 'evidence',

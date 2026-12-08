@@ -1,35 +1,19 @@
 import { Router, Response } from 'express';
 import { BusinessMessage, Business, Notification } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import {
+  businessInquiryBodySchema,
+  contactSupportBodySchema,
+} from '../validation/schemas.js';
 
 const router = Router();
-
-// Rate limiting map for spam protection (max 5 inquiries per 10 minutes per IP)
-const rateLimitMap = new Map<string, number[]>();
-
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const windowMs = 10 * 60 * 1000;
-  const timestamps = (rateLimitMap.get(ip) || []).filter(t => now - t < windowMs);
-  if (timestamps.length >= 5) {
-    return false;
-  }
-  timestamps.push(now);
-  rateLimitMap.set(ip, timestamps);
-  return true;
-}
+const inquiryRateLimiter = createRateLimiter(RATE_LIMIT_POLICIES.supportAndReturnsCreate);
 
 // 1. Submit general platform support inquiry (Contact Page)
-router.post('/support', async (req, res) => {
+router.post('/support', inquiryRateLimiter, validateRequest({ body: contactSupportBodySchema }), async (req, res) => {
   try {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!checkRateLimit(ip)) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many messages sent from this IP. Please wait a few minutes before submitting another inquiry.',
-      });
-    }
-
     const { name, email, subject, message, phone } = req.body;
 
     // Validate name
@@ -103,33 +87,24 @@ router.post('/support', async (req, res) => {
   }
 });
 
-// 2. Submit contact form to business (Storefront inquiry)
-router.post('/', async (req, res) => {
+// 2. Submit contact form to business (Storefront inquiry or platform fallback)
+router.post('/', inquiryRateLimiter, async (req, res) => {
   try {
     const { businessId, name, email, phone, message, subject } = req.body;
 
     // If no businessId provided but subject is present, route to platform support handler
     if (!businessId && subject) {
-      const ip = req.ip || req.socket.remoteAddress || 'unknown';
-      if (!checkRateLimit(ip)) {
-        return res.status(429).json({
+      const parsedContact = contactSupportBodySchema.parse(
+        { name, email, subject, message, ...(phone !== undefined ? { phone } : {}) },
+        'body'
+      );
+      if (!parsedContact.ok) {
+        return res.status(400).json({
           success: false,
-          message: 'Too many messages sent. Please wait a few minutes before submitting another inquiry.',
+          code: parsedContact.issues[0]?.code || 'VALIDATION_ERROR',
+          message: parsedContact.issues[0]?.message || 'Invalid inquiry input.',
+          errors: parsedContact.issues,
         });
-      }
-
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!name || name.trim().length < 2) {
-        return res.status(400).json({ success: false, message: 'Name is required (at least 2 characters).' });
-      }
-      if (!email || !emailRegex.test(email.trim())) {
-        return res.status(400).json({ success: false, message: 'Valid email is required.' });
-      }
-      if (!subject || subject.trim().length < 3) {
-        return res.status(400).json({ success: false, message: 'Subject is required.' });
-      }
-      if (!message || message.trim().length < 10) {
-        return res.status(400).json({ success: false, message: 'Message must be at least 10 characters.' });
       }
 
       const newMsg = await BusinessMessage.create({
@@ -150,7 +125,19 @@ router.post('/', async (req, res) => {
       });
     }
 
-    if (!businessId || !name || !email || !message) {
+    const parsedBiz = businessInquiryBodySchema.parse(
+      { businessId, name, email, phone, message, subject },
+      'body'
+    );
+    if (!parsedBiz.ok) {
+      return res.status(400).json({
+        success: false,
+        code: parsedBiz.issues[0]?.code || 'VALIDATION_ERROR',
+        message: parsedBiz.issues[0]?.message || 'businessId, name, email, and message are required.',
+        errors: parsedBiz.issues,
+      });
+    }
+    if (!name || !email || !message) {
       return res.status(400).json({ success: false, message: 'businessId, name, email, and message are required.' });
     }
 

@@ -43,8 +43,12 @@ import {
   recordInventoryMovementEntry,
   syncLowStockAlertForProduct,
 } from '../services/inventory.service.js';
+import { reconcileOwnedImageReplacements } from '../services/secureUpload.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
 
 const router = Router();
+const publicSearchLimiter = createRateLimiter(RATE_LIMIT_POLICIES.publicSearch);
+const merchantCatalogWriteLimiter = createRateLimiter(RATE_LIMIT_POLICIES.merchantCatalogWrite);
 
 function formatProductPayload(doc: any, includeInactiveVariants: boolean) {
   const plain = typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -151,7 +155,7 @@ function handleProductRouteError(res: Response, error: any) {
 }
 
 // Marketplace product search & advanced filtering (delegates to shared MongoDB query service)
-router.get('/', async (req, res) => {
+router.get('/', publicSearchLimiter, async (req, res) => {
   try {
     const result = await queryMarketplaceProducts(req.query);
     return res.status(result.statusCode).json(result.body);
@@ -392,7 +396,12 @@ router.get('/merchant', authenticateToken, requireRole('owner', 'admin'), async 
 
     const [total, items, summaryAgg] = await Promise.all([
       Product.countDocuments(filterQuery),
-      Product.find(filterQuery).sort(sortSpec).skip(skip).limit(parsedLimit),
+      Product.find(filterQuery)
+        .select('-moderationHistory -skuKeys')
+        .sort(sortSpec)
+        .skip(skip)
+        .limit(parsedLimit)
+        .lean(),
       Product.aggregate([
         ...(Object.keys(baseScope).length > 0 ? [{ $match: baseScope }] : []),
         {
@@ -507,7 +516,9 @@ router.get('/merchant', authenticateToken, requireRole('owner', 'admin'), async 
 // Get products by business (checks storefront active status for public callers)
 router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const business = await Business.findById(req.params.businessId);
+    const business = await Business.findById(req.params.businessId)
+      .select('_id owner status isDeleted')
+      .lean();
     if (!business || business.isDeleted) {
       return res.status(404).json({ success: false, message: 'Business not found.' });
     }
@@ -543,7 +554,10 @@ router.get('/business/:businessId', optionalAuth, async (req: AuthRequest, res: 
       }
     }
 
-    const products = await Product.find(queryFilter).sort({ createdAt: -1 });
+    const products = await Product.find(queryFilter)
+      .select('-moderationHistory -skuKeys')
+      .sort({ createdAt: -1 })
+      .lean();
     return res.json({
       success: true,
       data: products.map(p => formatProductPayload(p, Boolean(isPrivilegedViewer))),
@@ -641,7 +655,7 @@ router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
 });
 
 // Create product
-router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.post('/', authenticateToken, requireRole('owner', 'admin'), merchantCatalogWriteLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const {
       businessId,
@@ -852,6 +866,23 @@ router.post('/', authenticateToken, requireRole('owner', 'admin'), async (req: A
       console.warn('[Product Create Inventory Warning]:', invErr);
     }
 
+    const allCreatedUrls = [
+      ...(Array.isArray(newProduct.images) ? newProduct.images : []),
+      ...(Array.isArray(newProduct.variants)
+        ? newProduct.variants.flatMap((v: any) => (Array.isArray(v.images) ? v.images : []))
+        : []),
+    ];
+    if (allCreatedUrls.length > 0) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [],
+        nextUrls: allCreatedUrls,
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'product',
+        entityId: String(newProduct._id),
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: 'Product added successfully.',
@@ -874,6 +905,12 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
     const previousScalarStock = Math.max(0, Number(product.stock) || 0);
     const previousHadVariants = Boolean(product.hasVariants);
     const previousVariants = Array.isArray(product.variants)
@@ -1186,6 +1223,21 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
       console.warn('[Product Update Inventory Warning]:', invErr);
     }
 
+    const nextProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
+    await reconcileOwnedImageReplacements({
+      previousUrls: previousProductImageUrls,
+      nextUrls: nextProductImageUrls,
+      ownerId: String(req.user!._id),
+      isAdmin: authz.isAdmin,
+      entityType: 'product',
+      entityId: String(product._id),
+    });
+
     return res.json({
       success: true,
       message: 'Product updated successfully.',
@@ -1197,7 +1249,7 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), async (req:
 });
 
 // Publish, deactivate, or restore a product
-router.patch('/:id/status', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.patch('/:id/status', authenticateToken, requireRole('owner', 'admin'), merchantCatalogWriteLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const wantsRestore = req.body?.restore === true;
     const authz = await authorizeProductWrite(
@@ -1211,6 +1263,12 @@ router.patch('/:id/status', authenticateToken, requireRole('owner', 'admin'), as
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
 
     if (!authz.isAdmin && product.moderationStatus === 'hidden' && (wantsRestore || req.body?.isAvailable === true)) {
       return res.status(403).json({
@@ -1267,6 +1325,12 @@ router.post('/:id/variants', authenticateToken, requireRole('owner', 'admin'), a
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
 
     const newVariant = validateAndNormalizeVariant(req.body || {});
     const existing = Array.isArray(product.variants)
@@ -1308,6 +1372,23 @@ router.post('/:id/variants', authenticateToken, requireRole('owner', 'admin'), a
       console.warn('[Variant Create Inventory Warning]:', invErr);
     }
 
+    const allCreatedUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v.images) ? v.images : []))
+        : []),
+    ];
+    if (allCreatedUrls.length > 0) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [],
+        nextUrls: allCreatedUrls,
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'product',
+        entityId: String(product._id),
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: 'Product variant added successfully.',
@@ -1331,6 +1412,12 @@ router.post('/:id/variants/generate', authenticateToken, requireRole('owner', 'a
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
 
     const {
       attributes,
@@ -1463,6 +1550,23 @@ router.post('/:id/variants/generate', authenticateToken, requireRole('owner', 'a
       console.warn('[Variant Generate Inventory Warning]:', invErr);
     }
 
+    const allCreatedUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v.images) ? v.images : []))
+        : []),
+    ];
+    if (allCreatedUrls.length > 0) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: [],
+        nextUrls: allCreatedUrls,
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'product',
+        entityId: String(product._id),
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: `Generated ${toCreate.length} new variant${toCreate.length === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} existing combination${skippedCount === 1 ? '' : 's'} preserved)` : ''}.`,
@@ -1488,6 +1592,12 @@ router.put('/:id/variants/:variantId', authenticateToken, requireRole('owner', '
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
 
     const existing = Array.isArray(product.variants)
       ? product.variants.map((v: any) => (typeof v?.toObject === 'function' ? v.toObject() : { ...v }))
@@ -1574,6 +1684,12 @@ router.patch('/:id/variants/:variantId/toggle', authenticateToken, requireRole('
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
 
     const existing = Array.isArray(product.variants)
       ? product.variants.map((v: any) => (typeof v?.toObject === 'function' ? v.toObject() : { ...v }))
@@ -1618,6 +1734,12 @@ router.delete('/:id/variants/:variantId', authenticateToken, requireRole('owner'
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
+    const previousProductImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
 
     const existing = Array.isArray(product.variants)
       ? product.variants.map((v: any) => (typeof v?.toObject === 'function' ? v.toObject() : { ...v }))
@@ -1656,7 +1778,7 @@ router.delete('/:id/variants/:variantId', authenticateToken, requireRole('owner'
 });
 
 // Delete product (safe archival / soft delete when referenced by orders; permanent delete when unreferenced)
-router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (req: AuthRequest, res: Response) => {
+router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), merchantCatalogWriteLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const authz = await authorizeProductWrite(
       req.params.id,
@@ -1701,7 +1823,23 @@ router.delete('/:id', authenticateToken, requireRole('owner', 'admin'), async (r
       });
     }
 
+    const deletedImageUrls = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(Array.isArray(product.variants)
+        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
+        : []),
+    ];
     await Product.findByIdAndDelete(req.params.id);
+    if (deletedImageUrls.length > 0) {
+      await reconcileOwnedImageReplacements({
+        previousUrls: deletedImageUrls,
+        nextUrls: [],
+        ownerId: String(req.user!._id),
+        isAdmin: isAdminRole(req.user!.role),
+        entityType: 'product',
+        entityId: String(product._id),
+      });
+    }
     return res.json({
       success: true,
       softDeleted: false,

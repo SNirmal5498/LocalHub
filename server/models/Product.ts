@@ -90,7 +90,7 @@ const ProductVariantSchema = new Schema<IProductVariant>({
 
 const ProductSchema = new Schema<IProduct>({
   _id: { type: String, default: () => new mongoose.Types.ObjectId().toString() },
-  business: { type: String, required: true, index: true },
+  business: { type: String, required: true },
   name: { type: String, required: true, trim: true },
   shortDescription: { type: String, trim: true, default: '' },
   description: { type: String, default: '' },
@@ -138,7 +138,7 @@ const ProductSchema = new Schema<IProduct>({
       createdAt: { type: Date, default: Date.now },
     },
   ],
-  isDeleted: { type: Boolean, default: false, index: true },
+  isDeleted: { type: Boolean, default: false },
   deletedAt: { type: Date, default: null },
   deletedBy: { type: String, default: null },
   sku: { type: String, trim: true, uppercase: true, default: '' },
@@ -185,11 +185,12 @@ ProductSchema.pre('validate', function () {
   });
 });
 
-// Query & discovery indexes aligned with public search, filtering, and storefront listing patterns
-ProductSchema.index({ isDeleted: 1, isAvailable: 1, stock: 1, createdAt: -1 });
-ProductSchema.index({ business: 1, isDeleted: 1, isAvailable: 1, stock: 1 });
-ProductSchema.index({ category: 1, isAvailable: 1, stock: 1 });
-ProductSchema.index({ price: 1, discountPrice: 1 });
+// Query & discovery indexes aligned with ESR (Equality -> Sort -> Range) rules
+ProductSchema.index({ isAvailable: 1, createdAt: -1, _id: -1, isDeleted: 1, moderationStatus: 1 });
+ProductSchema.index({ business: 1, isAvailable: 1, createdAt: -1, _id: -1, isDeleted: 1, moderationStatus: 1 });
+ProductSchema.index({ category: 1, isAvailable: 1, createdAt: -1, isDeleted: 1 });
+ProductSchema.index({ isDeleted: 1, moderationStatus: 1, createdAt: -1 });
+ProductSchema.index({ price: 1, isAvailable: 1, isDeleted: 1 });
 ProductSchema.index({ 'variants.sku': 1 });
 ProductSchema.index(
   { skuKeys: 1 },

@@ -1,4 +1,10 @@
-const API_BASE = '/api';
+const configuredApiBase =
+  typeof import.meta !== 'undefined' &&
+  typeof import.meta.env?.VITE_API_BASE_URL === 'string'
+    ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '')
+    : '';
+
+export const API_BASE = configuredApiBase || '/api';
 const TOKEN_KEY = 'localhub_token';
 const REFRESH_TOKEN_KEY = 'localhub_refresh_token';
 const AUTH_EXPIRED_EVENT = 'localhub:auth-expired';
@@ -154,6 +160,91 @@ async function downloadAuthenticatedPdf(
   return { success: true, filename: resolvedName };
 }
 
+export async function uploadMultipartAuthenticated<T = any>(
+  endpoint: string,
+  formData: FormData,
+  onProgress?: (percent: number) => void
+): Promise<{
+  success: boolean;
+  status?: number;
+  code?: string;
+  data?: T;
+  message?: string;
+  retryAfterSeconds?: number;
+  errors?: Array<{ field: string; code?: string; message: string }>;
+}> {
+  let token = getToken();
+  if (token && isTokenExpired(token)) {
+    const refreshed = await refreshAccessTokenOnce();
+    if (!refreshed) {
+      return { success: false, status: 401, message: 'Session expired. Please sign in again.' };
+    }
+    token = refreshed;
+  }
+
+  const sendOnce = (authToken: string | null) =>
+    new Promise<{ status: number; json: any }>((resolve, reject) => {
+      if (typeof XMLHttpRequest === 'undefined') {
+        fetch(`${API_BASE}${endpoint}`, {
+          method: 'POST',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+          body: formData,
+        })
+          .then(async r => ({ status: r.status, json: await r.json().catch(() => null) }))
+          .then(resolve)
+          .catch(reject);
+        return;
+      }
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}${endpoint}`);
+      if (authToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+      }
+      xhr.upload.onprogress = evt => {
+        if (evt.lengthComputable && onProgress) {
+          onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        if (onProgress) onProgress(100);
+        let json: any = null;
+        try {
+          json = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          json = null;
+        }
+        resolve({ status: xhr.status, json });
+      };
+      xhr.onerror = () => reject(new Error('Network error while uploading file.'));
+      xhr.onabort = () => reject(new Error('Upload cancelled.'));
+      xhr.send(formData);
+    });
+
+  try {
+    let result = await sendOnce(token);
+    if (result.status === 401 && getRefreshToken()) {
+      const refreshed = await refreshAccessTokenOnce();
+      if (refreshed) {
+        result = await sendOnce(refreshed);
+      }
+    }
+    const ok = result.status >= 200 && result.status < 300 && result.json?.success !== false;
+    return {
+      success: ok,
+      status: result.status,
+      code: result.json?.code,
+      data: result.json?.data,
+      message: result.json?.message || (ok ? 'Upload completed.' : 'File upload failed.'),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: err?.message || 'Unable to upload file.',
+    };
+  }
+}
+
 export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
@@ -163,6 +254,8 @@ export async function apiRequest<T = any>(
   code?: string;
   data?: T;
   message?: string;
+  retryAfterSeconds?: number;
+  errors?: Array<{ field: string; code?: string; message: string }>;
   count?: number;
   total?: number;
   totalPages?: number;
@@ -262,12 +355,24 @@ export async function apiRequest<T = any>(
       };
     }
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const apiErr: any = new Error(data.message || `Request failed with status ${res.status}`);
+      const retryHeader = res.headers.get('retry-after');
+      const parsedRetry =
+        Number(data?.retryAfterSeconds) ||
+        (retryHeader && /^\d+$/.test(retryHeader.trim()) ? Number(retryHeader.trim()) : 0);
+      const fallbackMsg =
+        res.status === 429
+          ? parsedRetry > 0
+            ? `Too many requests. Please wait about ${parsedRetry} second${parsedRetry === 1 ? '' : 's'} before trying again.`
+            : 'Too many requests in a short window. Please wait a moment and try again.'
+          : `Request failed with status ${res.status}`;
+      const apiErr: any = new Error(data?.message || fallbackMsg);
       apiErr.status = res.status;
-      if (data.code) apiErr.code = data.code;
-      if (data.data !== undefined) apiErr.data = data.data;
+      if (data?.code) apiErr.code = data.code;
+      if (data?.data !== undefined) apiErr.data = data.data;
+      if (parsedRetry > 0) apiErr.retryAfterSeconds = parsedRetry;
+      if (Array.isArray(data?.errors)) apiErr.errors = data.errors;
       throw apiErr;
     }
     return etagHeader ? { ...data, etag: etagHeader } : data;
@@ -284,6 +389,10 @@ export async function apiRequest<T = any>(
       ...(error?.status !== undefined ? { status: error.status } : {}),
       ...(error?.code ? { code: error.code } : {}),
       ...(error?.data !== undefined ? { data: error.data } : {}),
+      ...(error?.retryAfterSeconds !== undefined
+        ? { retryAfterSeconds: error.retryAfterSeconds }
+        : {}),
+      ...(error?.errors ? { errors: error.errors } : {}),
       message: error.message || 'Network request failed',
     };
   }
@@ -732,6 +841,45 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ businessId, couponCode, subtotal, ...(items ? { items } : {}) }),
     }),
+
+  // Customer Loyalty & Referrals
+  validateReferralCode: (params: { code: string; email?: string; phone?: string }) => {
+    const query = new URLSearchParams();
+    query.set('code', params.code);
+    if (params.email) query.set('email', params.email);
+    if (params.phone) query.set('phone', params.phone);
+    return apiRequest(`/loyalty/referral/validate?${query.toString()}`);
+  },
+  getLoyaltySummary: () => apiRequest('/loyalty/summary'),
+  estimateOrderLoyaltyPoints: (amount: number) =>
+    apiRequest(`/loyalty/estimate-order?amount=${encodeURIComponent(String(amount))}`),
+  getLoyaltyTransactions: (params?: { page?: number; limit?: number; type?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    if (params?.type && params.type !== 'all') query.set('type', params.type);
+    const qs = query.toString();
+    return apiRequest(`/loyalty/transactions${qs ? `?${qs}` : ''}`);
+  },
+  getLoyaltyRewards: () => apiRequest('/loyalty/rewards'),
+  getLoyaltyRedemptions: (params?: { page?: number; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/loyalty/redemptions${qs ? `?${qs}` : ''}`);
+  },
+  redeemLoyaltyReward: (rewardId: string) =>
+    apiRequest('/loyalty/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ rewardId }),
+    }),
+  convertLoyaltyPoints: (pointsToRedeem: number) =>
+    apiRequest('/loyalty/redeem-points', {
+      method: 'POST',
+      body: JSON.stringify({ pointsToRedeem }),
+    }),
+  getMyReferrals: () => apiRequest('/loyalty/referrals'),
   evaluateAutoOffers: (
     businessId: string,
     items: Array<{ productId: string; variantId?: string | null; quantity: number }>,
@@ -2192,6 +2340,76 @@ export const api = {
   getSuperAdminCouponRedemptions: (couponId: string) =>
     apiRequest(`/admin/superadmin/coupons/${encodeURIComponent(couponId)}/redemptions`),
 
+  // SuperAdmin Loyalty & Referrals Management
+  getSuperAdminLoyaltyDashboard: () => apiRequest('/admin/superadmin/loyalty/dashboard'),
+  updateSuperAdminLoyaltyConfig: (payload: Record<string, any>) =>
+    apiRequest('/admin/superadmin/loyalty/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  updateSuperAdminReferralConfig: (payload: Record<string, any>) =>
+    apiRequest('/admin/superadmin/loyalty/referral-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getSuperAdminLoyaltyRewards: () => apiRequest('/admin/superadmin/loyalty/rewards'),
+  createSuperAdminLoyaltyReward: (payload: Record<string, any>) =>
+    apiRequest('/admin/superadmin/loyalty/rewards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSuperAdminLoyaltyReward: (rewardId: string, payload: Record<string, any>) =>
+    apiRequest(`/admin/superadmin/loyalty/rewards/${encodeURIComponent(rewardId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getSuperAdminLoyaltyCustomers: (params?: {
+    q?: string;
+    tier?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.tier && params.tier !== 'all') query.set('tier', params.tier);
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/loyalty/customers${qs ? `?${qs}` : ''}`);
+  },
+  getSuperAdminLoyaltyCustomerDetail: (customerId: string) =>
+    apiRequest(`/admin/superadmin/loyalty/customers/${encodeURIComponent(customerId)}`),
+  adjustSuperAdminLoyaltyPoints: (
+    customerId: string,
+    payload: { action: 'credit' | 'debit'; points: number; reason: string }
+  ) =>
+    apiRequest(`/admin/superadmin/loyalty/customers/${encodeURIComponent(customerId)}/adjust`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSuperAdminReferrals: (params?: {
+    status?: string;
+    flaggedOnly?: boolean;
+    page?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.status && params.status !== 'all') query.set('status', params.status);
+    if (params?.flaggedOnly) query.set('flaggedOnly', 'true');
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/admin/superadmin/referrals${qs ? `?${qs}` : ''}`);
+  },
+  reviewSuperAdminReferral: (
+    referralId: string,
+    payload: { decision: 'clear' | 'confirm_abuse' | 'reject'; reason: string }
+  ) =>
+    apiRequest(`/admin/superadmin/referrals/${encodeURIComponent(referralId)}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   // Categories
   getCategories: (params?: boolean | { all?: boolean; hasProducts?: boolean; limit?: number }) => {
     const query = new URLSearchParams();
@@ -2252,6 +2470,27 @@ export const api = {
     apiRequest('/upload', { method: 'POST', body: JSON.stringify({ image, folder }) }),
   uploadProductImage: (image: string, businessId?: string) =>
     apiRequest('/upload/product', { method: 'POST', body: JSON.stringify({ image, businessId }) }),
+  uploadProfileImage: (image: string) =>
+    apiRequest('/upload/profile', { method: 'POST', body: JSON.stringify({ image }) }),
+  uploadBusinessImage: (image: string, businessId?: string) =>
+    apiRequest('/upload/business', { method: 'POST', body: JSON.stringify({ image, businessId }) }),
+  uploadFileMultipart: (
+    endpoint: string,
+    file: File,
+    fields: Record<string, string | undefined> = {},
+    onProgress?: (percent: number) => void
+  ) => {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    for (const [k, v] of Object.entries(fields)) {
+      if (v !== undefined && v !== '') {
+        form.append(k, v);
+      }
+    }
+    return uploadMultipartAuthenticated(endpoint, form, onProgress);
+  },
+  deleteUploadedAsset: (body: { publicId?: string; url?: string }) =>
+    apiRequest('/upload/asset', { method: 'DELETE', body: JSON.stringify(body) }),
   uploadVerificationDocument: (body: {
     fileName: string;
     mimeType: string;

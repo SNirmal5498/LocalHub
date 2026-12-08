@@ -2,25 +2,29 @@ import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { User } from '../db/db.js';
+import { isProductionEnv } from '../config/env.js';
 import { hasRole, AppRole } from './rbac.js';
 
 const MIN_JWT_SECRET_LENGTH = 16;
+const MIN_PROD_JWT_SECRET_LENGTH = 32;
 
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
   if (!secret || !secret.trim()) {
-    throw new Error('[Environment Error] JWT_SECRET is missing from your .env file.');
+    throw new Error('[Environment Error] JWT_SECRET is missing from server configuration.');
   }
   const trimmed = secret.trim();
-  if (trimmed.length < MIN_JWT_SECRET_LENGTH) {
-    throw new Error(`[Environment Error] JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long.`);
+  const minLen = isProductionEnv() ? MIN_PROD_JWT_SECRET_LENGTH : MIN_JWT_SECRET_LENGTH;
+  if (trimmed.length < minLen) {
+    throw new Error(`[Environment Error] JWT_SECRET must be at least ${minLen} characters long.`);
   }
   return trimmed;
 }
 
 export function getRefreshTokenSecret(): string {
   const explicit = process.env.JWT_REFRESH_SECRET;
-  if (explicit && explicit.trim().length >= MIN_JWT_SECRET_LENGTH) {
+  const minLen = isProductionEnv() ? MIN_PROD_JWT_SECRET_LENGTH : MIN_JWT_SECRET_LENGTH;
+  if (explicit && explicit.trim().length >= minLen) {
     return explicit.trim();
   }
   // Domain-separated key derived from JWT_SECRET so access and refresh tokens cannot cross-verify

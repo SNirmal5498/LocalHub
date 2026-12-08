@@ -99,21 +99,28 @@ export function setEmailTransportForTesting(transport: EmailTransportFn | null) 
  */
 export function getConfiguredFrontendUrl(): string {
   const configured =
+    process.env.CLIENT_URL?.trim() ||
     process.env.APP_BASE_URL?.trim() ||
     process.env.FRONTEND_URL?.trim() ||
     process.env.APP_URL?.trim() ||
-    `http://localhost:${process.env.PORT ? parseInt(process.env.PORT, 10) : 3000}`;
+    (process.env.NODE_ENV === 'production'
+      ? ''
+      : `http://localhost:${process.env.PORT ? parseInt(process.env.PORT, 10) : 3000}`);
 
   const clean = configured.replace(/\/+$/, '');
-  try {
-    const parsed = new URL(clean);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return clean;
+  if (clean) {
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return clean;
+      }
+    } catch {
+      // Malformed URL falls back cleanly in non-production
     }
-  } catch {
-    // Fall back safely to localhost HTTP URL if env contains malformed value
   }
-  return `http://localhost:${process.env.PORT ? parseInt(process.env.PORT, 10) : 3000}`;
+  return process.env.NODE_ENV === 'production'
+    ? ''
+    : `http://localhost:${process.env.PORT ? parseInt(process.env.PORT, 10) : 3000}`;
 }
 
 function getResendApiKey(): string {

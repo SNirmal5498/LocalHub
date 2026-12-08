@@ -32,6 +32,7 @@ import {
   LifeBuoy,
   RotateCcw,
   Tag,
+  Award,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -429,6 +430,14 @@ export const Navbar: React.FC = () => {
                   </Link>
 
                   <Link
+                    to="/customer/rewards"
+                    onClick={() => setUserDropdownOpen(false)}
+                    className="flex items-center gap-2.5 px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <Award className="w-3.5 h-3.5 text-amber-500" /> Rewards & Referrals
+                  </Link>
+
+                  <Link
                     to="/customer/wishlist"
                     onClick={() => setUserDropdownOpen(false)}
                     className="flex items-center justify-between px-4 py-2 text-xs text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
@@ -628,6 +637,9 @@ export const Navbar: React.FC = () => {
                 </Link>
                 <Link to="/customer/coupons" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                   Coupons & Offers
+                </Link>
+                <Link to="/customer/rewards" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  Rewards & Referrals
                 </Link>
                 <Link to="/customer/wishlist" className="px-3 py-2 rounded-xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between">
                   <span>My Wishlist</span>

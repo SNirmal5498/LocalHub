@@ -22,12 +22,19 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const t = setTimeout(() => setCooldownSeconds(c => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldownSeconds]);
 
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading) return;
+    if (loading || cooldownSeconds > 0) return;
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !emailRegex.test(cleanEmail)) {
@@ -49,6 +56,10 @@ export const LoginPage: React.FC = () => {
     if (res.success && res.data) {
       navigate(resolveSafePostLoginRedirect(redirect, res.data.user), { replace: true });
     } else {
+      if ((res as any).status === 429) {
+        const wait = Math.max(5, Math.min(120, Number((res as any).retryAfterSeconds || 15)));
+        setCooldownSeconds(wait);
+      }
       setError(res.message || 'Invalid email or password.');
     }
   };
@@ -89,9 +100,19 @@ export const LoginPage: React.FC = () => {
           )}
 
           {error && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+            <div
+              role="alert"
+              className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+                cooldownSeconds > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800'
+                  : 'bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400'
+              }`}
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+              <span>
+                {error}
+                {cooldownSeconds > 0 ? ` Retry in ${cooldownSeconds}s.` : ''}
+              </span>
             </div>
           )}
 
@@ -155,10 +176,14 @@ export const LoginPage: React.FC = () => {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || cooldownSeconds > 0}
             className="w-full py-2.5 px-4 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-950 font-bold text-xs shadow-md hover:bg-amber-500 hover:text-black dark:hover:bg-amber-400 dark:hover:text-black transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
-            {loading ? 'Authenticating...' : 'Sign In'}
+            {loading
+              ? 'Authenticating...'
+              : cooldownSeconds > 0
+                ? `Try Again in ${cooldownSeconds}s`
+                : 'Sign In'}
             <ArrowRight className="w-4 h-4" />
           </button>
 

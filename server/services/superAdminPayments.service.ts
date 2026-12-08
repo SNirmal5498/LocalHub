@@ -1,6 +1,7 @@
 import {
   AuditLog,
   Business,
+  Category,
   CommissionRecord,
   Order,
   PaymentWebhookEvent,
@@ -258,10 +259,11 @@ function serializePaymentTransaction(doc: any) {
 export async function computeSuperAdminPaymentsSummary() {
   const [
     allFinancialOrders,
-    allSettlements,
+    settlementStatusAgg,
     merchantBalances,
     activeSettings,
     businesses,
+    activeCategories,
     webhookFailureCount,
   ] = await Promise.all([
     Order.find({})
@@ -269,14 +271,30 @@ export async function computeSuperAdminPaymentsSummary() {
         '_id orderNumber business businessName subtotal discount taxAmount deliveryFee totalAmount capturedAmount refundedAmount paymentMethod paymentStatus paymentReference paymentConfirmedAt offlinePayment paymentGateway orderStatus financialSnapshot refunds refundRequest settlementId settlementStatus createdAt'
       )
       .lean(),
-    Settlement.find({}).select('_id status netSettlementAmount').lean(),
+    Settlement.aggregate([
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          totalNet: { $sum: { $ifNull: ['$netSettlementAmount', 0] } },
+        },
+      },
+    ]),
     getAdminMerchantPayableBalances(),
     resolveActivePlatformSettings(),
     Business.find({ isDeleted: { $ne: true } }).select('_id name category commissionRate').lean(),
+    Category.find({ isActive: true }).select('name commissionRate').lean(),
     PaymentWebhookEvent.countDocuments({
       processingStatus: { $in: ['failed', 'unmatched'] },
     }),
   ]);
+
+  const categoryRatesByName = new Map<string, number>();
+  for (const cat of activeCategories as any[]) {
+    if (typeof cat?.commissionRate === 'number' && Number.isFinite(cat.commissionRate)) {
+      categoryRatesByName.set(String(cat.name), cat.commissionRate);
+    }
+  }
 
   const bizMap = new Map<string, any>();
   for (const b of businesses) bizMap.set(String(b._id), b);
@@ -284,7 +302,13 @@ export async function computeSuperAdminPaymentsSummary() {
   const ruleByBizId = new Map<string, ResolvedCommissionRule>();
   const neutralFallback = buildNeutralFallbackConfig(activeSettings);
   for (const b of businesses) {
-    ruleByBizId.set(String(b._id), await resolveCommissionAndPayoutConfig(b));
+    ruleByBizId.set(
+      String(b._id),
+      await resolveCommissionAndPayoutConfig(b, {
+        settings: activeSettings,
+        categoryRatesByName,
+      })
+    );
   }
 
   let totalCollectedPaymentsPaise = 0;
@@ -364,17 +388,18 @@ export async function computeSuperAdminPaymentsSummary() {
   let completedSettlementCount = 0;
   let awaitingSettlementCount = 0;
 
-  for (const s of allSettlements) {
-    const netP = Math.max(0, toPaise((s as any).netSettlementAmount || 0));
-    const st = String((s as any).status || 'pending');
+  for (const row of settlementStatusAgg as any[]) {
+    const netP = Math.max(0, toPaise(row?.totalNet || 0));
+    const cnt = Number(row?.count || 0);
+    const st = String(row?._id || 'pending');
     if (st === 'completed') {
       totalSettlementsCompletedPaise += netP;
-      completedSettlementCount += 1;
+      completedSettlementCount += cnt;
     } else if (
       ['pending', 'under_review', 'eligible', 'approved', 'on_hold', 'processing'].includes(st)
     ) {
       settlementsAwaitingProcessingPaise += netP;
-      awaitingSettlementCount += 1;
+      awaitingSettlementCount += cnt;
     } else if (st === 'failed') {
       failedSettlementsPaise += netP;
     }

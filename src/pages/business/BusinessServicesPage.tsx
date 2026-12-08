@@ -4,6 +4,7 @@ import { api } from '../../services/api.js';
 import { Business, Service } from '../../types/index.js';
 import { Wrench, Plus, Edit2, Trash2, Clock, X, AlertCircle, Image as ImageIcon } from 'lucide-react';
 import { formatCurrency } from '../../utils/currency.js';
+import { SecureImageUploader } from '../../components/common/SecureImageUploader.js';
 
 export const BusinessServicesPage: React.FC = () => {
   const { business } = useOutletContext<{ business: Business }>();
@@ -24,17 +25,6 @@ export const BusinessServicesPage: React.FC = () => {
   const [imageUrl, setImageUrl] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const handleServiceImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setImageUrl(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
 
   const loadServices = async () => {
     if (!business) return;
@@ -296,54 +286,17 @@ export const BusinessServicesPage: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                  Service Image / Showcase
-                </label>
-                <div className="flex items-center gap-3 mb-2">
-                  {imageUrl ? (
-                    <img
-                      src={imageUrl}
-                      alt="Service preview"
-                      className="w-14 h-14 rounded-xl object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-14 h-14 rounded-xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-neutral-400 shrink-0">
-                      <ImageIcon className="w-6 h-6" />
-                    </div>
-                  )}
-                  <div className="flex-1 space-y-1.5">
-                    <input
-                      type="url"
-                      value={imageUrl}
-                      onChange={e => setImageUrl(e.target.value)}
-                      placeholder="Paste image URL (https://...)"
-                      className="w-full p-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                    />
-                    <div className="flex items-center gap-2">
-                      <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg transition-colors">
-                        <ImageIcon className="w-3 h-3 text-amber-500" />
-                        <span>Upload photo from device</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={handleServiceImageFile}
-                          className="hidden"
-                        />
-                      </label>
-                      {imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setImageUrl('')}
-                          className="text-[11px] text-neutral-400 hover:text-red-500"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <SecureImageUploader
+                category="business"
+                businessId={business._id}
+                value={imageUrl}
+                onChange={setImageUrl}
+                label="Service Image / Showcase"
+                allowUrlInput
+                urlPlaceholder="Paste image URL (https://...)"
+                previewVariant="square"
+                disabled={saving}
+              />
 
               <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
                 <button

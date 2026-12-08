@@ -127,6 +127,58 @@ export interface IPlatformDeliveryConfig {
   updatedAt?: Date | null;
 }
 
+export type LoyaltyTierKeySetting = 'bronze' | 'silver' | 'gold' | 'platinum';
+
+export interface IPlatformLoyaltyTierConfig {
+  key: LoyaltyTierKeySetting;
+  name: string;
+  description: string;
+  minQualifyingPoints: number;
+  minQualifyingSpend: number;
+  bonusEarnMultiplier: number;
+  badgeColor: string;
+  benefits: string[];
+}
+
+export interface IPlatformLoyaltyConfig {
+  enabled: boolean;
+  pointsPerAmount: number;
+  amountStep: number;
+  roundingMode: 'floor' | 'round' | 'ceil';
+  qualifyingOrderStatuses: string[];
+  minOrderAmountForPoints: number;
+  maxPointsPerOrder: number | null;
+  includeTaxAndDelivery: boolean;
+  pointsToInrRate: number;
+  minRedemptionPoints: number;
+  maxRedemptionPointsPerReward: number;
+  rewardValidityDays: number;
+  pointsExpiryDays: number | null;
+  expiryReminderDays: number;
+  reversePointsOnRefundOrCancel: boolean;
+  clawbackShortfallPolicy: 'clamp_zero' | 'allow_negative';
+  tierEvaluationWindowDays: number | null;
+  tierDowngradePolicy: 'never_downgrade' | 'rolling_window_step_down';
+  tiers: IPlatformLoyaltyTierConfig[];
+  updatedBy?: string;
+  updatedAt?: Date | null;
+}
+
+export interface IPlatformReferralConfig {
+  enabled: boolean;
+  referrerRewardPoints: number;
+  refereeRewardPoints: number;
+  qualifyingAction: 'first_completed_paid_order';
+  minQualifyingOrderAmount: number;
+  maxSuccessfulReferralsPerUser: number | null;
+  rewardClaimWindowDays: number;
+  campaignExpiresAt: Date | null;
+  reverseOnQualifyingOrderRefund: boolean;
+  suspiciousDailyReferralThreshold: number;
+  updatedBy?: string;
+  updatedAt?: Date | null;
+}
+
 export interface IPlatformSetting {
   _id: string;
   key: string;
@@ -154,6 +206,8 @@ export interface IPlatformSetting {
   marketplaceConfig?: IPlatformMarketplaceConfig;
   notificationConfig?: IPlatformNotificationConfig;
   securityConfig?: IPlatformSecurityConfig;
+  loyaltyConfig?: IPlatformLoyaltyConfig;
+  referralConfig?: IPlatformReferralConfig;
   settingsVersion: number;
   updatedBy?: string;
   updatedByEmail?: string;
@@ -309,6 +363,14 @@ const PlatformSettingSchema = new Schema<IPlatformSetting>(
       passwordResetExpiryMinutes: { type: Number, default: 20, min: 5, max: 120 },
       sessionTimeoutWarningEnabled: { type: Boolean, default: true },
       requireStrongAdminPasswords: { type: Boolean, default: true },
+    },
+    loyaltyConfig: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+    },
+    referralConfig: {
+      type: Schema.Types.Mixed,
+      default: undefined,
     },
     settingsVersion: { type: Number, default: 1, min: 1 },
     updatedBy: { type: String, default: '' },

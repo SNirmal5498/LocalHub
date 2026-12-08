@@ -185,7 +185,6 @@ const SettlementSchema = new Schema<ISettlement>(
         'reversed',
       ],
       default: 'pending',
-      index: true,
     },
     providerMode: {
       type: String,
@@ -288,6 +287,7 @@ const SettlementSchema = new Schema<ISettlement>(
 );
 
 SettlementSchema.index({ business: 1, status: 1, createdAt: -1 });
+SettlementSchema.index({ status: 1, createdAt: -1 });
 SettlementSchema.index({ business: 1, orderIds: 1 });
 SettlementSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 SettlementSchema.index({ business: 1, payoutIdempotencyKey: 1 }, { sparse: true });

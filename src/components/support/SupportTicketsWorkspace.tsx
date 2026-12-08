@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { readFileAsDataUrl, validateClientUploadFile } from '../../utils/fileUpload.js';
 import type {
   Order,
   SupportTicket,
@@ -58,18 +59,17 @@ interface AttachmentInput {
   dataUrl: string;
 }
 
-function fileToAttachmentInput(file: File): Promise<AttachmentInput> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve({
-        fileName: file.name,
-        mimeType: file.type,
-        dataUrl: String(reader.result || ''),
-      });
-    reader.onerror = () => reject(new Error('Failed to read selected file.'));
-    reader.readAsDataURL(file);
-  });
+async function fileToAttachmentInput(file: File): Promise<AttachmentInput> {
+  const check = await validateClientUploadFile(file, 'support');
+  if (!check.valid) {
+    throw new Error(check.error);
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  return {
+    fileName: file.name,
+    mimeType: check.normalizedMime,
+    dataUrl,
+  };
 }
 
 interface SupportTicketsWorkspaceProps {
@@ -533,7 +533,7 @@ export const SupportTicketsWorkspace: React.FC<SupportTicketsWorkspaceProps> = (
 
               <div>
                 <label className="block text-[11px] font-bold text-neutral-600 dark:text-neutral-400 mb-1.5">
-                  Supporting Attachments (Optional, PDF/PNG/JPG/WEBP up to 3 files)
+                  Supporting Attachments (Optional, PDF/PNG/JPG/WEBP up to 3 files · Max 10 MB)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-800">

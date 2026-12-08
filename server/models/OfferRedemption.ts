@@ -40,7 +40,7 @@ const OfferRedemptionSchema = new Schema<IOfferRedemption>({
   },
   campaign: { type: String, default: null, index: true },
   business: { type: String, required: true, index: true },
-  customer: { type: String, required: true, index: true },
+  customer: { type: String, required: true },
   customerName: { type: String, default: 'Customer' },
   order: { type: String, required: true, unique: true },
   orderNumber: { type: String, required: true },
@@ -66,6 +66,7 @@ const OfferRedemptionSchema = new Schema<IOfferRedemption>({
 });
 
 OfferRedemptionSchema.index({ offer: 1, customer: 1, status: 1 });
+OfferRedemptionSchema.index({ customer: 1, status: 1, createdAt: -1 });
 OfferRedemptionSchema.index({ business: 1, createdAt: -1 });
 OfferRedemptionSchema.index({ campaign: 1, createdAt: -1 });
 OfferRedemptionSchema.index(

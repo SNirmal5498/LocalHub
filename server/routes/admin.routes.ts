@@ -68,6 +68,21 @@ import {
   SuperAdminAnalyticsError,
 } from '../services/superAdminAnalytics.service.js';
 import {
+  createOrUpdateSuperAdminLoyaltyReward,
+  getAdminCustomerLoyaltyDetail,
+  listAdminLoyaltyRewards,
+  LoyaltyError,
+  searchAdminLoyaltyCustomers,
+  superAdminAdjustCustomerLoyaltyPoints,
+  updateSuperAdminLoyaltyConfig,
+} from '../services/loyalty.service.js';
+import {
+  getAdminLoyaltyReferralDashboard,
+  listAdminReferrals,
+  reviewAdminReferralRecord,
+  updateSuperAdminReferralConfig,
+} from '../services/referral.service.js';
+import {
   assertSafeAccountPrivilegeOrStatusChange,
   getSuperAdminMerchantDetail,
   getSuperAdminUserDetail,
@@ -214,8 +229,17 @@ import { AuditTargetType } from '../models/AuditLog.js';
 import { sanitizeAuditPayload } from '../utils/auditContext.js';
 import { DeliveryZoneError } from '../services/deliveryZone.service.js';
 import { processImageUpload, validateImageAssetInput } from './upload.routes.js';
+import { UploadSecurityError } from '../services/secureUpload.service.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
+import { validateRequest } from '../middleware/validateRequest.js';
+import {
+  adminAccountStatusBodySchema,
+  adminBusinessReviewStateBodySchema,
+  idParamSchema,
+} from '../validation/schemas.js';
 
 const router = Router();
+const adminSensitiveLimiter = createRateLimiter(RATE_LIMIT_POLICIES.adminSensitive);
 
 async function recordAuditLog(
   req: AuthRequest,
@@ -238,8 +262,12 @@ async function recordAuditLog(
   });
 }
 
-// Middleware: all admin routes require role 'admin'
+// Middleware: all admin routes require role 'admin' + per-admin rate limiting on mutating operations
 router.use(authenticateToken, requireRole('admin'));
+router.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  return adminSensitiveLimiter(req as AuthRequest, res, next);
+});
 
 // -------------------------------------------------------------
 // 1. Platform Analytics & SuperAdmin Dashboard Overview
@@ -464,7 +492,10 @@ router.put('/superadmin/users/:id', async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.patch('/superadmin/users/:id/status', async (req: AuthRequest, res: Response) => {
+router.patch(
+  '/superadmin/users/:id/status',
+  validateRequest({ params: idParamSchema, body: adminAccountStatusBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     if (!requireSuperAdminOnly(req, res)) return;
     const data = await updateSuperAdminAccountStatus({
@@ -532,7 +563,10 @@ router.get('/superadmin/merchants/:id', async (req: AuthRequest, res: Response) 
   }
 });
 
-router.patch('/superadmin/merchants/:id/status', async (req: AuthRequest, res: Response) => {
+router.patch(
+  '/superadmin/merchants/:id/status',
+  validateRequest({ params: idParamSchema, body: adminAccountStatusBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     if (!requireSuperAdminOnly(req, res)) return;
     const data = await updateSuperAdminAccountStatus({
@@ -700,7 +734,10 @@ router.post('/superadmin/businesses/:id/reinstate', async (req: AuthRequest, res
   }
 });
 
-router.post('/superadmin/businesses/:id/review-state', async (req: AuthRequest, res: Response) => {
+router.post(
+  '/superadmin/businesses/:id/review-state',
+  validateRequest({ params: idParamSchema, body: adminBusinessReviewStateBodySchema }),
+  async (req: AuthRequest, res: Response) => {
   try {
     if (!requireSuperAdminOnly(req, res)) return;
     const action = String(req.body?.action || '').trim() as BusinessModerationAction;
@@ -853,20 +890,30 @@ router.delete('/superadmin/products/:id', async (req: AuthRequest, res: Response
 router.post('/superadmin/categories/upload-image', async (req: AuthRequest, res: Response) => {
   try {
     if (!requireSuperAdminOnly(req, res)) return;
-    const validatedImage = validateImageAssetInput(req.body?.image);
+    const validatedImage = validateImageAssetInput(req.body?.image, { category: 'category' });
     if (!validatedImage.valid) {
       return res.status(400).json({ success: false, message: validatedImage.message });
     }
-    const result = await processImageUpload(validatedImage.url, 'localhub_categories');
+    const result = await processImageUpload(validatedImage.url, 'localhub_categories', {
+      category: 'category',
+      ownerId: String(req.user!._id),
+      ownerRole: String(req.user!.role),
+      trackAsset: true,
+    });
     return res.json({
       success: true,
       data: {
         url: result.url,
         provider: result.provider,
+        publicId: result.publicId,
+        optimized: result.optimized,
       },
       message: result.message,
     });
   } catch (error: any) {
+    if (error instanceof UploadSecurityError) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error?.message || 'Category image upload failed.' });
   }
 });
@@ -2908,6 +2955,190 @@ router.get('/superadmin/coupons/:id/redemptions', async (req: AuthRequest, res: 
     return res.json({ success: true, data });
   } catch (error: any) {
     return handleSuperAdminCampaignError(res, error, 'Failed to load coupon redemptions.');
+  }
+});
+
+// =========================================================================
+// SuperAdmin Loyalty & Referral Program Endpoints (Phase 9 Task 8)
+// =========================================================================
+function handleSuperAdminLoyaltyError(res: Response, error: any, fallback: string) {
+  if (error instanceof LoyaltyError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { data: error.details } : {}),
+    });
+  }
+  return res.status(500).json({ success: false, message: error?.message || fallback });
+}
+
+router.get('/superadmin/loyalty/dashboard', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getAdminLoyaltyReferralDashboard(String(req.user?.role || ''));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to load loyalty & referrals dashboard.');
+  }
+});
+
+router.put('/superadmin/loyalty/config', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateSuperAdminLoyaltyConfig({
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.json({ success: true, message: 'Loyalty program settings updated.', data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to update loyalty program settings.');
+  }
+});
+
+router.put('/superadmin/loyalty/referral-config', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await updateSuperAdminReferralConfig({
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.json({ success: true, message: 'Referral program settings updated.', data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to update referral settings.');
+  }
+});
+
+router.get('/superadmin/loyalty/rewards', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listAdminLoyaltyRewards(String(req.user?.role || ''));
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to load loyalty rewards.');
+  }
+});
+
+router.post('/superadmin/loyalty/rewards', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await createOrUpdateSuperAdminLoyaltyReward({
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.status(201).json({ success: true, message: `Reward "${data.title}" created.`, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to create loyalty reward.');
+  }
+});
+
+router.put('/superadmin/loyalty/rewards/:id', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await createOrUpdateSuperAdminLoyaltyReward({
+      rewardId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      payload: req.body || {},
+    });
+    return res.json({ success: true, message: `Reward "${data.title}" updated.`, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to update loyalty reward.');
+  }
+});
+
+router.get('/superadmin/loyalty/customers', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await searchAdminLoyaltyCustomers({
+      actorRole: String(req.user?.role || ''),
+      q: req.query.q,
+      tier: req.query.tier,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to search loyalty customers.');
+  }
+});
+
+router.get('/superadmin/loyalty/customers/:customerId', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await getAdminCustomerLoyaltyDetail({
+      actorRole: String(req.user?.role || ''),
+      customerId: String(req.params.customerId),
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to load customer loyalty profile.');
+  }
+});
+
+router.post('/superadmin/loyalty/customers/:customerId/adjust', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const action = req.body?.action === 'debit' ? 'debit' : 'credit';
+    const data = await superAdminAdjustCustomerLoyaltyPoints({
+      customerId: String(req.params.customerId),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      action,
+      points: req.body?.points,
+      reason: req.body?.reason,
+    });
+    return res.json({
+      success: true,
+      message: `Loyalty balance adjusted (${data.pointsDelta >= 0 ? '+' : ''}${data.pointsDelta} pts).`,
+      data,
+    });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to adjust customer loyalty points.');
+  }
+});
+
+router.get('/superadmin/referrals', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const data = await listAdminReferrals({
+      actorRole: String(req.user?.role || ''),
+      status: req.query.status,
+      flaggedOnly: req.query.flaggedOnly,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.json({ success: true, data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to list referrals.');
+  }
+});
+
+router.patch('/superadmin/referrals/:id/review', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const decision = ['clear', 'confirm_abuse', 'reject'].includes(String(req.body?.decision))
+      ? (req.body.decision as 'clear' | 'confirm_abuse' | 'reject')
+      : 'clear';
+    const data = await reviewAdminReferralRecord({
+      referralId: String(req.params.id),
+      actorId: String(req.user?._id || ''),
+      actorRole: String(req.user?.role || ''),
+      actorEmail: req.user?.email,
+      decision,
+      reason: req.body?.reason,
+    });
+    return res.json({ success: true, message: 'Referral review saved cleanly.', data });
+  } catch (error: any) {
+    return handleSuperAdminLoyaltyError(res, error, 'Failed to review referral.');
   }
 });
 

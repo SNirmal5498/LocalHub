@@ -9,6 +9,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { readFileAsDataUrl, validateClientUploadFile } from '../../utils/fileUpload.js';
 import {
   DisputeAttachmentInput,
   DisputeCategory,
@@ -42,18 +43,17 @@ const STATUS_STYLE: Record<DisputeStatus, string> = {
   closed: 'bg-slate-200 text-slate-800 border-slate-300',
 };
 
-function fileToAttachmentInput(file: File): Promise<DisputeAttachmentInput> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve({
-        fileName: file.name,
-        mimeType: file.type,
-        dataUrl: String(reader.result || ''),
-      });
-    reader.onerror = () => reject(new Error('Failed to read selected file.'));
-    reader.readAsDataURL(file);
-  });
+async function fileToAttachmentInput(file: File): Promise<DisputeAttachmentInput> {
+  const check = await validateClientUploadFile(file, 'dispute');
+  if (!check.valid) {
+    throw new Error(check.error);
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  return {
+    fileName: file.name,
+    mimeType: check.normalizedMime,
+    dataUrl,
+  };
 }
 
 export const OrderDisputesPanel: React.FC<Props> = ({
@@ -233,7 +233,7 @@ export const OrderDisputesPanel: React.FC<Props> = ({
 
           <div>
             <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-              Optional Supporting Evidence (up to 3 files: PNG, JPG, WEBP, PDF)
+              Optional Supporting Evidence (up to 3 files: PNG, JPG, WEBP, PDF · Max 10 MB)
             </label>
             <input
               type="file"

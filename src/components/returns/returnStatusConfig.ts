@@ -68,14 +68,10 @@ export const RESOLUTION_OUTCOME_LABELS: Record<ReturnResolutionOutcome, string> 
   closed_no_action: 'Closed Without Financial Action',
 };
 
-const ALLOWED_MIME_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'application/pdf',
-]);
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
+import {
+  readFileAsDataUrl,
+  validateClientUploadFile,
+} from '../../utils/fileUpload.js';
 
 export interface PendingReturnUpload {
   fileName: string;
@@ -99,24 +95,15 @@ export async function readReturnEvidenceFiles(
       errors.push('Maximum 5 supporting files can be attached at once.');
       break;
     }
-    const mime = (file.type || '').toLowerCase();
-    if (!ALLOWED_MIME_TYPES.has(mime)) {
-      errors.push(`"${file.name}": Only PNG, JPG, WEBP, or PDF files are allowed.`);
+    const validation = await validateClientUploadFile(file, 'return');
+    if (!validation.valid) {
+      errors.push(validation.error);
       continue;
     }
-    if (file.size > MAX_FILE_BYTES) {
-      errors.push(`"${file.name}": File exceeds 5 MB maximum size.`);
-      continue;
-    }
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('Failed to read file'));
-      reader.readAsDataURL(file);
-    });
+    const dataUrl = await readFileAsDataUrl(file);
     files.push({
       fileName: file.name,
-      mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
+      mimeType: validation.normalizedMime,
       dataUrl,
       sizeBytes: file.size,
     });

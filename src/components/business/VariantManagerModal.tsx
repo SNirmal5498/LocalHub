@@ -10,6 +10,7 @@ import {
   validateSkuClient,
 } from '../../utils/sku.js';
 import { ImageWithFallback } from '../common/ImageWithFallback.js';
+import { validateClientUploadFile } from '../../utils/fileUpload.js';
 import {
   X,
   Plus,
@@ -164,19 +165,13 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
     try {
       const uploadedUrls: string[] = [];
       for (const file of files) {
-        if (!ALLOWED_MIME_TYPES.has(file.type)) {
-          throw new Error(`Unsupported file format "${file.name}". Please upload PNG, JPG, or WEBP images.`);
+        const clientCheck = await validateClientUploadFile(file, 'product');
+        if (!clientCheck.valid) {
+          throw new Error(clientCheck.error);
         }
-        if (file.size > MAX_IMAGE_BYTES) {
-          throw new Error(`"${file.name}" exceeds the 5MB upload limit.`);
-        }
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
-          reader.readAsDataURL(file);
+        const uploadRes = await api.uploadFileMultipart('/upload/product', file, {
+          businessId: product.business,
         });
-        const uploadRes = await api.uploadProductImage(dataUrl, product.business);
         if (!uploadRes.success || !uploadRes.data?.url) {
           throw new Error(uploadRes.message || `Failed to upload "${file.name}".`);
         }

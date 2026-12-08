@@ -627,7 +627,7 @@ export const CustomerReturnsPage: React.FC = () => {
 
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase text-neutral-600 dark:text-neutral-300 block">
-                    5. Supporting Photos / Evidence (Optional, PNG/JPG/WEBP/PDF up to 5 MB)
+                    5. Supporting Photos / Evidence (Optional, PNG/JPG/WEBP/PDF up to 10 MB)
                   </label>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 cursor-pointer">

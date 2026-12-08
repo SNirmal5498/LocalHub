@@ -16,6 +16,7 @@ import {
   dispatchTransactionalEmail,
 } from './email.service.js';
 import { dispatchOrderStatusMessaging } from './messagingNotifications.service.js';
+import { processOrderLoyaltyAndReferralOnStateChange } from './referral.service.js';
 
 const VALID_ORDER_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const ACTIVE_THIRD_PARTY_BOOKING_STATUSES = new Set([
@@ -766,6 +767,16 @@ export async function completeDeliveryHandover(params: {
     }
   } catch (notifyErr) {
     console.warn('[Delivery Completion Notification Warning]:', notifyErr);
+  }
+
+  try {
+    await processOrderLoyaltyAndReferralOnStateChange({
+      order: updated,
+      actorId: String(params.actorId),
+      actorRole: params.actorRole,
+    });
+  } catch (loyaltyErr) {
+    console.warn('[Delivery Completion Loyalty Warning]:', loyaltyErr);
   }
 
   return updated;

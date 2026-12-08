@@ -627,7 +627,7 @@ async function runCouponsCampaignsTests() {
     // Customer OptOut notification preference defaults false; Customer OptIn is true
     const prefOutRes = await requestJson('/notifications/preferences', 'GET', tokens.custOut);
     assert.equal(prefOutRes.status, 200);
-    assert.equal(prefOutRes.body.data.promotionalCampaignOptIn, false);
+    assert.equal(prefOutRes.body.data.userPreferences.promotionalCampaignOptIn, false);
 
     // =========================================================================
     // 5. Coupon Application, Tamper Resistance, Transactional Notification & Restore-on-Cancel
@@ -653,9 +653,9 @@ async function runCouponsCampaignsTests() {
 
     // Transactional coupon_applied notification delivered even when promotionalCampaignOptIn=false!
     const custOutAppliedNotif = await Notification.findOne({
-      recipient: custOptedOut._id,
-      type: 'coupon_applied',
-      relatedOrder: diwaliOrder._id,
+      user: String(custOptedOut._id),
+      eventType: 'coupon_applied',
+      relatedOrder: String(diwaliOrder._id),
     }).lean();
     assert.ok(custOutAppliedNotif, 'Customer must receive transactional coupon_applied notification');
 
@@ -693,9 +693,9 @@ async function runCouponsCampaignsTests() {
     assert.equal(dbDiwaliOrder!.couponRestored, true);
 
     const restoredNotif = await Notification.findOne({
-      recipient: custOptedOut._id,
-      type: 'coupon_restored',
-      relatedOrder: diwaliOrder._id,
+      user: String(custOptedOut._id),
+      eventType: 'coupon_restored',
+      relatedOrder: String(diwaliOrder._id),
     }).lean();
     assert.ok(restoredNotif, 'Customer must receive transactional coupon_restored notification');
 
@@ -795,8 +795,9 @@ async function runCouponsCampaignsTests() {
     // Verified Full Refund on the winning online order (DIWALI25 has restoreOnFullRefund=true):
     const wonOnlineOrder = raceWins[0].body.data;
     const wonCustomerToken = raceA.status === 201 ? tokens.custRaceA : tokens.custRaceB;
+    await requestJson(`/payments/orders/${wonOnlineOrder._id}/session`, 'POST', wonCustomerToken, {});
     const paySimRes = await requestJson(
-      `/payments/orders/${wonOnlineOrder._id}/simulate-mock`,
+      `/payments/orders/${wonOnlineOrder._id}/mock-complete`,
       'POST',
       wonCustomerToken,
       { outcome: 'successful', method: 'upi' }
@@ -807,31 +808,44 @@ async function runCouponsCampaignsTests() {
     // Partial refund settlement must NOT restore coupon
     await applyVerifiedGatewayRefundSettlement({
       orderId: String(wonOnlineOrder._id),
-      refundAmount: 200,
-      providerRefundId: `rfnd_partial_${runId}`,
-      gatewayStatus: 'processed',
-      reason: 'Partial return settlement',
+      providerRefundRef: `rfnd_partial_${runId}`,
+      amountPaise: 200 * 100,
+      actorId: String(superAdmin._id),
+      actorRole: 'superadmin',
+      completedStatus: 'Processed',
+      source: 'gateway_webhook',
+      eventId: `evt_partial_${runId}`,
+      note: 'Partial return settlement',
     });
     assert.equal((await Offer.findById(campCoupon._id).lean())!.usedCount, 2, 'Partial refund must NOT restore coupon');
 
-    // Full verified refund settlement (total ₹1200 -> remaining ₹1000 pushes refundedAmount to totalAmount) restores coupon idempotently
+    // Full verified refund settlement (remaining tranche pushes refundedAmount to totalAmount) restores coupon idempotently
     await applyVerifiedGatewayRefundSettlement({
       orderId: String(wonOnlineOrder._id),
-      refundAmount: wonOnlineOrder.totalAmount,
-      providerRefundId: `rfnd_full_${runId}`,
-      gatewayStatus: 'processed',
-      reason: 'Full verified refund settlement',
+      providerRefundRef: `rfnd_full_${runId}`,
+      amountPaise: (wonOnlineOrder.totalAmount - 200) * 100,
+      actorId: String(superAdmin._id),
+      actorRole: 'superadmin',
+      completedStatus: 'Processed',
+      source: 'gateway_webhook',
+      eventId: `evt_full_${runId}`,
+      note: 'Full verified refund settlement',
     });
     assert.equal((await Offer.findById(campCoupon._id).lean())!.usedCount, 1, 'Full refund must restore coupon when restoreOnFullRefund=true');
 
-    // Repeat verified refund settlement must remain idempotent (never decrement below 1)
-    await applyVerifiedGatewayRefundSettlement({
+    // Repeat verified refund settlement with same providerRefundRef must remain idempotent (never decrement below 1)
+    const dupSettle = await applyVerifiedGatewayRefundSettlement({
       orderId: String(wonOnlineOrder._id),
-      refundAmount: wonOnlineOrder.totalAmount,
-      providerRefundId: `rfnd_full_dup_${runId}`,
-      gatewayStatus: 'processed',
-      reason: 'Duplicate webhook delivery',
+      providerRefundRef: `rfnd_full_${runId}`,
+      amountPaise: (wonOnlineOrder.totalAmount - 200) * 100,
+      actorId: String(superAdmin._id),
+      actorRole: 'superadmin',
+      completedStatus: 'Processed',
+      source: 'gateway_webhook',
+      eventId: `evt_full_${runId}`,
+      note: 'Duplicate webhook delivery',
     });
+    assert.equal(dupSettle.duplicate, true);
     assert.equal((await Offer.findById(campCoupon._id).lean())!.usedCount, 1);
 
     // =========================================================================
@@ -844,14 +858,14 @@ async function runCouponsCampaignsTests() {
       { trigger: 'campaign_launched' }
     );
     assert.equal(promoSendRes.status, 200);
-    assert.equal(promoSendRes.body.data.sentCount, 1, 'Strictly 1 opted-in customer should receive promo notification');
+    assert.equal(promoSendRes.body.data.notifiedCount, 1, 'Strictly 1 opted-in customer should receive promo notification');
 
     assert.equal(
-      await Notification.countDocuments({ recipient: custOptedIn._id, type: 'campaign_launched' }),
+      await Notification.countDocuments({ user: String(custOptedIn._id), type: 'offer', eventType: 'campaign_launched' }),
       1
     );
     assert.equal(
-      await Notification.countDocuments({ recipient: custOptedOut._id, type: 'campaign_launched' }),
+      await Notification.countDocuments({ user: String(custOptedOut._id), eventType: 'campaign_launched' }),
       0,
       'Opted-out customer must NOT receive promotional campaign notifications'
     );
@@ -865,9 +879,9 @@ async function runCouponsCampaignsTests() {
     // =========================================================================
     const campDetailRes = await requestJson(`/admin/superadmin/campaigns/${campaign._id}`, 'GET', tokens.superAdmin);
     assert.equal(campDetailRes.status, 200);
-    assert.equal(campDetailRes.body.data.metrics.couponCount, 1);
-    assert.equal(campDetailRes.body.data.metrics.totalRedemptions, 1);
-    assert.equal(campDetailRes.body.data.metrics.totalDiscountGiven, 300);
+    assert.equal(campDetailRes.body.data.performance.couponCount, 1);
+    assert.equal(campDetailRes.body.data.performance.totalRedemptions, 1);
+    assert.equal(campDetailRes.body.data.performance.totalDiscountGiven, 300);
 
     const redemptionsAnonRes = await requestJson(
       `/admin/superadmin/coupons/${campCoupon._id}/redemptions`,

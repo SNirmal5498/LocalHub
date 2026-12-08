@@ -4,6 +4,7 @@ import {
 } from '../db/db.js';
 import { IPlatformSetting } from '../models/PlatformSetting.js';
 import { createSafeAuditLog } from './auditLog.service.js';
+import { validateImageAssetInput } from './secureUpload.service.js';
 import { sanitizeAuditPayload } from '../utils/auditContext.js';
 import { getPlatformDeliverySettingsOverview } from './superAdminDelivery.service.js';
 import {
@@ -206,9 +207,11 @@ function isValidHttpUrl(value: string): boolean {
 function isSafeLogoReference(value: string): boolean {
   if (!value) return true;
   if (value.startsWith('/uploads/') || value.startsWith('/assets/')) {
-    return !value.includes('..') && value.length <= 400;
+    const check = validateImageAssetInput(value, { category: 'platform', allowRelativeAsset: true });
+    return check.valid;
   }
-  return isValidHttpUrl(value) && value.length <= 500;
+  const check = validateImageAssetInput(value, { category: 'platform', allowRelativeAsset: true });
+  return check.valid && value.length <= 500;
 }
 
 function isValidTimeZone(tz: string): boolean {
