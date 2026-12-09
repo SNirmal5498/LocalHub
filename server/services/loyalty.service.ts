@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import {
-  AuditLog,
   LoyaltyAccount,
   LoyaltyRedemption,
   LoyaltyReward,
@@ -11,7 +10,6 @@ import {
   PlatformSetting,
   User,
 } from '../db/db.js';
-import { LoyaltyTierKey } from '../models/LoyaltyAccount.js';
 import {
   IPlatformLoyaltyConfig,
   IPlatformLoyaltyTierConfig,

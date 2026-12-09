@@ -336,7 +336,7 @@ export const SuperAdminReturnDetailModal: React.FC<SuperAdminReturnDetailModalPr
                           checked={requestInfoMode}
                           onChange={(e) => setRequestInfoMode(e.target.checked)}
                         />
-                        Send as "Request Customer Info" (sets Awaiting Customer Information)
+                        Send as &quot;Request Customer Info&quot; (sets Awaiting Customer Information)
                       </label>
                     </div>
                     <textarea
@@ -580,7 +580,7 @@ export const SuperAdminReturnDetailModal: React.FC<SuperAdminReturnDetailModalPr
                   </h3>
                   {paymentSummary && paymentSummary.paymentStatus !== 'paid' ? (
                     <p className="text-xs text-rose-700 dark:text-rose-300">
-                      Order payment status is "{paymentSummary.paymentStatus}". Refunds are blocked unless payment is verified captured or collected.
+                      Order payment status is &quot;{paymentSummary.paymentStatus}&quot;. Refunds are blocked unless payment is verified captured or collected.
                     </p>
                   ) : (
                     <>

@@ -2,8 +2,6 @@ import crypto from 'node:crypto';
 import {
   Business,
   Campaign,
-  Category,
-  Notification,
   Offer,
   OfferRedemption,
   Order,
@@ -952,7 +950,6 @@ export async function getCustomerAvailableCouponsAndCampaigns(params: {
   ]);
 
   const bizMap = new Map(activeBusinesses.map((b: any) => [String(b._id), b]));
-  const activeBizIds = Array.from(bizMap.keys());
   const cmpMap = new Map(activeCampaigns.map((c: any) => [String(c._id), c]));
 
   const offerQuery: Record<string, any> = {

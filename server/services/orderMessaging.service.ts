@@ -9,6 +9,7 @@ import { isAdminRole, isSuperAdminRole } from '../middleware/rbac.js';
 import { createSafeAuditLog } from './auditLog.service.js';
 import { emitOrderMessageRealtimeEvent } from './notificationRealtime.service.js';
 import { createSafeOrderNotification } from './orderNotifications.service.js';
+import { stripDisallowedControlChars } from '../utils/controlChars.js';
 
 export class OrderMessagingError extends Error {
   statusCode: number;
@@ -72,8 +73,8 @@ export function sanitizeOrderMessageText(raw: unknown): string {
     );
   }
 
-  // Strip null bytes & non-printable ASCII control chars except \n and \t
-  let clean = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  // Strip null bytes & non-printable ASCII control chars except \n, \r, and \t
+  let clean = stripDisallowedControlChars(raw);
   // Remove script blocks and arbitrary HTML tags safely
   clean = clean.replace(/<script\b[\s\S]*?>[\s\S]*?<\/script>/gi, '');
   clean = clean.replace(/<[^>]*>/g, '');

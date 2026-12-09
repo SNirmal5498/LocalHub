@@ -24,7 +24,6 @@ import {
 import { formatCurrency } from '../utils/currency.js';
 import {
   canRetryOnlinePaymentOrder,
-  formatOrderTimelineStepLabel,
   formatPaymentGatewayStatusLabel,
   formatPaymentMethodLabel,
   getCustomerOrderStatusLabel,
@@ -971,7 +970,7 @@ export const CustomerOrderDetailPage: React.FC = () => {
                   {order.cancellationRequest.reason}
                 </p>
                 {order.cancellationRequest.explanation && (
-                  <p>Note: "{order.cancellationRequest.explanation}"</p>
+                  <p>Note: &quot;{order.cancellationRequest.explanation}&quot;</p>
                 )}
                 {order.cancellationRequest.requestedAt && (
                   <p className="text-[11px] text-neutral-400">
@@ -985,7 +984,7 @@ export const CustomerOrderDetailPage: React.FC = () => {
                 )}
                 {order.cancellationRequest.rejectionReason && (
                   <p className="text-red-600 dark:text-red-400 font-medium pt-1">
-                    Store response: "{order.cancellationRequest.rejectionReason}"
+                    Store response: &quot;{order.cancellationRequest.rejectionReason}&quot;
                   </p>
                 )}
               </div>
@@ -1044,7 +1043,7 @@ export const CustomerOrderDetailPage: React.FC = () => {
                       </span>{' '}
                       {refItem.reason}
                     </p>
-                    {refItem.explanation && <p>Note: "{refItem.explanation}"</p>}
+                    {refItem.explanation && <p>Note: &quot;{refItem.explanation}&quot;</p>}
                     {refItem.providerRefundReference && (
                       <p className="font-mono text-[11px] text-neutral-500">
                         Refund Ref: {refItem.providerRefundReference}
@@ -1074,12 +1073,12 @@ export const CustomerOrderDetailPage: React.FC = () => {
                     )}
                     {refItem.status === 'Failed' && (
                       <p className="text-red-600 dark:text-red-400 font-medium pt-0.5">
-                        Refund initiation failed: "{refItem.failureReason || 'Provider declined reversal.'}"
+                        Refund initiation failed: &quot;{refItem.failureReason || 'Provider declined reversal.'}&quot;
                       </p>
                     )}
                     {refItem.rejectionReason && (
                       <p className="text-red-600 dark:text-red-400 font-medium pt-0.5">
-                        Decision note: "{refItem.rejectionReason}"
+                        Decision note: &quot;{refItem.rejectionReason}&quot;
                       </p>
                     )}
                   </div>
@@ -1662,7 +1661,7 @@ export const CustomerOrderDetailPage: React.FC = () => {
             {order.notes && (
               <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 text-xs text-neutral-500">
                 <span className="font-semibold block">Notes:</span>
-                <p className="italic">"{order.notes}"</p>
+                <p className="italic">&quot;{order.notes}&quot;</p>
               </div>
             )}
           </div>

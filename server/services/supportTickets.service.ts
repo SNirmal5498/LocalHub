@@ -20,6 +20,7 @@ import { validateVerificationDocumentPayload } from '../routes/upload.routes.js'
 import { resolvePrivateAttachmentBuffer } from './secureUpload.service.js';
 import { createSafeAuditLog } from './auditLog.service.js';
 import { createSafeOrderNotification } from './orderNotifications.service.js';
+import { stripDisallowedControlChars } from '../utils/controlChars.js';
 
 export class SupportTicketError extends Error {
   statusCode: number;
@@ -98,7 +99,7 @@ function sanitizeSupportText(
       'TEXT_TOO_LONG'
     );
   }
-  let clean = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  let clean = stripDisallowedControlChars(raw);
   clean = clean.replace(/<script\b[\s\S]*?>[\s\S]*?<\/script>/gi, '');
   clean = clean.replace(/<[^>]*>/g, '');
   clean = clean.replace(/\r\n/g, '\n').replace(/\n{4,}/g, '\n\n\n').trim();

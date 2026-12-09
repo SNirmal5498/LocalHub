@@ -39,8 +39,6 @@ interface AttributeRow {
 
 const ATTRIBUTE_PRESETS = ['Size', 'Colour', 'Storage', 'Weight', 'Volume', 'Pack Size'];
 const MAX_VARIANT_IMAGES = 6;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
 
 export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
   product,

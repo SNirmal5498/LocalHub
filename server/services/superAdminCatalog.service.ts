@@ -1612,7 +1612,7 @@ export async function toggleSuperAdminCategoryStatus(params: {
   }
 
   const targetActive =
-    typeof params.isActive === 'boolean' ? params.isActive : !Boolean(category.isActive);
+    typeof params.isActive === 'boolean' ? params.isActive : !category.isActive;
 
   if (targetActive === Boolean(category.isActive)) {
     throw new SuperAdminCatalogError(

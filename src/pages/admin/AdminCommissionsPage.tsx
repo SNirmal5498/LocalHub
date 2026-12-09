@@ -345,7 +345,7 @@ export const AdminCommissionsPage: React.FC = () => {
               <div>
                 <p className="font-bold">Platform Commission is Currently Disabled (0%)</p>
                 <p className="text-[11px] opacity-80 mt-0.5">
-                  New orders will record 0% commission with status "disabled". Enable commission in Configuration & Rules to resume collection.
+                  New orders will record 0% commission with status &quot;disabled&quot;. Enable commission in Configuration &amp; Rules to resume collection.
                 </p>
               </div>
             </div>

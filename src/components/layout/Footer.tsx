@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { MapPin, Phone, Mail, ShieldCheck, HeartHandshake, Sparkles } from 'lucide-react';
+import { MapPin, Phone, Mail, ShieldCheck } from 'lucide-react';
 import { usePlatformSettings } from '../../context/PlatformSettingsContext.js';
 
 export const Footer: React.FC = () => {

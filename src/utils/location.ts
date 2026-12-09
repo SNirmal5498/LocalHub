@@ -301,7 +301,7 @@ export async function openDrivingDirections(business: BusinessLocation): Promise
   let targetWindow: Window | null = null;
   try {
     targetWindow = window.open('', '_blank');
-  } catch (err) {
+  } catch {
     targetWindow = null;
   }
 
@@ -385,7 +385,7 @@ export async function openDrivingDirections(business: BusinessLocation): Promise
       </html>
     `);
     targetWindow.document.close();
-  } catch (err) {
+  } catch {
     // If browser security prevented document write, proceed directly
   }
 
@@ -418,7 +418,7 @@ export async function openDrivingDirections(business: BusinessLocation): Promise
         targetUrl = defaultUrl;
       }
     }
-  } catch (err) {
+  } catch {
     targetUrl = defaultUrl;
   }
 
@@ -429,7 +429,7 @@ export async function openDrivingDirections(business: BusinessLocation): Promise
     } else {
       showPopupBlockedFallback(targetUrl, business.name);
     }
-  } catch (err) {
+  } catch {
     // If replace throws cross-origin error, attempt href
     try {
       if (targetWindow && !targetWindow.closed) {
@@ -443,7 +443,9 @@ export async function openDrivingDirections(business: BusinessLocation): Promise
         if (targetWindow && !targetWindow.closed) {
           targetWindow.close();
         }
-      } catch {}
+      } catch {
+        // Window close ignored when cross-origin restricted
+      }
       showPopupBlockedFallback(targetUrl, business.name);
     }
   }

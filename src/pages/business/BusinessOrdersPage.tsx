@@ -859,7 +859,7 @@ export const BusinessOrdersPage: React.FC = () => {
 
                     {order.notes && (
                       <div className="p-2 rounded-lg bg-neutral-50 dark:bg-neutral-800/50 text-[11px] text-neutral-600 dark:text-neutral-400 italic">
-                        Notes: "{order.notes}"
+                        Notes: &quot;{order.notes}&quot;
                       </div>
                     )}
                   </div>

@@ -72,7 +72,9 @@ export const RecentlyViewedProvider: React.FC<{ children: React.ReactNode }> = (
   const prevUserIdRef = useRef<string | null>(null);
   const lastRecordedRef = useRef<{ key: string; at: number } | null>(null);
   const itemsRef = useRef<RecentlyViewedEntry[]>([]);
-  itemsRef.current = items;
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const refreshHistory = useCallback(async () => {
     setError(null);

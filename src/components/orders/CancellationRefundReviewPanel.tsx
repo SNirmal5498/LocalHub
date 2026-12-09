@@ -380,7 +380,7 @@ export const CancellationRefundReviewPanel: React.FC<CancellationRefundReviewPan
                 <span className="font-semibold text-neutral-800 dark:text-neutral-200">
                   Customer note:
                 </span>{' '}
-                "{cancelReq.explanation}"
+                &quot;{cancelReq.explanation}&quot;
               </p>
             )}
             <p className="text-[11px] text-neutral-500 flex items-center gap-1">
@@ -396,7 +396,7 @@ export const CancellationRefundReviewPanel: React.FC<CancellationRefundReviewPan
             )}
             {cancelReq.rejectionReason && (
               <p className="text-xs text-red-600 dark:text-red-400 font-medium pt-1">
-                Rejection reason: "{cancelReq.rejectionReason}"
+                Rejection reason: &quot;{cancelReq.rejectionReason}&quot;
               </p>
             )}
           </div>
@@ -578,12 +578,12 @@ export const CancellationRefundReviewPanel: React.FC<CancellationRefundReviewPan
                       <span className="font-semibold text-neutral-800 dark:text-neutral-200">
                         Customer note:
                       </span>{' '}
-                      "{refundReq.explanation}"
+                      &quot;{refundReq.explanation}&quot;
                     </p>
                   )}
                   {refundReq.merchantNote && (
                     <p className="text-sky-700 dark:text-sky-300 font-medium">
-                      Store review info: "{refundReq.merchantNote}"
+                      Store review info: &quot;{refundReq.merchantNote}&quot;
                     </p>
                   )}
                   {(refundReq.paymentReference || order.paymentGateway?.providerPaymentId) && (
@@ -602,12 +602,12 @@ export const CancellationRefundReviewPanel: React.FC<CancellationRefundReviewPan
                   </p>
                   {refundReq.rejectionReason && (
                     <p className="text-xs text-red-600 dark:text-red-400 font-medium pt-1">
-                      Rejection reason: "{refundReq.rejectionReason}"
+                      Rejection reason: &quot;{refundReq.rejectionReason}&quot;
                     </p>
                   )}
                   {refundReq.status === 'Failed' && refundReq.failureReason && (
                     <p className="text-xs text-red-600 dark:text-red-400 font-medium pt-1">
-                      Gateway failure: "{refundReq.failureReason}"
+                      Gateway failure: &quot;{refundReq.failureReason}&quot;
                     </p>
                   )}
                   {isRefundCompletedStatus(refundReq.status) && (

@@ -1,8 +1,8 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { User, Business, Product, Order, Review, Category, Notification, AuditLog, PlatformSetting, RefreshToken } from '../db/db.js';
+import { User, Business, Product, Order, Review, AuditLog, PlatformSetting, RefreshToken } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
-import { isAdminRole, isPrivilegedRole, isSuperAdminRole } from '../middleware/rbac.js';
+import { isPrivilegedRole, isSuperAdminRole } from '../middleware/rbac.js';
 import {
   MODERATION_CATEGORIES,
   recalculateReviewTargetRating,

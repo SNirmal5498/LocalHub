@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response } from 'express';
 import { authenticateToken, AuthRequest, optionalAuth } from '../middleware/auth.js';
 import {
   calculateEligibleOrderPoints,

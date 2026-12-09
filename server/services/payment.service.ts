@@ -3,7 +3,6 @@ import mongoose from 'mongoose';
 import {
   AuditLog,
   Business,
-  Notification,
   Order,
   PaymentWebhookEvent,
   User,
@@ -14,7 +13,6 @@ import {
   OfflineCollectionStatus,
   PaymentAttemptStatus,
   PaymentStatus,
-  RefundRequestStatus,
 } from '../models/Order.js';
 import { isAdminRole, isDeliveryPersonRole } from '../middleware/rbac.js';
 import { restockOrderInventoryOnce } from './inventory.service.js';
@@ -4745,7 +4743,7 @@ export async function handleOnlinePaymentWebhook(
   let linkedAccountIdLookup =
     typeof rawEvent.linkedAccountId === 'string' ? rawEvent.linkedAccountId.trim() : '';
   let orderEntityCurrency: string | undefined;
-  let providerKey = adapter?.providerKey || (isStructuredRazorpayEvent ? 'razorpay' : 'legacy');
+  const providerKey = adapter?.providerKey || (isStructuredRazorpayEvent ? 'razorpay' : 'legacy');
   let providerCreatedAt: Date | null = null;
   let safeSummary: Record<string, any> | null = null;
 

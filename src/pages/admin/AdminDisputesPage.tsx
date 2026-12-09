@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Eye,

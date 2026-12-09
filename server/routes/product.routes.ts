@@ -1263,12 +1263,6 @@ router.patch('/:id/status', authenticateToken, requireRole('owner', 'admin'), me
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
-    const previousProductImageUrls = [
-      ...(Array.isArray(product.images) ? product.images : []),
-      ...(Array.isArray(product.variants)
-        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
-        : []),
-    ];
 
     if (!authz.isAdmin && product.moderationStatus === 'hidden' && (wantsRestore || req.body?.isAvailable === true)) {
       return res.status(403).json({
@@ -1325,12 +1319,6 @@ router.post('/:id/variants', authenticateToken, requireRole('owner', 'admin'), a
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
-    const previousProductImageUrls = [
-      ...(Array.isArray(product.images) ? product.images : []),
-      ...(Array.isArray(product.variants)
-        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
-        : []),
-    ];
 
     const newVariant = validateAndNormalizeVariant(req.body || {});
     const existing = Array.isArray(product.variants)
@@ -1412,12 +1400,6 @@ router.post('/:id/variants/generate', authenticateToken, requireRole('owner', 'a
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
-    const previousProductImageUrls = [
-      ...(Array.isArray(product.images) ? product.images : []),
-      ...(Array.isArray(product.variants)
-        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
-        : []),
-    ];
 
     const {
       attributes,
@@ -1592,12 +1574,6 @@ router.put('/:id/variants/:variantId', authenticateToken, requireRole('owner', '
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
-    const previousProductImageUrls = [
-      ...(Array.isArray(product.images) ? product.images : []),
-      ...(Array.isArray(product.variants)
-        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
-        : []),
-    ];
 
     const existing = Array.isArray(product.variants)
       ? product.variants.map((v: any) => (typeof v?.toObject === 'function' ? v.toObject() : { ...v }))
@@ -1684,12 +1660,6 @@ router.patch('/:id/variants/:variantId/toggle', authenticateToken, requireRole('
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
-    const previousProductImageUrls = [
-      ...(Array.isArray(product.images) ? product.images : []),
-      ...(Array.isArray(product.variants)
-        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
-        : []),
-    ];
 
     const existing = Array.isArray(product.variants)
       ? product.variants.map((v: any) => (typeof v?.toObject === 'function' ? v.toObject() : { ...v }))
@@ -1734,12 +1704,6 @@ router.delete('/:id/variants/:variantId', authenticateToken, requireRole('owner'
       return res.status(authz.status).json({ success: false, message: authz.message });
     }
     const { product, business } = authz;
-    const previousProductImageUrls = [
-      ...(Array.isArray(product.images) ? product.images : []),
-      ...(Array.isArray(product.variants)
-        ? product.variants.flatMap((v: any) => (Array.isArray(v?.images) ? v.images : []))
-        : []),
-    ];
 
     const existing = Array.isArray(product.variants)
       ? product.variants.map((v: any) => (typeof v?.toObject === 'function' ? v.toObject() : { ...v }))

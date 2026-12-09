@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Store, ShoppingBag, Wrench, Shirt, Cake, Sparkles } from 'lucide-react';
+import { Store, Wrench, Shirt, Cake, Sparkles } from 'lucide-react';
 
 interface ImageWithFallbackProps {
   src?: string;
@@ -14,7 +14,7 @@ export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
   alt,
   className = '',
   category = '',
-  aspectRatio = 'auto',
+  aspectRatio: _aspectRatio = 'auto',
 }) => {
   const [error, setError] = useState(false);
 

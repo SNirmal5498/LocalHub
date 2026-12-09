@@ -283,6 +283,9 @@ async function startServer() {
         });
       });
     } else {
+      app.use('/api', (_req, res) => {
+        res.status(404).json({ success: false, message: 'API endpoint not found.' });
+      });
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: { middlewareMode: true },

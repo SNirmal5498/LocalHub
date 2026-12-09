@@ -112,7 +112,6 @@ export function getWhatsappProviderStatusSummary() {
       note: 'WhatsApp Business test transport injected cleanly.',
     };
   }
-  const cfg = resolveWhatsappConfig();
   const configured = isWhatsappProviderConfigured();
   return {
     configured,

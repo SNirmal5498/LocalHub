@@ -34,7 +34,9 @@ export const DeliveryZoneMap: React.FC<DeliveryZoneMapProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const onPickRef = useRef(onPickCoordinates);
-  onPickRef.current = onPickCoordinates;
+  useEffect(() => {
+    onPickRef.current = onPickCoordinates;
+  }, [onPickCoordinates]);
 
   const hasCenter = isValidCoordinate(centerLatitude, centerLongitude);
   const hasPin = Boolean(

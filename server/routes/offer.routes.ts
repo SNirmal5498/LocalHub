@@ -17,7 +17,7 @@ import {
   validateAndNormalizeOfferPayload,
 } from '../services/offer.service.js';
 import { createSafeAuditLog } from '../services/auditLog.service.js';
-import { escapeRegex, isOfferCurrentlyValid } from '../utils/offerHelpers.js';
+import { isOfferCurrentlyValid } from '../utils/offerHelpers.js';
 import {
   normalizeAndAggregatePricingItems,
   PricingError,
@@ -61,7 +61,7 @@ function handleOfferError(res: Response, error: any) {
   return res.status(500).json({ success: false, message: error?.message || 'Unexpected offer error.' });
 }
 
-function summarizeOffersForMerchant(offers: any[], now = new Date()) {
+function summarizeOffersForMerchant(offers: any[], _now = new Date()) {
   const counts = {
     total: 0,
     active: 0,

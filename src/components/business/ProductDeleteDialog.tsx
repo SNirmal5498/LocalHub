@@ -29,7 +29,7 @@ export const ProductDeleteDialog: React.FC<ProductDeleteDialogProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base text-neutral-900 dark:text-white">
-                Remove "{product.name}"?
+                Remove &quot;{product.name}&quot;?
               </h3>
               <p className="text-[11px] text-neutral-500">
                 Choose whether to temporarily deactivate or delete/archive

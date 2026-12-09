@@ -30,7 +30,9 @@ export const ProductDetailPage: React.FC = () => {
   const { items: cartItems, addToCart, setIsCartOpen } = useCart();
   const { recordProductView } = useRecentlyViewed();
   const recordProductViewRef = useRef(recordProductView);
-  recordProductViewRef.current = recordProductView;
+  useEffect(() => {
+    recordProductViewRef.current = recordProductView;
+  }, [recordProductView]);
 
   const [product, setProduct] = useState<Product | null>(null);
   const [relatedProducts, setRelatedProducts] = useState<Product[]>([]);

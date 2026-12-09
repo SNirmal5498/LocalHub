@@ -4,7 +4,7 @@ import { api } from '../services/api.js';
 import { Business } from '../types/index.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
 import { RatingStars } from '../components/common/RatingStars.js';
-import { Heart, Trash2, ArrowRight, MapPin } from 'lucide-react';
+import { Heart, Trash2, MapPin } from 'lucide-react';
 
 export const CustomerFavoritesPage: React.FC = () => {
   const [favorites, setFavorites] = useState<Business[]>([]);

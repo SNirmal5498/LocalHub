@@ -5,7 +5,6 @@ import { Category } from '../models/Category.js';
 import {
   getAppEnvironment,
   getMongoPoolConfig,
-  isProductionEnv,
   redactConnectionUri,
 } from '../config/env.js';
 
@@ -68,7 +67,6 @@ export async function connectMongo(): Promise<void> {
 
   const mongoUri = process.env.MONGO_URI?.trim() || '';
   const mode = getAppEnvironment();
-  const isProd = isProductionEnv();
 
   if (!mongoUri) {
     console.error('[Environment Error] MONGO_URI is missing or empty in server configuration.');

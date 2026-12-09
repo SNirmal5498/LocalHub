@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import mongoose, { ClientSession } from 'mongoose';
 import {
   Cart,
-  Notification,
   Order,
   OrderIdempotency,
   Product,
@@ -10,7 +9,6 @@ import {
 } from '../db/db.js';
 import { getCustomerCart } from './cart.service.js';
 import { buildOrderFinancialSnapshot, resolveCommissionAndPayoutConfig } from './earnings.service.js';
-import { formatCurrency } from '../utils/currency.js';
 import {
   calculateAuthoritativeCheckoutPricing,
   enforceClientPriceTamperProtection,
@@ -949,7 +947,6 @@ async function executeCreateOrderWithInventoryCore(
   let createdOrder: any;
   let businessOwnerId: string | null = null;
   let businessIdForMovements = '';
-  let deliveryMode = deliveryType;
   let deductedMovements: Array<{
     productId: string;
     productName: string;
@@ -973,7 +970,6 @@ async function executeCreateOrderWithInventoryCore(
         );
         businessOwnerId = String(business.owner);
         businessIdForMovements = String(business._id);
-        deliveryMode = orderPayload.deliveryType;
 
         for (const item of reservationOrder) {
           const isUntracked = !item.variantId && untrackedNonVariantProductIds.has(item.productId);
@@ -1107,7 +1103,6 @@ async function executeCreateOrderWithInventoryCore(
     const { business, orderPayload, untrackedNonVariantProductIds, offerEvaluation } = await validateAndPrepareOrder(effectiveInput, normalizedItems);
     businessOwnerId = String(business.owner);
     businessIdForMovements = String(business._id);
-    deliveryMode = orderPayload.deliveryType;
 
     const reservedItems: ReservedStockItem[] = [];
     const localMovements: typeof deductedMovements = [];

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Send, AlertCircle, CheckCircle2, Phone, Mail, MapPin } from 'lucide-react';
+import { X, Send, AlertCircle, CheckCircle2, Phone, Mail } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.js';
 import { Business } from '../../types/index.js';

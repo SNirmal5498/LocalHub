@@ -91,7 +91,7 @@ async function runTests() {
       () =>
         validateRuntimeEnvironment({
           NODE_ENV: 'production',
-          MONGO_URI: 'mongodb+srv://u:p@cluster.example.net/localhub',
+          MONGO_URI: 'mongodb+srv://test-user:FAKE_TEST_PASSWORD@example.invalid/localhub',
           JWT_SECRET: '0123456789abcdef0123456789abcdef',
           APP_BASE_URL: 'https://localhub.example.com',
           CLIENT_URL: 'https://localhub.example.com',

@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+set -eu
+
+# 1. Block accidental staging of sensitive env/key files
+STAGED_SENSITIVE="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\.env($|\.)|id_rsa|id_ed25519|\.npmrc|.*\.(pem|key|p12|pfx|jks)|.*credentials.*\.json|.*service-account.*\.json)' | grep -vE '(^|/)\.env\.example$' || true)"
+if [ -n "$STAGED_SENSITIVE" ]; then
+  echo "[pre-commit] Blocked sensitive file(s) from being committed:"
+  echo "$STAGED_SENSITIVE"
+  exit 1
+fi
+
+# 2. Run repository-native staged secret check (does not echo secret values)
+npx tsx server/scripts/checkSecrets.ts --staged
+
+# 3. If gitleaks is installed locally, enforce Gitleaks staged scan with redaction
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --no-banner --redact
+fi

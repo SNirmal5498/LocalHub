@@ -29,7 +29,6 @@ import { ReorderSummaryBanner } from '../components/orders/ReorderControls.js';
 export const CartPage: React.FC = () => {
   const {
     items,
-    businessId,
     businessName,
     itemCount,
     subtotal,

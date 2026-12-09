@@ -9,7 +9,7 @@ const SRC_DB_NAME = 'localhub_test_backup_src';
 const RESTORE_DB_NAME = 'localhub_test_backup_restore';
 const SRC_DB_URI = `mongodb://127.0.0.1:27017/${SRC_DB_NAME}`;
 const RESTORE_DB_URI = `mongodb://127.0.0.1:27017/${RESTORE_DB_NAME}`;
-const STRONG_BACKUP_KEY = 'a9c4e7f1b82d60543a19c7e2f4b801d5e6a3b9c2d7f0418a2b5c8d1e4f7093ac';
+const STRONG_BACKUP_KEY = Buffer.alloc(32, 0x42).toString('hex');
 
 process.env.NODE_ENV = 'test';
 process.env.MONGO_URI = SRC_DB_URI;
@@ -74,7 +74,7 @@ async function runBackupRecoveryTests() {
     assert.equal(validCfg.retentionMaxCount, 7);
     assert.equal(validCfg.encryptionKeyConfigured, true);
 
-    assert.equal(parseDatabaseNameFromUri('mongodb+srv://u:p@cluster.example.net/prod_db?retryWrites=true'), 'prod_db');
+    assert.equal(parseDatabaseNameFromUri('mongodb+srv://test-user:FAKE_TEST_PASSWORD@example.invalid/prod_db?retryWrites=true'), 'prod_db');
     assert.equal(
       buildIsolatedDatabaseUri('mongodb://127.0.0.1:27017/localhub?authSource=admin', RESTORE_DB_NAME),
       `mongodb://127.0.0.1:27017/${RESTORE_DB_NAME}?authSource=admin`

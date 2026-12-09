@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Download,
-  MessageSquare,
   Paperclip,
   Plus,
   Send,

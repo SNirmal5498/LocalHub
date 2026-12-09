@@ -1,4 +1,4 @@
-import { Notification, AuditLog } from '../db/db.js';
+import { AuditLog } from '../db/db.js';
 import { IPickupSnapshot } from '../models/Order.js';
 import { verifyPickupOtpAndCompleteHandover } from './pickupOtp.service.js';
 import { createSafeOrderNotification } from './orderNotifications.service.js';

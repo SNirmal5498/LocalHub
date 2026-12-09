@@ -302,7 +302,7 @@ export async function validateAndNormalizeOfferPayload(params: {
     throw new OfferServiceError(400, 'Valid businessId is required for merchant offers.', 'BUSINESS_REQUIRED');
   }
 
-  let resolvedCampaignId: string | null =
+  const resolvedCampaignId: string | null =
     ownershipType === 'campaign'
       ? String(
           params.campaignId ??

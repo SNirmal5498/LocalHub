@@ -327,7 +327,7 @@ export const BusinessOffersPage: React.FC = () => {
               {statusFilter !== 'all' || searchInput ? 'No matching offers found' : 'No offers created yet'}
             </h3>
             <p className="text-xs text-neutral-500 mt-1 max-w-sm mx-auto">
-              Create targeted coupon codes (e.g. "SAVE10") or automatic storewide promotions to showcase on your storefront.
+              Create targeted coupon codes (e.g. &quot;SAVE10&quot;) or automatic storewide promotions to showcase on your storefront.
             </p>
           </div>
           {statusFilter === 'all' && !searchInput && (

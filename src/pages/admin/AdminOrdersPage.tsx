@@ -5,19 +5,10 @@ import { Order } from '../../types/index.js';
 import { SuperAdminOrdersWorkspace } from '../../components/admin/SuperAdminOrdersWorkspace.js';
 import {
   ShoppingBag,
-  Store,
-  User,
-  Clock,
-  CheckCircle2,
   Search,
-  Filter,
   Eye,
   X,
   MapPin,
-  Phone,
-  Calendar,
-  IndianRupee,
-  Package,
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
@@ -857,7 +848,7 @@ const LegacyAdminOrdersPage: React.FC = () => {
             {/* Notes if any */}
             {selectedOrder.notes && (
               <div className="text-xs text-neutral-500 italic bg-amber-50/50 dark:bg-amber-950/20 p-2.5 rounded-xl border border-amber-100 dark:border-amber-900/40">
-                <strong>Customer Notes:</strong> "{selectedOrder.notes}"
+                <strong>Customer Notes:</strong> &quot;{selectedOrder.notes}&quot;
               </div>
             )}
 

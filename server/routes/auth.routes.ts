@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { Business, PlatformSetting, RefreshToken, User } from '../db/db.js';
+import { Business, RefreshToken, User } from '../db/db.js';
 import {
   authenticateToken,
   AuthRequest,
@@ -640,7 +640,7 @@ router.post('/logout', async (req: Request, res: Response) => {
       success: true,
       message: 'Signed out successfully.',
     });
-  } catch (error: any) {
+  } catch {
     return res.status(500).json({ success: false, message: 'Unable to complete sign out.' });
   }
 });
@@ -659,7 +659,7 @@ router.post('/logout-all', authenticateToken, async (req: AuthRequest, res: Resp
       success: true,
       message: 'Signed out of all active sessions.',
     });
-  } catch (error: any) {
+  } catch {
     return res.status(500).json({ success: false, message: 'Unable to revoke sessions.' });
   }
 });

@@ -585,7 +585,7 @@ export async function toggleSuperAdminDeliveryZone(params: {
   }
 
   const nextActive =
-    typeof params.isActive === 'boolean' ? params.isActive : !Boolean(zone.isActive);
+    typeof params.isActive === 'boolean' ? params.isActive : !zone.isActive;
   if (nextActive === zone.isActive) {
     throw new SuperAdminDeliveryError(
       409,

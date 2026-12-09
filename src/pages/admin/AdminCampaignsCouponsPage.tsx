@@ -60,7 +60,7 @@ export const AdminCampaignsCouponsPage: React.FC = () => {
   // Campaign create/edit modal
   const [showCmpModal, setShowCmpModal] = useState(false);
   const [editingCmp, setEditingCmp] = useState<Campaign | null>(null);
-  const [cmpForm, setCmpForm] = useState({
+  const [cmpForm, setCmpForm] = useState(() => ({
     title: '',
     description: '',
     campaignType: 'festival_promotion' as CampaignType,
@@ -72,7 +72,7 @@ export const AdminCampaignsCouponsPage: React.FC = () => {
     firstOrderOnly: false,
     newCustomerOnly: false,
     notifyCustomers: false,
-  });
+  }));
 
   // Campaign detail analytics modal
   const [cmpDetail, setCmpDetail] = useState<Campaign | null>(null);
@@ -80,7 +80,7 @@ export const AdminCampaignsCouponsPage: React.FC = () => {
   // Coupon create/edit modal
   const [showCpnModal, setShowCpnModal] = useState(false);
   const [editingCpn, setEditingCpn] = useState<Offer | null>(null);
-  const [cpnForm, setCpnForm] = useState({
+  const [cpnForm, setCpnForm] = useState(() => ({
     ownershipType: 'platform' as 'platform' | 'campaign',
     campaignId: '',
     title: '',
@@ -101,7 +101,7 @@ export const AdminCampaignsCouponsPage: React.FC = () => {
     endDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 16),
     isActive: true,
     notifyOptedIn: false,
-  });
+  }));
 
   // Suspension prompt modal
   const [suspendTarget, setSuspendTarget] = useState<{

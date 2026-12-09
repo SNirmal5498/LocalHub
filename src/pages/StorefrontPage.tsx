@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Business, DeliveryZone, Product, Service, Offer, Review } from '../types/index.js';
+import { Business, DeliveryZone, Product, Service, Offer } from '../types/index.js';
 import { useAuth } from '../context/AuthContext.js';
 import { RatingStars } from '../components/common/RatingStars.js';
 import { ImageWithFallback } from '../components/common/ImageWithFallback.js';
@@ -14,7 +14,6 @@ import { MapViewer } from '../components/common/MapViewer.js';
 import { ProductCard } from '../components/storefront/ProductCard.js';
 import { ServiceCard } from '../components/storefront/ServiceCard.js';
 import { OfferCard } from '../components/storefront/OfferCard.js';
-import { ReviewItem } from '../components/storefront/ReviewItem.js';
 import { ReviewSection } from '../components/storefront/ReviewSection.js';
 import { WriteReviewModal } from '../components/storefront/WriteReviewModal.js';
 import { ContactBusinessModal } from '../components/storefront/ContactBusinessModal.js';
@@ -33,7 +32,6 @@ import {
   MessageSquare,
   Check,
   Tag,
-  Star,
   Truck,
   ShoppingBag,
   ShieldCheck,
@@ -109,11 +107,7 @@ export const StorefrontPage: React.FC = () => {
     defaultDeliveryFee: number;
     freeDeliveryThreshold: number | null;
   } | null>(null);
-  const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewsTotal, setReviewsTotal] = useState(0);
-  const [reviewsPage, setReviewsPage] = useState(1);
-  const [reviewsTotalPages, setReviewsTotalPages] = useState(1);
-  const [loadingMoreReviews, setLoadingMoreReviews] = useState(false);
 
   // Interactive modals & UI feedback
   const [isWriteReviewOpen, setIsWriteReviewOpen] = useState(false);
@@ -225,12 +219,8 @@ export const StorefrontPage: React.FC = () => {
       }
 
       if (revRes.success && Array.isArray(revRes.data)) {
-        setReviews(revRes.data);
         setReviewsTotal(Number(revRes.total ?? revRes.data.length));
-        setReviewsTotalPages(Number(revRes.totalPages ?? 1));
-        setReviewsPage(1);
       } else {
-        setReviews([]);
         setReviewsTotal(0);
       }
     } catch (err: any) {
@@ -292,21 +282,6 @@ export const StorefrontPage: React.FC = () => {
     }
   }, [business?.slug, prodQuery, prodCategory, prodSort, prodOnSale, prodPage, activeTab, featuredProducts.length]);
 
-  const handleLoadMoreReviews = async () => {
-    if (!business || loadingMoreReviews || reviewsPage >= reviewsTotalPages) return;
-    setLoadingMoreReviews(true);
-    const nextPage = reviewsPage + 1;
-    const res = await api.getReviewsByBusiness(business._id, {
-      limit: REVIEWS_PER_PAGE,
-      page: nextPage,
-    });
-    if (res.success && Array.isArray(res.data)) {
-      setReviews(prev => [...prev, ...res.data]);
-      setReviewsPage(nextPage);
-    }
-    setLoadingMoreReviews(false);
-  };
-
   const toggleFavorite = async () => {
     if (!business) return;
     if (!user) {
@@ -349,10 +324,7 @@ export const StorefrontPage: React.FC = () => {
       api.getBusinessBySlug(business.slug),
     ]);
     if (revRes.success && Array.isArray(revRes.data)) {
-      setReviews(revRes.data);
       setReviewsTotal(Number(revRes.total ?? revRes.data.length));
-      setReviewsTotalPages(Number(revRes.totalPages ?? 1));
-      setReviewsPage(1);
     }
     if (bizRes.success && bizRes.data) {
       setBusiness(bizRes.data);
@@ -472,15 +444,6 @@ export const StorefrontPage: React.FC = () => {
     business.website && /^https?:\/\//i.test(business.website.trim())
       ? business.website.trim()
       : '';
-
-  const ratingCounts = [5, 4, 3, 2, 1].map(stars => {
-    const count = reviews.filter(r => r.rating === stars).length;
-    return {
-      stars,
-      count,
-      percentage: reviews.length > 0 ? (count / reviews.length) * 100 : 0,
-    };
-  });
 
   const navTabs: Array<{ id: StoreTab; label: string; show: boolean }> = [
     { id: 'overview', label: 'Overview', show: true },

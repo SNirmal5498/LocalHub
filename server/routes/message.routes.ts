@@ -172,7 +172,7 @@ router.post('/', inquiryRateLimiter, async (req, res) => {
       message: 'Your message has been sent to the business owner.',
       data: newMsg,
     });
-  } catch (error: any) {
+  } catch {
     return res.status(500).json({ success: false, message: 'Server error while sending message.' });
   }
 });

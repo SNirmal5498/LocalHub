@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 import { MediaAsset, MediaAssetCategory } from '../models/MediaAsset.js';
+import { hasAsciiControlChars } from '../utils/controlChars.js';
 
 export type UploadCategory = MediaAssetCategory;
 
@@ -245,7 +246,7 @@ export function normalizeMimeAlias(rawMime: unknown): string {
  */
 export function sanitizeUploadFileName(rawName: unknown): string {
   if (typeof rawName !== 'string') return '';
-  if (/[\x00-\x1f\x7f]/.test(rawName)) {
+  if (hasAsciiControlChars(rawName, true)) {
     throw new UploadSecurityError(400, 'UNSAFE_FILENAME', 'File name contains invalid control characters.');
   }
   const normalizedSlashes = rawName.replace(/\\/g, '/').trim();
@@ -544,7 +545,7 @@ export function validateImageAssetInput(
   }
 
   if (options.allowRelativeAsset && (trimmed.startsWith('/uploads/') || trimmed.startsWith('/assets/'))) {
-    if (trimmed.includes('..') || /[\x00-\x1f\\]/.test(trimmed) || trimmed.length > 400) {
+    if (trimmed.includes('..') || trimmed.includes('\\') || hasAsciiControlChars(trimmed) || trimmed.length > 400) {
       return { valid: false, message: 'Invalid local asset path.' };
     }
     const ext = path.extname(trimmed.split('?')[0]).toLowerCase();
@@ -750,7 +751,7 @@ export function resolveCategoryFromFolder(
     };
   }
   const raw = typeof requestedFolder === 'string' ? requestedFolder.trim().toLowerCase() : 'localhub';
-  if (!raw || raw.includes('..') || raw.includes('\\') || /[\x00-\x1f]/.test(raw)) {
+  if (!raw || raw.includes('..') || raw.includes('\\') || hasAsciiControlChars(raw)) {
     throw new UploadSecurityError(400, 'INVALID_FOLDER', 'Invalid upload folder specified.');
   }
   const mappedCategory = LEGACY_FOLDER_TO_CATEGORY[raw];

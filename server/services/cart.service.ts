@@ -8,12 +8,10 @@ import {
   Order,
   OrderIdempotency,
   Product,
-  supportsMongoTransactions,
 } from '../db/db.js';
 import { isProductInInactiveCategory } from './productQuery.js';
 import { ICartItem } from '../models/Cart.js';
 import { fromPaise } from '../utils/currency.js';
-import { formatVariantLabel } from '../utils/variantValidation.js';
 import {
   MAX_ITEM_QUANTITY,
   PricingError,

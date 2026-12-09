@@ -26,7 +26,6 @@ import { CommissionLedgerStatus } from '../models/CommissionRecord.js';
 import {
   ISettlementDeductionItem,
   ISettlementOrderRef,
-  SettlementReconciliationStatus,
   SettlementStatus,
 } from '../models/Settlement.js';
 import {

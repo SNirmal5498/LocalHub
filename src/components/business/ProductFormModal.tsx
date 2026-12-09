@@ -48,8 +48,6 @@ interface VariantDraftRow {
 }
 
 const MAX_PRODUCT_IMAGES = 8;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
 
 export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   businessId,
@@ -563,7 +561,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 </label>
                 {editingProduct?.categoryIsInactive && (
                   <p className="text-[11px] text-amber-600 dark:text-amber-400 mb-1">
-                    Current category "{editingProduct.category}" was deactivated. Select an active category to restore marketplace visibility.
+                    Current category &quot;{editingProduct.category}&quot; was deactivated. Select an active category to restore marketplace visibility.
                   </p>
                 )}
                 {categories.length > 0 && !customCategoryMode ? (

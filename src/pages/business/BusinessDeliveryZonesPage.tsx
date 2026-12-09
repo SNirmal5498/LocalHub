@@ -953,7 +953,7 @@ export const BusinessDeliveryZonesPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 p-6 space-y-4 shadow-xl">
             <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
-              Delete "{deleteTarget.name}"?
+              Delete &quot;{deleteTarget.name}&quot;?
             </h3>
             <p className="text-xs text-neutral-600 dark:text-neutral-400">
               {deleteTarget.canDelete === false

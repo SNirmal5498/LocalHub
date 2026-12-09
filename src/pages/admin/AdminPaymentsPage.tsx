@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.js';
 import {
-  AlertTriangle,
   Banknote,
   CheckCircle2,
   ChevronLeft,

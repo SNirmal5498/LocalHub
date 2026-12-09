@@ -1,4 +1,4 @@
-import mongoose, { ClientSession } from 'mongoose';
+import { ClientSession } from 'mongoose';
 import {
   Business,
   InventoryMovement,

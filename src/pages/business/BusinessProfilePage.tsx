@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Business } from '../../types/index.js';
-import { Store, MapPin, Phone, Mail, Clock, CheckCircle2, AlertCircle, Image as ImageIcon, Loader2 } from 'lucide-react';
+import { Store, MapPin, Clock, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { isValidCoordinate, isSanFranciscoPlaceholder } from '../../utils/location.js';
 import { SecureImageUploader } from '../../components/common/SecureImageUploader.js';
 

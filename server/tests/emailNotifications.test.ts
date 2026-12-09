@@ -483,7 +483,7 @@ async function runEmailNotificationsTests() {
     // 11. Resend HTTP API format & header integration verification (using mocked globalThis.fetch)
     setEmailTransportForTesting(null);
     process.env.EMAIL_PROVIDER = 'resend';
-    process.env.EMAIL_API_KEY = 're_test_mock_key_never_real';
+    process.env.EMAIL_API_KEY = 'fake_test_email_api_key_placeholder';
     process.env.EMAIL_FROM = 'orders@localhub.in';
     process.env.EMAIL_FROM_NAME = 'LocalHub India';
 
@@ -513,7 +513,7 @@ async function runEmailNotificationsTests() {
     assert.equal(resendResult.providerMessageId, 're_msg_999');
     assert.equal(resendRequests.length, 1);
     assert.equal(resendRequests[0].url, 'https://api.resend.com/emails');
-    assert.equal(resendRequests[0].auth, 'Bearer re_test_mock_key_never_real');
+    assert.equal(resendRequests[0].auth, 'Bearer fake_test_email_api_key_placeholder');
     assert.equal(resendRequests[0].body.from, 'LocalHub India <orders@localhub.in>');
     assert.deepEqual(resendRequests[0].body.to, [custUser.email]);
 

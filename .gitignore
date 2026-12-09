@@ -1,7 +1,10 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
+playwright-report/
+test-results/
 .DS_Store
 *.log
 .env*
@@ -9,6 +12,11 @@ coverage/
 *.pem
 *.key
 *.p12
+*.pfx
+*.jks
+id_rsa*
+id_ed25519*
+.npmrc
 *credentials*.json
 *service-account*.json
 backups/

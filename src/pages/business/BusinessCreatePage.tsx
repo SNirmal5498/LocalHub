@@ -6,7 +6,6 @@ import { BusinessDocumentMeta, Category } from '../../types/index.js';
 import {
   Store,
   MapPin,
-  Image as ImageIcon,
   AlertCircle,
   Loader2,
   User,

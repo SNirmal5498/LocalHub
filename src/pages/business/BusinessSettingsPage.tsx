@@ -5,10 +5,8 @@ import MessagingPreferencesCard from '../../components/notifications/MessagingPr
 import { Business, DeliveryPersonnelMember } from '../../types/index.js';
 import { formatCurrency } from '../../utils/currency.js';
 import {
-  Settings,
   CheckCircle2,
   AlertCircle,
-  ShieldAlert,
   Truck,
   ArrowRight,
   Store,

@@ -994,7 +994,7 @@ export const MerchantOrderDetailModal: React.FC<MerchantOrderDetailModalProps> =
 
                 {order.notes && (
                   <div className="mt-2 p-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 text-neutral-700 dark:text-neutral-300 italic">
-                    Customer Note: "{order.notes}"
+                    Customer Note: &quot;{order.notes}&quot;
                   </div>
                 )}
               </div>

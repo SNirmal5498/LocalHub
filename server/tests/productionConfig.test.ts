@@ -23,6 +23,7 @@ import {
 import { getJwtSecret } from '../middleware/auth.js';
 import { connectMongo } from '../db/mongo.js';
 import { getConfiguredFrontendUrl } from '../services/email.service.js';
+import { scanContentForSecrets } from '../scripts/checkSecrets.js';
 
 function resolveIsolatedTestMongoUri(dbName: string): string {
   const baseUri = process.env.MONGO_URI?.trim() || 'mongodb://127.0.0.1:27017/localhub';
@@ -106,7 +107,7 @@ async function runProductionConfigTests() {
       () =>
         validateRuntimeEnvironment({
           ...validProdEnv,
-          MONGO_URI: 'mongodb+srv://admin:<password>@cluster.example.net/db',
+          MONGO_URI: 'mongodb+srv://test-user:<password>@example.invalid/testdb',
         }),
       /placeholder credentials/
     );
@@ -195,14 +196,15 @@ async function runProductionConfigTests() {
     });
     assert.equal(devResult.mode, 'development');
 
-    // 4. Mongo URI credential redaction & no silent local fallback in production
-    const rawCredUri = 'mongodb+srv://produser:VerySecretPass123@cluster0.mongodb.net/localhub';
+    // 4. Mongo URI credential redaction & no silent local fallback in production (synthetic fake fixtures only)
+    const rawCredUri = 'mongodb+srv://test-user:FAKE_TEST_PASSWORD@example.invalid/testdb?retryWrites=true&w=majority';
     const redacted = redactConnectionUri(rawCredUri);
-    assert.equal(redacted.includes('VerySecretPass123'), false);
-    assert.equal(redacted, 'mongodb+srv://***:***@cluster0.mongodb.net/localhub');
+    assert.equal(redacted.includes('FAKE_TEST_PASSWORD'), false);
+    assert.equal(redacted.includes('test-user'), false);
+    assert.equal(redacted, 'mongodb+srv://***:***@example.invalid/testdb?retryWrites=true&w=majority');
 
     process.env.NODE_ENV = 'production';
-    process.env.MONGO_URI = 'mongodb://produser:SecretMongo99@127.0.0.1:27999/unreachable_db';
+    process.env.MONGO_URI = 'mongodb://test-user:FAKE_TEST_PASSWORD@127.0.0.1:27999/unreachable_testdb';
     process.env.JWT_SECRET = strongTestJwt;
     let mongoFailMsg = '';
     try {
@@ -211,7 +213,33 @@ async function runProductionConfigTests() {
       mongoFailMsg = String(mongoErr?.message || '');
     }
     assert.ok(mongoFailMsg.length > 0, 'Production DB failure must throw cleanly without silent local fallback');
-    assert.equal(mongoFailMsg.includes('SecretMongo99'), false, 'DB failure message must never leak URI password');
+    assert.equal(mongoFailMsg.includes('FAKE_TEST_PASSWORD'), false, 'DB failure message must never leak URI password');
+    assert.equal(mongoFailMsg.includes('test-user'), false, 'DB failure message must never leak URI username');
+
+    // Ensure unrelated startup validation errors also never leak synthetic URI credentials
+    let portErrMsg = '';
+    try {
+      validateRuntimeEnvironment({
+        ...validProdEnv,
+        MONGO_URI: rawCredUri,
+        PORT: 'invalid_port',
+      });
+    } catch (portErr: any) {
+      portErrMsg = String(portErr?.message || '');
+    }
+    assert.match(portErrMsg, /PORT must be an integer/);
+    assert.equal(portErrMsg.includes('FAKE_TEST_PASSWORD'), false);
+
+    // Ensure repository secret scanner permits RFC-2606 synthetic fixture and catches unredacted Atlas URIs
+    assert.deepEqual(
+      scanContentForSecrets('server/tests/productionConfig.test.ts', `const u = '${rawCredUri}';`),
+      []
+    );
+    const simulatedBadUri = ['mongodb+srv://', 'sampleUser', ':', 'SimulatedSecret987', '@cluster0.mongodb.net/localhub'].join('');
+    const badFindings = scanContentForSecrets('server/tests/example.ts', `const u = '${simulatedBadUri}';`);
+    assert.equal(badFindings.length, 1);
+    assert.equal(badFindings[0].rule, 'mongodb_uri_with_credentials');
+    assert.equal(badFindings[0].detail.includes('SimulatedSecret987'), false);
 
     // 5. Real production Express app checks (CORS, headers, health check, error masking, URL resolution)
     process.env.MONGO_URI = prevEnvSnapshot.MONGO_URI;
@@ -307,7 +335,7 @@ async function runProductionConfigTests() {
     // 6b. Valid production configuration starts full-stack server and serves `/api/health` + `dist/`
     const freePort = await new Promise<number>((resolve, reject) => {
       const probe = net.createServer();
-      probe.listen(0, '127.0.0.1', () => {
+      probe.listen(0, '0.0.0.0', () => {
         const p = (probe.address() as net.AddressInfo).port;
         probe.close((e) => (e ? reject(e) : resolve(p)));
       });

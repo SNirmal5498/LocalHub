@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Business, Service } from '../../types/index.js';
-import { Wrench, Plus, Edit2, Trash2, Clock, X, AlertCircle, Image as ImageIcon } from 'lucide-react';
+import { Wrench, Plus, Edit2, Trash2, Clock, X, AlertCircle } from 'lucide-react';
 import { formatCurrency } from '../../utils/currency.js';
 import { SecureImageUploader } from '../../components/common/SecureImageUploader.js';
 

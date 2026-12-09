@@ -1,7 +1,6 @@
 import React from 'react';
 import { Service } from '../../types/index.js';
-import { Clock, MessageSquare, CheckCircle2 } from 'lucide-react';
-import { ImageWithFallback } from '../common/ImageWithFallback.js';
+import { Clock, MessageSquare } from 'lucide-react';
 import { formatCurrency } from '../../utils/currency.js';
 
 interface ServiceCardProps {

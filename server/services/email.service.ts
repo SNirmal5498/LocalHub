@@ -503,7 +503,7 @@ async function sendViaResend(payload: EmailSendPayload): Promise<EmailDeliveryRe
       };
     }
 
-    const bodyJson = await response.json().catch(() => null);
+    const bodyJson = (await response.json().catch(() => null)) as { id?: unknown } | null;
     return {
       sent: true,
       configured: true,

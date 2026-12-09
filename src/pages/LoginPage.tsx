@@ -188,7 +188,7 @@ export const LoginPage: React.FC = () => {
           </button>
 
           <p className="text-center text-xs text-neutral-500 pt-2">
-            Don't have an account?{' '}
+            Don&apos;t have an account?{' '}
             <Link to="/register" className="font-bold text-amber-600 dark:text-amber-400 hover:underline">
               Create an account
             </Link>

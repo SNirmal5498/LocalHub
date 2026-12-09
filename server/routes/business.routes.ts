@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { AuditLog, Business, Product, Service, Offer, Order, Notification, PlatformSetting, User, calculateIsOpenNow } from '../db/db.js';
+import { AuditLog, Business, Product, Service, Offer, Order, Notification, User, calculateIsOpenNow } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole, optionalAuth } from '../middleware/auth.js';
 import { isAdminRole, verifyBusinessOwnership } from '../middleware/rbac.js';
 import { geocodeAddress, isSanFranciscoPlaceholder, isValidCoordinate } from '../utils/geocoder.js';
@@ -866,7 +866,7 @@ router.post('/', authenticateToken, merchantCatalogWriteLimiter, async (req: Aut
       });
     }
 
-    let baseSlug = slugify(name) || 'business';
+    const baseSlug = slugify(name) || 'business';
     let finalSlug = baseSlug;
     let counter = 2;
 
@@ -1556,7 +1556,7 @@ router.put('/:id', authenticateToken, requireRole('owner', 'admin'), merchantCat
         ...effectiveDeliveryConfig,
         thirdPartyDeliveryEnabled: false,
       };
-    } else if (Boolean(effectiveDeliveryConfig.thirdPartyDeliveryEnabled)) {
+    } else if (effectiveDeliveryConfig.thirdPartyDeliveryEnabled) {
       if (!effectiveDeliveryEnabled) {
         return res.status(400).json({
           success: false,

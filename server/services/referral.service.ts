@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import {
   LoyaltyAccount,
   LoyaltyRedemption,
-  LoyaltyTransaction,
   Order,
   PlatformSetting,
   ReferralRecord,

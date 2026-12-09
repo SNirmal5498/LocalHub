@@ -9,7 +9,6 @@ import {
   History,
   Lock,
   MessageSquare,
-  RefreshCw,
   RotateCcw,
   Send,
   ShieldAlert,

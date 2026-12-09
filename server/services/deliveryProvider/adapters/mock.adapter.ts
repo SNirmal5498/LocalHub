@@ -129,7 +129,6 @@ export class MockDeliveryPartnerAdapter implements DeliveryProviderAdapter {
     pickup: DeliveryProviderAddress;
     dropoff: DeliveryProviderAddress;
   }): Promise<ProviderServiceabilityResult> {
-    const pickupPin = normalizePostalCode(params.pickup.postalCode);
     const dropPin = normalizePostalCode(params.dropoff.postalCode);
     const pickupCity = String(params.pickup.city || '').trim().toLowerCase();
     const dropCity = String(params.dropoff.city || '').trim().toLowerCase();

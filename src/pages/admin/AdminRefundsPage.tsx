@@ -504,7 +504,7 @@ export const AdminRefundsPage: React.FC = () => {
                   <strong>Reason:</strong> {selectedItem.refund.reason}
                 </p>
                 {selectedItem.refund.explanation && (
-                  <p className="text-neutral-500">Note: "{selectedItem.refund.explanation}"</p>
+                  <p className="text-neutral-500">Note: &quot;{selectedItem.refund.explanation}&quot;</p>
                 )}
               </div>
               <div className="p-3 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 space-y-1">
@@ -527,7 +527,7 @@ export const AdminRefundsPage: React.FC = () => {
                 )}
                 {selectedItem.refund.merchantNote && (
                   <p className="text-sky-700 dark:text-sky-300 text-[11px]">
-                    Merchant info: "{selectedItem.refund.merchantNote}"
+                    Merchant info: &quot;{selectedItem.refund.merchantNote}&quot;
                   </p>
                 )}
               </div>

@@ -60,8 +60,6 @@ export const CheckoutPage: React.FC = () => {
     businessName,
     subtotal,
     discount,
-    taxAmount,
-    taxConfigured,
     couponCode,
     appliedOfferTitle,
     couponWarning,
@@ -72,13 +70,11 @@ export const CheckoutPage: React.FC = () => {
     conflictingStores,
     resolveMultiMerchantConflict,
     refreshCartFromServer,
-    acknowledgePriceChanges,
     removeUnavailableItems,
     syncCartFromBackendQuote,
     applyCoupon,
     removeCoupon,
     revalidateCartDiscounts,
-    total,
     getCartMutationEpoch,
     completeOrderCartClearance,
   } = useCart();
@@ -613,8 +609,6 @@ export const CheckoutPage: React.FC = () => {
         (!thirdPartyLoading && !thirdPartyQuote)
       : Boolean(deliveryEval) && !deliveryEval!.deliverable);
   const blockedByMinimumOrder = requiredMinimumAmount > 0 && !meetsMinimumOrder;
-  const blockedByDeliveryRule =
-    blockedByDeliveryAvailability || (deliveryType === 'delivery' && blockedByMinimumOrder);
   const blockedByPickupMinOrder =
     deliveryType === 'pickup' && blockedByMinimumOrder;
   const hasCartIssues = cartUnavailableItems.length > 0;

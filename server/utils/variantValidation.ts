@@ -178,7 +178,7 @@ export function validateAndNormalizeVariant(
     }
   }
 
-  let images: string[] = [];
+  const images: string[] = [];
   if (input.images !== undefined && input.images !== null) {
     if (!Array.isArray(input.images)) {
       throw new VariantValidationError('Variant images must be an array of URLs.');

@@ -477,7 +477,7 @@ async function runMessagingNotificationsTests() {
     process.env.SMS_WEBHOOK_SECRET = 'sms_webhook_secret_test_123';
 
     process.env.WHATSAPP_PROVIDER = 'meta_cloud';
-    process.env.WHATSAPP_ACCESS_TOKEN = 'EAAG_SECRET_TOKEN_NEVER_EXPOSE';
+    process.env.WHATSAPP_ACCESS_TOKEN = 'TEST_WHATSAPP_TOKEN_NEVER_EXPOSE';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '10987654321';
     process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN = 'wa_verify_token_test_123';
     process.env.WHATSAPP_WEBHOOK_SECRET = 'wa_webhook_secret_test_123';
@@ -884,7 +884,7 @@ async function runMessagingNotificationsTests() {
     assert.ok(Array.isArray(historyRes.body.data) && historyRes.body.data.length > 0);
     const serialized = JSON.stringify(historyRes.body);
     assert.ok(!serialized.includes('secret_twilio_token_never_log'));
-    assert.ok(!serialized.includes('EAAG_SECRET_TOKEN_NEVER_EXPOSE'));
+    assert.ok(!serialized.includes('TEST_WHATSAPP_TOKEN_NEVER_EXPOSE'));
     assert.ok(!serialized.includes('9876500101')); // Full unmasked number never returned
 
     // -----------------------------------------------------------------------
@@ -936,7 +936,7 @@ async function runMessagingNotificationsTests() {
     assert.ok(twilioCall, 'Expected Twilio official Messages API call');
     assert.ok(twilioCall!.headers.Authorization?.startsWith('Basic '));
     assert.ok(metaCall, 'Expected Meta Graph API v20.0 Cloud WhatsApp call');
-    assert.equal(metaCall!.headers.Authorization, 'Bearer EAAG_SECRET_TOKEN_NEVER_EXPOSE');
+    assert.equal(metaCall!.headers.Authorization, 'Bearer TEST_WHATSAPP_TOKEN_NEVER_EXPOSE');
     const parsedMetaBody = JSON.parse(metaCall!.body);
     assert.equal(parsedMetaBody.messaging_product, 'whatsapp');
     assert.equal(parsedMetaBody.type, 'template');

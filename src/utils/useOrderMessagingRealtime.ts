@@ -31,7 +31,9 @@ export function useOrderMessagingRealtime({
 }: UseOrderMessagingRealtimeOptions) {
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const onEventRef = useRef(onEvent);
-  onEventRef.current = onEvent;
+  useEffect(() => {
+    onEventRef.current = onEvent;
+  }, [onEvent]);
 
   useEffect(() => {
     if (!enabled) {

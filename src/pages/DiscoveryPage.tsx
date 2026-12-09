@@ -24,8 +24,6 @@ import {
   AlertTriangle,
   Sparkles,
   ArrowRight,
-  Filter,
-  Check,
   Store,
   Star,
   Info,

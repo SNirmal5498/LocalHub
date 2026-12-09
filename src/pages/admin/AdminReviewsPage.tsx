@@ -263,11 +263,10 @@ const LegacyAdminReviewsView: React.FC = () => {
             <button
               key={tab.id}
               onClick={() => setStatusFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                statusFilter === tab.id
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${statusFilter === tab.id
                   ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-xs'
                   : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-              }`}
+                }`}
             >
               {tab.label}
             </button>
@@ -300,11 +299,10 @@ const LegacyAdminReviewsView: React.FC = () => {
             return (
               <div
                 key={review._id}
-                className={`p-5 rounded-2xl bg-white dark:bg-neutral-900 border transition-all space-y-3 shadow-xs ${
-                  isSuppressed
+                className={`p-5 rounded-2xl bg-white dark:bg-neutral-900 border transition-all space-y-3 shadow-xs ${isSuppressed
                     ? 'border-red-200 dark:border-red-950/60 bg-red-50/20'
                     : 'border-neutral-200/80 dark:border-neutral-800'
-                }`}
+                  }`}
               >
                 {/* Header row */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -404,7 +402,7 @@ const LegacyAdminReviewsView: React.FC = () => {
                     <strong className="text-neutral-900 dark:text-white not-italic">
                       Merchant Response:
                     </strong>{' '}
-                    "{String(review.ownerResponse)}"
+                    &quot;{String(review.ownerResponse)}&quot;
                   </div>
                 )}
 
@@ -550,11 +548,10 @@ const LegacyAdminReviewsView: React.FC = () => {
                 type="button"
                 onClick={() => void handleConfirmAction()}
                 disabled={modalState.loading}
-                className={`px-4 py-2 rounded-xl text-xs font-bold text-white shadow-xs transition-colors cursor-pointer ${
-                  modalState.action === 'delete' || modalState.action === 'reject'
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-white shadow-xs transition-colors cursor-pointer ${modalState.action === 'delete' || modalState.action === 'reject'
                     ? 'bg-red-600 hover:bg-red-700'
                     : 'bg-sky-600 hover:bg-sky-700'
-                }`}
+                  }`}
               >
                 {modalState.loading
                   ? 'Processing...'

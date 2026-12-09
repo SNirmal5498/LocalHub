@@ -110,11 +110,13 @@ export const AdminDashboardPage: React.FC = () => {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
 
   const granularityRef = React.useRef(granularity);
-  granularityRef.current = granularity;
   const activitySectionRef = React.useRef(activitySection);
-  activitySectionRef.current = activitySection;
   const activityPageRef = React.useRef(activityPage);
-  activityPageRef.current = activityPage;
+  useEffect(() => {
+    granularityRef.current = granularity;
+    activitySectionRef.current = activitySection;
+    activityPageRef.current = activityPage;
+  }, [granularity, activitySection, activityPage]);
 
   const queryParams = useMemo(() => {
     if (range === 'custom' && appliedCustom) {

@@ -13,7 +13,6 @@ import {
   Mail,
   CheckCircle2,
   AlertCircle,
-  Camera,
   MapPin,
   Plus,
   Trash2,
