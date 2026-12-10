@@ -28,18 +28,18 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository with full history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks secret scan
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -57,10 +57,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -95,10 +95,10 @@ jobs:
           --health-retries 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -111,7 +111,7 @@ jobs:
 
       - name: Upload coverage report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vitest-coverage-report
           path: coverage/
@@ -125,10 +125,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -140,7 +140,7 @@ jobs:
         run: npm run build
 
       - name: Upload compiled production build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: production-build-dist
           path: |
@@ -152,7 +152,7 @@ jobs:
         run: docker compose config --quiet
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Verify Docker image builds (backend & frontend)
         run: docker compose build backend frontend
@@ -161,7 +161,7 @@ jobs:
         run: docker save localhub-backend:latest localhub-frontend:latest | gzip > "${{ runner.temp }}/localhub-images.tar.gz"
 
       - name: Upload built Docker images artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: localhub-docker-images
           path: ${{ runner.temp }}/localhub-images.tar.gz
@@ -176,7 +176,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout repository with full history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -194,7 +194,7 @@ jobs:
 
       - name: Download Vitest LCOV coverage report
         if: steps.sonar_cfg.outputs.enabled == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: vitest-coverage-report
           path: coverage/
@@ -222,10 +222,10 @@ jobs:
       TRIVY_DB_REPO: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -234,7 +234,7 @@ jobs:
 
       - name: Download built Docker images from build job
         id: download_images
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: localhub-docker-images
           path: ${{ runner.temp }}/images
@@ -269,7 +269,7 @@ jobs:
 
       - name: Restore Trivy DB cache (best-effort)
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/trivy-cache
           key: trivy-db-${{ runner.os }}-${{ github.run_id }}
@@ -360,7 +360,7 @@ jobs:
       - name: Save Trivy DB cache (best-effort)
         if: always() && steps.db_update.outcome == 'success'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/trivy-cache
           key: trivy-db-${{ runner.os }}-${{ github.run_id }}
@@ -408,7 +408,7 @@ jobs:
 
       - name: Archive Trivy SARIF scan reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-sarif-reports
           path: trivy-*.sarif
@@ -434,13 +434,13 @@ jobs:
           - backend
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -452,7 +452,7 @@ jobs:
 
       - name: Extract Docker metadata and tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
@@ -465,7 +465,7 @@ jobs:
 
       - name: Build and push ${{ matrix.target }} image to GHCR
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
