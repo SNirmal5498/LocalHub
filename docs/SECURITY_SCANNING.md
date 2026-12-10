@@ -12,7 +12,7 @@ All automated secret scanning, code quality, test, build, Trivy, SonarQube Cloud
 2. **`test`:** Vitest unit & integration suite against an isolated `mongo:8.0` service generating `coverage/lcov.info`.
 3. **`build`:** Production Vite + TypeScript build, `docker compose config --quiet`, and Docker image builds (`backend` & `frontend`).
 4. **`sonarqube`:** Downloads `vitest-coverage-report` and runs SonarQube Cloud analysis when `SONAR_TOKEN` is configured (`contents: read`, `actions: read`).
-5. **`trivy`:** Runs `npm audit --omit=dev --audit-level=high`, Trivy filesystem/config SARIF scan, and blocking `CRITICAL`/`HIGH` image scans on `localhub-backend:latest` and `localhub-frontend:latest` using `vuln-type: 'os,library'`, uploading all SARIF reports (`contents: read`, `security-events: write`) even if one image scan fails.
+5. **`trivy`:** Downloads the built `backend` and `frontend` images from `build`, runs `npm audit --omit=dev --audit-level=high`, and uses the pinned official **`ghcr.io/aquasecurity/trivy:0.70.0`** container image (with `public.ecr.aws/aquasecurity/trivy:0.70.0` pull fallback) to run filesystem/config (`trivy-fs.sarif`) and blocking `CRITICAL`/`HIGH` image scans (`trivy-backend.sarif` and `trivy-frontend.sarif`), uploading all SARIF reports (`contents: read`, `security-events: write`) even if one image scan fails.
 6. **`publish`:** Pushes images to GHCR only on `main`, `v*` tags, or manual dispatch after all checks succeed (`packages: write` scoped strictly to `publish`).
 
 ---
@@ -40,16 +40,17 @@ Configure these in GitHub **Settings → Secrets and variables → Actions**:
 
 ## 3. Trivy Vulnerability & Container Scanning
 
-The `trivy` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `aquasecurity/trivy-action@v0.36.0` (with supported input `vuln-type: 'os,library'`) plus `npm audit --omit=dev --audit-level=high`:
+The `trivy` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the pinned official Trivy container **`ghcr.io/aquasecurity/trivy:0.70.0`** (with `public.ecr.aws/aquasecurity/trivy:0.70.0` mirror fallback, avoiding `aquasecurity/trivy-action` runtime binary downloads) directly against the repository filesystem and the `localhub-backend:latest` / `localhub-frontend:latest` images built by the `build` job, plus `npm audit --omit=dev --audit-level=high`:
 
 | Scan Target | Scope | Threshold | Failure Behavior | SARIF Output & Category |
 | --- | --- | --- | --- | --- |
-| **Production npm Audit** | `npm ci --omit=dev` | `HIGH`, `CRITICAL` | Fails CI on production vulnerabilities | CLI stdout |
+| **Production npm Audit** | `package-lock.json` (`--omit=dev`) | `HIGH`, `CRITICAL` | Fails CI on production vulnerabilities | CLI stdout |
 | **Filesystem / Config / Lockfile** | Repo files, `Dockerfile`, `docker-compose.yml`, `package-lock.json` | `CRITICAL,HIGH` | `exit-code: 0` (advisory SARIF report) | `trivy-fs.sarif` (`trivy-fs`) |
 | **Backend Docker Image** | `localhub-backend:latest` (Alpine OS packages + production `node_modules`) | `CRITICAL,HIGH` (`ignore-unfixed: true`) | `exit-code: 1` (blocks GHCR publish) | `trivy-backend.sarif` (`trivy-backend`) |
-| **Frontend Docker Image** | `localhub-frontend:latest` (`nginx:1.27-alpine` OS packages + `dist/`) | `CRITICAL,HIGH` (`ignore-unfixed: true`) | `exit-code: 1` (blocks GHCR publish) | `trivy-frontend.sarif` (`trivy-frontend`) |
+| **Frontend Docker Image** | `localhub-frontend:latest` (`nginx:1.30-alpine-slim` OS packages + `dist/`) | `CRITICAL,HIGH` (`ignore-unfixed: true`) | `exit-code: 1` (blocks GHCR publish) | `trivy-frontend.sarif` (`trivy-frontend`) |
 
-- Both container image scans use `if: ${{ !cancelled() }}`, and SARIF logging/Security uploads/artifact archival use `if: always()`, ensuring both `trivy-backend.sarif` and `trivy-frontend.sarif` are still generated and uploaded even if the backend scan fails.
+- Both container image scans use `if: ${{ !cancelled() && steps.prep_trivy.outcome == 'success' && steps.load_images.outcome == 'success' }}`, and SARIF logging/Security uploads/artifact archival use `if: always()`, ensuring both `trivy-backend.sarif` and `trivy-frontend.sarif` are still generated and uploaded even if the backend scan fails.
+- Trivy vulnerability DB updates run once per job via `--download-db-only` into `${{ runner.temp }}/trivy-cache` (with `ghcr.io/aquasecurity/trivy-db:2` and `public.ecr.aws/aquasecurity/trivy-db:2` fallback) alongside best-effort `actions/cache/restore@v4` / `save@v4` (`continue-on-error: true` so cache socket resets never break scans).
 
 - **Why `trivy-fs` is advisory (`exit-code: 0`) while built images fail (`exit-code: 1`):** `package-lock.json` contains dev-only test tooling (`mongodb-memory-server@11.5.0`) excluded from production images (`npm ci --omit=dev` inside `Dockerfile`). Reporting `trivy-fs.sarif` keeps full visibility in GitHub Security without forcing breaking major devDependency upgrades, while production runtime images strictly enforce zero fixable `HIGH`/`CRITICAL` OS or application CVEs.
 - **Artifacts & Security Tab:** All generated `trivy-*.sarif` files are uploaded to GitHub **Security → Code scanning alerts** (via `github/codeql-action/upload-sarif@v3`) and retained for 7 days under workflow artifacts (`trivy-sarif-reports`).
@@ -79,7 +80,7 @@ The `trivy` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) run
 ### Vulnerability Remediation Process
 1. **Triage:** Verify whether the CVE affects production runtime (`localhub-backend` / `localhub-frontend` / `npm audit --omit=dev`) or dev-only tooling.
 2. **Patch:** Update the affected package with `npm update <pkg>` (or review/merge the grouped Dependabot PR) and verify locally with `npm audit --omit=dev`, `npm run lint`, `npm run typecheck`, `npm test`, and `docker compose build`.
-3. **Container OS Updates:** Rebuild images against updated `node:22-alpine` / `nginx:1.27-alpine` base tags cleanly (`docker compose build --no-cache`).
+3. **Container OS Updates:** Rebuild images against updated `node:22-alpine` / `nginx:1.30-alpine-slim` base tags cleanly (`docker compose build --no-cache`).
 4. **Never Bypass Controls:** Do not disable Trivy/Sonar/secret checks or force breaking major upgrades blindly just to silence alerts.
 
 ---

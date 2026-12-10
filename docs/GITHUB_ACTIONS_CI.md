@@ -55,9 +55,9 @@ Outdated PR and `develop` runs are canceled automatically, while active `main` o
 | **`secrets`** | — | `contents: read` | Full-depth checkout, Gitleaks scan, `npm ci`, `npm run security:secrets` | — |
 | **`quality`** | — | `contents: read` | `npm ci`, `npm run lint`, `npm run typecheck:frontend`, `npm run typecheck:backend` | — |
 | **`test`** | `secrets`, `quality` | `contents: read` | `npm ci`, `npm run test:coverage` (ephemeral `mongo:8.0` service on `27017`) | `vitest-coverage-report` (`coverage/`, 7-day retention) |
-| **`build`** | `secrets`, `quality`, `test` | `contents: read` | `npm ci`, `npm run build`, `docker compose config --quiet`, `docker compose build backend frontend` | `production-build-dist` (`dist/` + `dist-server/`, 7-day retention) |
+| **`build`** | `secrets`, `quality`, `test` | `contents: read` | `npm ci`, `npm run build`, `docker compose config --quiet`, `docker compose build backend frontend`, exports image tar | `production-build-dist` (`dist/` + `dist-server/`, 7d) & `localhub-docker-images` (1d) |
 | **`sonarqube`** | `test`, `build` | `contents: read`, `actions: read` | Downloads `vitest-coverage-report`, runs SonarQube Cloud scan if `SONAR_TOKEN` exists | — |
-| **`trivy`** | `secrets`, `quality`, `build` | `contents: read`, `security-events: write` | `npm audit --omit=dev --audit-level=high`, Trivy FS + backend/frontend image scans (`vuln-type: os,library`), SARIF upload | `trivy-sarif-reports` (`trivy-*.sarif`, 7-day retention) |
+| **`trivy`** | `secrets`, `quality`, `build` | `contents: read`, `security-events: write` | `npm audit --omit=dev --audit-level=high`, loads `build` images, runs pinned `ghcr.io/aquasecurity/trivy:0.70.0` container FS & image scans, uploads SARIF | `trivy-sarif-reports` (`trivy-*.sarif`, 7-day retention) |
 | **`publish`** | `secrets`, `quality`, `test`, `build`, `sonarqube`, `trivy` | `contents: read`, `packages: write` | Builds & pushes `frontend`/`backend` images to GHCR (`main`, `v*`, `workflow_dispatch`; never PRs/Dependabot) | — |
 
 - **No Production Secrets Required:** `tests/setup/backendSetup.ts` and `tests/backend/helpers/testHarness.ts` configure synthetic test secrets and `mock` payment/delivery/email modes strictly when `NODE_ENV=test`.

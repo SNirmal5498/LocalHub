@@ -28,7 +28,12 @@ ENV NODE_ENV=production
 ENV PORT=3000
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN apk upgrade --no-cache \
+  && npm ci --omit=dev \
+  && npm cache clean --force \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+            /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn* /root/.npm
 
 COPY --chown=node:node --from=builder /app/dist-server ./dist-server
 
@@ -45,7 +50,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 CMD ["node", "dist-server/server.js"]
 
-FROM nginx:1.27-alpine AS frontend
+FROM nginx:1.30-alpine-slim AS frontend
+RUN apk upgrade --no-cache
 COPY deploy/nginx.docker.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
 

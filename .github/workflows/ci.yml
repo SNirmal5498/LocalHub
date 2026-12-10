@@ -157,6 +157,16 @@ jobs:
       - name: Verify Docker image builds (backend & frontend)
         run: docker compose build backend frontend
 
+      - name: Export built Docker images for security scanning
+        run: docker save localhub-backend:latest localhub-frontend:latest | gzip > "${{ runner.temp }}/localhub-images.tar.gz"
+
+      - name: Upload built Docker images artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: localhub-docker-images
+          path: ${{ runner.temp }}/localhub-images.tar.gz
+          retention-days: 1
+
   sonarqube:
     name: SonarQube Cloud Analysis
     needs: [test, build]
@@ -206,6 +216,10 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    env:
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.70.0
+      TRIVY_FALLBACK_IMAGE: public.ecr.aws/aquasecurity/trivy:0.70.0
+      TRIVY_DB_REPO: ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -214,59 +228,142 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
 
       - name: Audit production application dependencies
         run: npm audit --omit=dev --audit-level=high
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Download built Docker images from build job
+        id: download_images
+        uses: actions/download-artifact@v4
+        with:
+          name: localhub-docker-images
+          path: ${{ runner.temp }}/images
 
-      - name: Build backend & frontend Docker images for Trivy scan
-        run: docker compose build backend frontend
+      - name: Load built Docker images into Docker daemon
+        id: load_images
+        run: |
+          docker load -i "${{ runner.temp }}/images/localhub-images.tar.gz"
+          rm -f "${{ runner.temp }}/images/localhub-images.tar.gz"
+          docker image inspect localhub-backend:latest --format 'Loaded backend image: {{.Id}}'
+          docker image inspect localhub-frontend:latest --format 'Loaded frontend image: {{.Id}}'
+
+      - name: Pull and verify pinned Trivy 0.70.0 container image
+        id: prep_trivy
+        run: |
+          pulled=false
+          for attempt in 1 2 3; do
+            if docker pull "${{ env.TRIVY_IMAGE }}"; then
+              pulled=true
+              break
+            fi
+            echo "Primary GHCR pull attempt ${attempt} failed; retrying..."
+            sleep 5
+          done
+          if [ "$pulled" != "true" ]; then
+            echo "::warning::Falling back to AWS ECR Public mirror for Trivy 0.70.0 container image."
+            docker pull "${{ env.TRIVY_FALLBACK_IMAGE }}"
+            docker tag "${{ env.TRIVY_FALLBACK_IMAGE }}" "${{ env.TRIVY_IMAGE }}"
+          fi
+          docker image inspect "${{ env.TRIVY_IMAGE }}" --format 'Image={{.Id}} RepoDigests={{json .RepoDigests}} Arch={{.Architecture}} OS={{.Os}}'
+          docker run --rm "${{ env.TRIVY_IMAGE }}" --version
+
+      - name: Restore Trivy DB cache (best-effort)
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/trivy-cache
+          key: trivy-db-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
+      - name: Update Trivy vulnerability database
+        id: db_update
+        if: ${{ !cancelled() && steps.prep_trivy.outcome == 'success' }}
+        run: |
+          mkdir -p "${{ runner.temp }}/trivy-cache"
+          for attempt in 1 2 3; do
+            if docker run --rm \
+              -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+              "${{ env.TRIVY_IMAGE }}" image \
+              --no-progress \
+              --download-db-only \
+              --cache-dir /root/.cache/trivy \
+              --db-repository "${{ env.TRIVY_DB_REPO }}"; then
+              exit 0
+            fi
+            echo "Trivy DB update attempt ${attempt} failed; retrying..."
+            sleep 5
+          done
+          exit 1
 
       - name: Scan filesystem, configuration & lockfile (SARIF)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: 'fs'
-          scan-ref: '.'
-          scanners: 'vuln,misconfig'
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-          format: 'sarif'
-          output: 'trivy-fs.sarif'
-          exit-code: '0'
+        if: ${{ !cancelled() && steps.prep_trivy.outcome == 'success' }}
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -v "${{ github.workspace }}:/out" \
+            -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+            -w /workspace \
+            "${{ env.TRIVY_IMAGE }}" fs \
+            --no-progress \
+            --cache-dir /root/.cache/trivy \
+            --db-repository "${{ env.TRIVY_DB_REPO }}" \
+            --scanners vuln,misconfig \
+            --pkg-types os,library \
+            --skip-dirs /workspace/node_modules,/workspace/dist,/workspace/dist-server,/workspace/coverage,/workspace/.git \
+            --severity CRITICAL,HIGH \
+            --format sarif \
+            --output /out/trivy-fs.sarif \
+            --exit-code 0 \
+            /workspace
 
       - name: Scan backend Docker image (OS & app dependencies)
-        if: ${{ !cancelled() }}
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: 'image'
-          image-ref: 'localhub-backend:latest'
-          scanners: 'vuln'
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-          ignore-unfixed: true
-          format: 'sarif'
-          output: 'trivy-backend.sarif'
-          exit-code: '1'
+        if: ${{ !cancelled() && steps.prep_trivy.outcome == 'success' && steps.load_images.outcome == 'success' }}
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ github.workspace }}:/out" \
+            -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+            "${{ env.TRIVY_IMAGE }}" image \
+            --no-progress \
+            --cache-dir /root/.cache/trivy \
+            --db-repository "${{ env.TRIVY_DB_REPO }}" \
+            --scanners vuln \
+            --pkg-types os,library \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --format sarif \
+            --output /out/trivy-backend.sarif \
+            --exit-code 1 \
+            localhub-backend:latest
 
       - name: Scan frontend Docker image (Nginx OS & assets)
-        if: ${{ !cancelled() }}
-        uses: aquasecurity/trivy-action@v0.36.0
+        if: ${{ !cancelled() && steps.prep_trivy.outcome == 'success' && steps.load_images.outcome == 'success' }}
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ github.workspace }}:/out" \
+            -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+            "${{ env.TRIVY_IMAGE }}" image \
+            --no-progress \
+            --cache-dir /root/.cache/trivy \
+            --db-repository "${{ env.TRIVY_DB_REPO }}" \
+            --scanners vuln \
+            --pkg-types os,library \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --format sarif \
+            --output /out/trivy-frontend.sarif \
+            --exit-code 1 \
+            localhub-frontend:latest
+
+      - name: Save Trivy DB cache (best-effort)
+        if: always() && steps.db_update.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
         with:
-          scan-type: 'image'
-          image-ref: 'localhub-frontend:latest'
-          scanners: 'vuln'
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-          ignore-unfixed: true
-          format: 'sarif'
-          output: 'trivy-frontend.sarif'
-          exit-code: '1'
+          path: ${{ runner.temp }}/trivy-cache
+          key: trivy-db-${{ runner.os }}-${{ github.run_id }}
 
       - name: Summarize Trivy SARIF findings in workflow log
         if: always()

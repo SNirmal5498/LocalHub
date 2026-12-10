@@ -21,8 +21,8 @@ LocalHub uses a multi-stage [`Dockerfile`](../Dockerfile) and [`docker-compose.y
 
 | Service / Stage | Base Image | Responsibility | Network Exposure |
 | --- | --- | --- | --- |
-| **`frontend`** (`target: frontend`) | `nginx:1.27-alpine` | Serves compiled React + TypeScript + Vite static SPA (`dist/`), SPA route fallback (`try_files`), SSE stream proxy, and reverse proxy for `/api/*` to `http://backend:3000`. | Exposes host port `${FRONTEND_PORT:-8080}:80` |
-| **`backend`** (`target: backend`) | `node:22-alpine` | Runs compiled Express + TypeScript production server (`node dist-server/server.js`) as unprivileged `node` user (`npm ci --omit=dev`). | **Internal only** (`expose: ["3000"]` on `localhub_internal` bridge network) |
+| **`frontend`** (`target: frontend`) | `nginx:1.30-alpine-slim` | Serves compiled React + TypeScript + Vite static SPA (`dist/`), SPA route fallback (`try_files`), SSE stream proxy, and reverse proxy for `/api/*` to `http://backend:3000`. | Exposes host port `${FRONTEND_PORT:-8080}:80` |
+| **`backend`** (`target: backend`) | `node:22-alpine` | Runs compiled Express + TypeScript production server (`node dist-server/server.js`) as unprivileged `node` user (`npm ci --omit=dev`; removes build-time `npm`/`corepack`/`yarn` CLIs). | **Internal only** (`expose: ["3000"]` on `localhub_internal` bridge network) |
 | **`runner`** *(default standalone target)* | `node:22-alpine` | Monolithic single-container image serving both `dist/` and `dist-server/` for single-service PaaS hosts (`docker build .`). | `EXPOSE 3000` |
 
 ### Key Design Properties
