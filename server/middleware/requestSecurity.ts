@@ -1,7 +1,81 @@
 import { NextFunction, Request, Response } from 'express';
 
-const SENSITIVE_KEY_RE =
-  /(password|confirmPassword|newPassword|token|refreshToken|accessToken|secret|apiKey|authorization|signature|razorpay_signature|storageData|dataUrl|cvv|cardNumber)/i;
+const SENSITIVE_LOG_EXACT_OR_SUFFIX = [
+  'password',
+  'confirmpassword',
+  'newpassword',
+  'currentpassword',
+  'passwordhash',
+  'token',
+  'refreshtoken',
+  'accesstoken',
+  'idtoken',
+  'jwt',
+  'secret',
+  'webhooksecret',
+  'apikey',
+  'api_key',
+  'authorization',
+  'cookie',
+  'cookies',
+  'setcookie',
+  'xauthtoken',
+  'signature',
+  'razorpay_signature',
+  'privatekey',
+  'encryptionkey',
+  'backupencryptionkey',
+  'mongouri',
+  'mongodb_uri',
+  'connectionstring',
+  'dsn',
+  'sentrydsn',
+  'smtppass',
+  'authtoken',
+  'cvv',
+  'cardnumber',
+  'pan',
+  'aadhaar',
+  'otp',
+  'pin',
+  'rawbody',
+  'storagedata',
+  'dataurl',
+  'linkedaccountid',
+  'alertwebhookurl',
+  'metricsauthtoken',
+];
+
+const NON_SENSITIVE_KEY_ALLOWLIST = new Set([
+  'tokenversion',
+  'payoutproviderconfigured',
+  'uptimeseconds',
+  'totaltokens',
+  'maxtokens',
+]);
+
+function isSensitiveLogKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9_]/g, '');
+  if (!normalized || NON_SENSITIVE_KEY_ALLOWLIST.has(normalized)) return false;
+  return SENSITIVE_LOG_EXACT_OR_SUFFIX.some(
+    (pat) => normalized === pat || normalized.endsWith(pat)
+  );
+}
+
+/**
+ * Redacts credentials, JWTs, auth schemes, DB URIs, and query secrets from strings cleanly.
+ */
+export function redactSensitiveString(raw: string): string {
+  return raw
+    .replace(/(mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqps?|https?):\/\/[^/\s:@]+:[^@\s]+@/gi, '$1://***:***@')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+    .replace(
+      /([?&](?:token|access_token|refresh_token|password|secret|api_key|apikey|signature|auth|key)=)([^&\s#]+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(/\b(Cookie|Set-Cookie):\s*[^\r\n]+/gi, '$1: [REDACTED]');
+}
 
 const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -73,14 +147,26 @@ export function noSqlInjectionGuard(req: Request, res: Response, next: NextFunct
  * Deeply redacts credentials, JWTs, secrets, and private attachments before writing logs.
  */
 export function redactSensitiveForLog(value: unknown, depth = 0): unknown {
-  if (depth > 6 || value === null || value === undefined) return value;
+  if (depth > 6) return '[TRUNCATED]';
+  if (value === null || value === undefined) return value;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string') return redactSensitiveString(value);
+  if (value instanceof Error) {
+    return {
+      name: value.name,
+      message: redactSensitiveString(value.message || 'Error'),
+      ...(typeof (value as any).code === 'string' || typeof (value as any).code === 'number'
+        ? { code: (value as any).code }
+        : {}),
+    };
+  }
   if (typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     return value.slice(0, 20).map(item => redactSensitiveForLog(item, depth + 1));
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_KEY_RE.test(k)) {
+    if (isSensitiveLogKey(k)) {
       out[k] = '[REDACTED]';
     } else {
       out[k] = redactSensitiveForLog(v, depth + 1);

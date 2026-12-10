@@ -5,6 +5,8 @@ dist-server/
 coverage/
 playwright-report/
 test-results/
+*.sarif
+.scannerwork/
 .DS_Store
 *.log
 .env*
@@ -20,5 +22,6 @@ id_ed25519*
 *credentials*.json
 *service-account*.json
 backups/
+logs/
 *.lhbak.enc
 *.archive.gz

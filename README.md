@@ -60,14 +60,19 @@ LocalHub separates configuration across **Development** (`NODE_ENV=development`)
 4. **CORS & Reverse Proxy Guidelines**:
    - Configure `CORS_ORIGINS` (e.g. `https://app.example.com,https://admin.example.com`), `CLIENT_URL`, and `APP_BASE_URL` for production browser origins. Wildcards (`*`) are blocked cleanly by startup validation.
    - Express manages all `Access-Control-Allow-*` and `Access-Control-Expose-Headers` (`Content-Disposition`, `X-Document-Number`, `X-Correlation-Id`) via [`server/middleware/cors.ts`](server/middleware/cors.ts). When deploying behind Nginx, Cloudflare, or Render, forward `Origin`, `Host`, `X-Real-IP`, `X-Forwarded-For`, and `X-Forwarded-Proto`, and **do not** configure duplicate `Access-Control-Allow-*` headers at the proxy layer.
-5. **Build & launch**:
+5. **Build & launch (Deployment & HTTPS)**:
    ```bash
+   npm run security:secrets
    npm run lint
+   npm run typecheck
    npm run build
-   NODE_ENV=production npm start
+   NODE_ENV=production npm run start:prod
    ```
-   (On Windows PowerShell: `$env:NODE_ENV="production"; npm start`, or `npx tsx server.ts --production`.)
-6. **Database Backups & Disaster Recovery**:
+   (On Windows PowerShell: `$env:NODE_ENV="production"; npm run start:prod`.)
+   - Configure `FORCE_HTTPS="auto"` (or `"true"`), `HSTS_ENABLED="true"`, and `TRUST_PROXY="1"` for reverse-proxy TLS termination. See [`docs/DEPLOYMENT_AND_HTTPS.md`](docs/DEPLOYMENT_AND_HTTPS.md), [`Dockerfile`](Dockerfile), and [`deploy/nginx.conf.example`](deploy/nginx.conf.example).
+6. **Monitoring, Structured Logging & Alerting**:
+   - Structured JSON logging (`INFO`/`WARN`/`ERROR`/`DEBUG`) with correlation IDs, credential/JWT redaction, liveness/readiness probes (`/api/health`, `/api/health/live`, `/api/health/ready`), protected Prometheus metrics (`/api/metrics`), optional Sentry/webhook alerts, and React `ErrorBoundary` capture are documented in [`docs/MONITORING_AND_LOGGING.md`](docs/MONITORING_AND_LOGGING.md).
+7. **Database Backups & Disaster Recovery**:
    - Production deployments should enable **MongoDB Atlas Automated Cloud Backups & Point-in-Time Recovery (PITR)** on `M10+` clusters (`MONGO_URI`), or schedule LocalHub's encrypted logical backup CLI (`npm run backup:create` / `npm run backup:verify` / `npm run backup:restore`) using AES-256-GCM + BSON EJSON (`BACKUP_ENCRYPTION_KEY`) synced off-site.
    - See the complete runbook, RPO/RTO targets, encryption safeguards, and restore playbooks in [`docs/BACKUP_AND_RECOVERY.md`](docs/BACKUP_AND_RECOVERY.md).
 

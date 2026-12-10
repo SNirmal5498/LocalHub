@@ -46,6 +46,7 @@ function buildDefaultImpls(): Record<string, (...args: any[]) => any> {
     getMe: async () => ({ success: false, message: 'Not authenticated' }),
     login: async () => ({ success: false, message: 'Invalid credentials' }),
     register: async () => ({ success: true, data: {} }),
+    acceptPolicies: async () => ({ success: true, data: {} }),
     logout: async () => ({ success: true }),
     getNotifications: async () => ({ success: true, data: { notifications: [], unreadCount: 0 } }),
     getAuthTokenForStream: () => null,

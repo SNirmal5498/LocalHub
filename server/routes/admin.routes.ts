@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { User, Business, Product, Order, Review, AuditLog, PlatformSetting, RefreshToken } from '../db/db.js';
+import { getMonitoringSummarySnapshot, getReadinessReport } from '../services/monitoring.service.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
 import { isPrivilegedRole, isSuperAdminRole } from '../middleware/rbac.js';
 import {
@@ -4936,6 +4937,28 @@ router.delete('/audit-logs/:id', (req: AuthRequest, res: Response) => {
     code: 'IMMUTABLE_AUDIT_LOG',
     message: 'Audit log records are strictly append-only and cannot be deleted.',
   });
+});
+
+router.get('/monitoring/summary', async (req: AuthRequest, res: Response) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const [readiness, summary] = await Promise.all([
+      getReadinessReport(),
+      Promise.resolve(getMonitoringSummarySnapshot()),
+    ]);
+    return res.json({
+      success: true,
+      data: {
+        readiness,
+        ...summary,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to load monitoring summary.',
+    });
+  }
 });
 
 // Admin Financial Commission & Settlement Governance

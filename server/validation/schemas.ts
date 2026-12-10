@@ -23,8 +23,21 @@ export const registerBodySchema = s.object(
     role: s.string({ min: 0, max: 40, allowEmpty: true, label: 'Role' }).nullable().optional(),
     profileImage: s.string({ min: 0, max: 6_000_000, trim: false, allowEmpty: true, label: 'Profile image' }).optional(),
     referralCode: s.string({ min: 0, max: 40, allowEmpty: true, label: 'Referral code' }).optional(),
+    acceptedPolicies: s.boolean({ label: 'Policy acceptance' }).optional(),
+    acceptedTermsVersion: s.string({ min: 0, max: 64, allowEmpty: true, label: 'Terms version' }).optional(),
+    acceptedPrivacyVersion: s.string({ min: 0, max: 64, allowEmpty: true, label: 'Privacy version' }).optional(),
   },
   { unknownKeys: 'reject', label: 'Registration payload' }
+);
+
+export const acceptPoliciesBodySchema = s.object(
+  {
+    acceptedTerms: s.boolean({ label: 'Terms acceptance' }),
+    acceptedPrivacy: s.boolean({ label: 'Privacy Policy acceptance' }),
+    termsVersion: s.string({ min: 0, max: 64, allowEmpty: true, label: 'Terms version' }).optional(),
+    privacyVersion: s.string({ min: 0, max: 64, allowEmpty: true, label: 'Privacy version' }).optional(),
+  },
+  { unknownKeys: 'reject', label: 'Policy consent payload' }
 );
 
 export const refreshBodySchema = s.object(
@@ -164,6 +177,7 @@ export const paymentAttemptOutcomeBodySchema = s.object(
 
 export const paymentMockCompleteBodySchema = s.object(
   {
+    providerOrderId: s.string({ max: 160, allowEmpty: true, label: 'Provider order ID' }).optional(),
     outcome: s.enum(['successful', 'failed', 'cancelled', 'expired'], 'Mock outcome').optional(),
     method: s.string({ max: 30, allowEmpty: true, label: 'Payment method' }).optional(),
     reason: s.string({ max: 400, allowEmpty: true, label: 'Reason' }).optional(),

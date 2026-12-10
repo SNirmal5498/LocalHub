@@ -45,12 +45,17 @@ import {
 } from '../middleware/rateLimit.js';
 import { validateRequest } from '../middleware/validateRequest.js';
 import {
+  acceptPoliciesBodySchema,
   forgotPasswordBodySchema,
   loginBodySchema,
   refreshBodySchema,
   registerBodySchema,
   resetPasswordBodySchema,
 } from '../validation/schemas.js';
+import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+} from '../config/legal.js';
 
 const router = Router();
 
@@ -243,7 +248,26 @@ router.post('/register', authRegisterLimiter, validateRequest({ body: registerBo
       });
     }
 
-    const { name, email, phone, password, role, profileImage, referralCode } = req.body || {};
+    const {
+      name,
+      email,
+      phone,
+      password,
+      role,
+      profileImage,
+      referralCode,
+      acceptedPolicies,
+      acceptedTermsVersion,
+      acceptedPrivacyVersion,
+    } = req.body || {};
+
+    if (acceptedPolicies === false) {
+      return res.status(400).json({
+        success: false,
+        code: 'POLICIES_NOT_ACCEPTED',
+        message: 'You must accept the Terms & Conditions and Privacy Policy to create an account.',
+      });
+    }
 
     if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
       return res.status(400).json({
@@ -362,6 +386,23 @@ router.post('/register', authRegisterLimiter, validateRequest({ body: registerBo
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
+    const legalConsent =
+      acceptedPolicies === true
+        ? {
+            termsAccepted: true,
+            termsVersion:
+              typeof acceptedTermsVersion === 'string' && acceptedTermsVersion.trim()
+                ? acceptedTermsVersion.trim().slice(0, 64)
+                : CURRENT_TERMS_VERSION,
+            privacyAccepted: true,
+            privacyVersion:
+              typeof acceptedPrivacyVersion === 'string' && acceptedPrivacyVersion.trim()
+                ? acceptedPrivacyVersion.trim().slice(0, 64)
+                : CURRENT_PRIVACY_VERSION,
+            acceptedAt: new Date(),
+          }
+        : undefined;
+
     const user = await User.create({
       name: name.trim(),
       email: cleanEmail,
@@ -372,6 +413,7 @@ router.post('/register', authRegisterLimiter, validateRequest({ body: registerBo
       lastLoginAt: new Date(),
       profileImage: sanitizedRegisterProfileImage,
       favorites: [],
+      ...(legalConsent ? { legalConsent } : {}),
     });
 
     const now = new Date();
@@ -841,6 +883,62 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res: Response) => 
     return res.status(500).json({ success: false, message: error.message });
   }
 });
+
+// Explicit Policy Consent Confirmation for Logged-In Users
+router.post(
+  '/accept-policies',
+  authenticateToken,
+  validateRequest({ body: acceptPoliciesBodySchema }),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const { acceptedTerms, acceptedPrivacy, termsVersion, privacyVersion } = req.body || {};
+      if (acceptedTerms !== true || acceptedPrivacy !== true) {
+        return res.status(400).json({
+          success: false,
+          code: 'POLICIES_NOT_ACCEPTED',
+          message: 'Both Terms & Conditions and Privacy Policy must be explicitly accepted.',
+        });
+      }
+
+      const updatedUser = await User.findByIdAndUpdate(
+        req.user!._id,
+        {
+          $set: {
+            legalConsent: {
+              termsAccepted: true,
+              termsVersion:
+                typeof termsVersion === 'string' && termsVersion.trim()
+                  ? termsVersion.trim().slice(0, 64)
+                  : CURRENT_TERMS_VERSION,
+              privacyAccepted: true,
+              privacyVersion:
+                typeof privacyVersion === 'string' && privacyVersion.trim()
+                  ? privacyVersion.trim().slice(0, 64)
+                  : CURRENT_PRIVACY_VERSION,
+              acceptedAt: new Date(),
+            },
+          },
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!updatedUser) {
+        return res.status(404).json({ success: false, message: 'User not found.' });
+      }
+
+      return res.json({
+        success: true,
+        message: 'Policy consent preferences recorded.',
+        data: await buildAuthUserPayload(updatedUser),
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        message: error?.message || 'Unable to record policy consent.',
+      });
+    }
+  }
+);
 
 // Alias: Get Profile
 router.get('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {

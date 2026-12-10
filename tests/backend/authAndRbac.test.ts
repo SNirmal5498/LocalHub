@@ -248,4 +248,58 @@ describe('Backend Auth, JWT Verification, RBAC & Validation', () => {
       expect(malformedJsonRes.body.success).toBe(false);
     });
   });
+
+  describe('Legal Policy Consent Recording', () => {
+    it('rejects explicit acceptedPolicies=false, records versions/timestamps on true, and preserves non-accepted state for existing users', async () => {
+      const declinedRes = await request(app)
+        .post('/api/auth/register')
+        .send({
+          name: 'Declining User',
+          email: 'declined.consent@example.com',
+          password: 'Password123!',
+          acceptedPolicies: false,
+        });
+      expect(declinedRes.status).toBe(400);
+      expect(declinedRes.body.code).toBe('POLICIES_NOT_ACCEPTED');
+
+      const acceptedRes = await request(app)
+        .post('/api/auth/register')
+        .send({
+          name: 'Consented User',
+          email: 'consented.user@example.com',
+          password: 'Password123!',
+          acceptedPolicies: true,
+          acceptedTermsVersion: '2026-12-10-v1',
+          acceptedPrivacyVersion: '2026-12-10-v1',
+        });
+      expect(acceptedRes.status).toBe(201);
+      expect(acceptedRes.body.data.user.legalConsent.termsAccepted).toBe(true);
+      expect(acceptedRes.body.data.user.legalConsent.privacyAccepted).toBe(true);
+      expect(acceptedRes.body.data.user.legalConsent.termsVersion).toBe('2026-12-10-v1');
+      expect(acceptedRes.body.data.user.legalConsent.acceptedAt).toBeTruthy();
+
+      // Existing user without consent must NOT be auto-marked as accepted
+      const { token: legacyToken } = await createTestUser({ email: 'legacy.policy@example.com' });
+      const meBefore = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${legacyToken}`);
+      expect(meBefore.status).toBe(200);
+      expect(meBefore.body.data.legalConsent?.termsAccepted).toBeFalsy();
+
+      const partialAccept = await request(app)
+        .post('/api/auth/accept-policies')
+        .set('Authorization', `Bearer ${legacyToken}`)
+        .send({ acceptedTerms: true, acceptedPrivacy: false });
+      expect(partialAccept.status).toBe(400);
+
+      const confirmAccept = await request(app)
+        .post('/api/auth/accept-policies')
+        .set('Authorization', `Bearer ${legacyToken}`)
+        .send({ acceptedTerms: true, acceptedPrivacy: true });
+      expect(confirmAccept.status).toBe(200);
+      expect(confirmAccept.body.data.legalConsent.termsAccepted).toBe(true);
+      expect(confirmAccept.body.data.legalConsent.privacyAccepted).toBe(true);
+      expect(confirmAccept.body.data.legalConsent.acceptedAt).toBeTruthy();
+    });
+  });
 });

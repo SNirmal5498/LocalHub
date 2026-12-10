@@ -1,0 +1,58 @@
+# Dependencies & build outputs
+node_modules
+dist
+dist-server
+build
+
+# Environment files & credentials (NEVER bake secrets into images)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa*
+id_ed25519*
+.npmrc
+*credentials*.json
+*service-account*.json
+
+# Version control, CI, hooks & editor state
+.git
+.gitignore
+.gitattributes
+.githooks
+.github
+.vscode
+.idea
+bun.lock
+
+# Runtime data, logs & local backups
+backups
+logs
+*.lhbak.enc
+*.archive.gz
+*.log
+npm-debug.log*
+
+# Tests, coverage, linting, scanners & documentation (not needed in production containers)
+tests
+server/tests
+coverage
+test-results
+playwright-report
+blob-report
+playwright.config.ts
+vitest.config.ts
+eslint.config.js
+sonar-project.properties
+*.sarif
+test_*.ts
+docs
+README.md
+
+# OS artifacts
+.DS_Store
+Thumbs.db

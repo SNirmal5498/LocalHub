@@ -92,6 +92,7 @@ test.describe('Customer End-to-End Journey', () => {
     await page.locator('#reg-phone').fill('+919876501122');
     await page.locator('#reg-password').fill(customerPass);
     await page.locator('input[name="confirmPassword"]').fill(customerPass);
+    await page.locator('#reg-accept-policies').check();
     await page.getByRole('button', { name: /Create Account|Create Customer Account/i }).click();
 
     await expect(page).toHaveURL(/\/customer\/orders|\/businesses/);
@@ -168,13 +169,13 @@ test.describe('Customer End-to-End Journey', () => {
     await expect(page.getByText('Butter Croissant Box')).toHaveCount(0);
 
     // Apply store coupon BAKERY10 on Cart page (2 x 280 = 560, 10% = 56 discount -> 504)
-    const couponField = page.getByPlaceholder(/Enter coupon code/i);
+    const couponField = page.getByPlaceholder(/Coupon code/i);
     await couponField.fill('BAKERY10');
     await page.getByRole('button', { name: /^Apply$/i }).click();
     await expect(page.getByText(/BAKERY10/i).first()).toBeVisible();
 
     // 6. Proceed to Checkout & complete mock online payment
-    await page.getByRole('link', { name: /Proceed to Checkout/i }).click();
+    await page.getByRole('button', { name: /Proceed to Checkout/i }).click();
     await expect(page).toHaveURL(/\/checkout/);
 
     const phoneInput = page.locator('input[type="tel"]');
@@ -200,10 +201,10 @@ test.describe('Customer End-to-End Journey', () => {
 
     // 7. View order history and order details
     await page.goto('/customer/orders');
-    await expect(page.getByText('Sunrise Sourdough Co').first()).toBeVisible();
-    await page.getByRole('link', { name: /View Details|Order Details|View Order/i }).first().click();
+    await expect(page.getByRole('heading', { name: 'Sunrise Sourdough Co' }).first()).toBeVisible();
+    await page.getByRole('link', { name: /Track Order|View Details|Order Details|View Order/i }).first().click();
     await expect(page).toHaveURL(new RegExp(`/customer/orders/${placedOrderId}`));
-    await expect(page.getByText('Country Herb Sourdough').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Country Herb Sourdough' }).first()).toBeVisible();
 
     // 8. Mark order Completed (simulating completed fulfillment) and submit a product review via UI
     await Order.findByIdAndUpdate(placedOrderId, {
@@ -211,7 +212,7 @@ test.describe('Customer End-to-End Journey', () => {
     });
 
     await page.goto(`/products/${sourdough._id}`);
-    await page.getByRole('button', { name: /Write a Review/i }).click();
+    await page.getByRole('button', { name: /Write Product Review|Write Store Review|Write a Review/i }).click();
     await page.getByPlaceholder(/Summarize what stood out/i).fill('Crusty and warm');
     await page
       .getByPlaceholder(/Share quality, fit\/size|What did you order/i)
@@ -224,7 +225,7 @@ test.describe('Customer End-to-End Journey', () => {
 
     // 9. Verify & remove saved store in /customer/favorites
     await page.goto('/customer/favorites');
-    await expect(page.getByText('Sunrise Sourdough Co').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sunrise Sourdough Co' }).first()).toBeVisible();
     await captureMilestoneScreenshot(page, '03-customer-favorites');
     await page.getByRole('button', { name: /Remove/i }).first().click();
     await expect(page.getByText(/No saved stores yet/i)).toBeVisible();

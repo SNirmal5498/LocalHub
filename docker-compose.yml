@@ -1,0 +1,78 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.docker
+        required: false
+    environment:
+      NODE_ENV: ${DOCKER_NODE_ENV:-production}
+      PORT: 3000
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      FORCE_HTTPS: ${FORCE_HTTPS:-auto}
+      CLIENT_URL: ${DOCKER_CLIENT_URL:-${CLIENT_URL:-http://localhost:${FRONTEND_PORT:-8080}}}
+      APP_BASE_URL: ${DOCKER_APP_BASE_URL:-${APP_BASE_URL:-http://localhost:${FRONTEND_PORT:-8080}}}
+      CORS_ORIGINS: ${DOCKER_CORS_ORIGINS:-${CORS_ORIGINS:-http://localhost:${FRONTEND_PORT:-8080},http://127.0.0.1:${FRONTEND_PORT:-8080}}}
+      LOG_DIR: /app/logs
+      BACKUP_DIR: /app/backups
+    # Internal service port only — API traffic enters through the frontend Nginx proxy
+    expose:
+      - "3000"
+    # Enables optional connectivity to host-local MongoDB via MONGO_URI=mongodb://host.docker.internal:27017/localhub;
+    # switch to MongoDB Atlas anytime by updating MONGO_URI to mongodb+srv://... with zero code changes.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - localhub_logs:/app/logs
+      - localhub_backups:/app/backups
+    networks:
+      - localhub_internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    networks:
+      - localhub_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  localhub_internal:
+    driver: bridge
+
+# Persistent volumes strictly for optional file logs & encrypted backup archives (no database container/volume)
+volumes:
+  localhub_logs:
+  localhub_backups:

@@ -207,37 +207,53 @@ export const MapViewer: React.FC<MapViewerProps> = ({
     activeBusinesses.forEach(biz => {
       const marker = L.marker([biz.activeLat, biz.activeLng], { icon: customIcon }).addTo(map);
 
-      const popupContent = `
-        <div style="font-family: system-ui, sans-serif; min-width: 190px; padding: 4px;">
-          <div style="font-weight: 700; font-size: 14px; margin-bottom: 2px; color: #171717;">
-            ${biz.name}
-          </div>
-          <div style="font-size: 12px; color: #737373; margin-bottom: 6px;">
-            ${biz.category} · ★ ${biz.rating || 5.0} (${biz.reviewCount || 0})
-          </div>
-          <div style="font-size: 11px; color: #525252; margin-bottom: 8px;">
-            📍 ${biz.address}, ${biz.city}${biz.state ? `, ${biz.state}` : ''}
-          </div>
-          <div style="display: flex; gap: 6px;">
-            <a href="/store/${biz.slug}" style="
-              flex: 1;
-              display: block;
-              text-align: center;
-              padding: 5px 8px;
-              background: #0f172a;
-              color: #ffffff;
-              text-decoration: none;
-              border-radius: 6px;
-              font-size: 11px;
-              font-weight: 600;
-            ">
-              Storefront
-            </a>
-          </div>
-        </div>
-      `;
+      // Construct popup with DOM textContent so untrusted merchant fields cannot inject HTML/XSS
+      const popupRoot = document.createElement('div');
+      popupRoot.style.fontFamily = 'system-ui, sans-serif';
+      popupRoot.style.minWidth = '190px';
+      popupRoot.style.padding = '4px';
 
-      marker.bindPopup(popupContent);
+      const titleEl = document.createElement('div');
+      titleEl.style.fontWeight = '700';
+      titleEl.style.fontSize = '14px';
+      titleEl.style.marginBottom = '2px';
+      titleEl.style.color = '#171717';
+      titleEl.textContent = biz.name || 'Local Store';
+
+      const metaEl = document.createElement('div');
+      metaEl.style.fontSize = '12px';
+      metaEl.style.color = '#737373';
+      metaEl.style.marginBottom = '6px';
+      metaEl.textContent = `${biz.category || 'Local'} · ★ ${biz.rating || 5.0} (${biz.reviewCount || 0})`;
+
+      const addrEl = document.createElement('div');
+      addrEl.style.fontSize = '11px';
+      addrEl.style.color = '#525252';
+      addrEl.style.marginBottom = '8px';
+      addrEl.textContent = `📍 ${biz.address || ''}, ${biz.city || ''}${biz.state ? `, ${biz.state}` : ''}`;
+
+      const linkRow = document.createElement('div');
+      linkRow.style.display = 'flex';
+      linkRow.style.gap = '6px';
+
+      const linkEl = document.createElement('a');
+      linkEl.href = `/store/${encodeURIComponent(biz.slug || '')}`;
+      linkEl.style.flex = '1';
+      linkEl.style.display = 'block';
+      linkEl.style.textAlign = 'center';
+      linkEl.style.padding = '5px 8px';
+      linkEl.style.background = '#0f172a';
+      linkEl.style.color = '#ffffff';
+      linkEl.style.textDecoration = 'none';
+      linkEl.style.borderRadius = '6px';
+      linkEl.style.fontSize = '11px';
+      linkEl.style.fontWeight = '600';
+      linkEl.textContent = 'Storefront';
+
+      linkRow.appendChild(linkEl);
+      popupRoot.append(titleEl, metaEl, addrEl, linkRow);
+
+      marker.bindPopup(popupRoot);
       bounds.extend([biz.activeLat, biz.activeLng]);
 
       if (onSelectBusiness) {
@@ -249,11 +265,14 @@ export const MapViewer: React.FC<MapViewerProps> = ({
       map.fitBounds(bounds, { padding: [40, 40] });
     }
 
-    setTimeout(() => {
-      map.invalidateSize();
+    const resizeTimer = window.setTimeout(() => {
+      if (mapInstanceRef.current === map) {
+        map.invalidateSize();
+      }
     }, 200);
 
     return () => {
+      window.clearTimeout(resizeTimer);
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;

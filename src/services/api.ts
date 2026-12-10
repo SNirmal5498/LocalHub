@@ -411,6 +411,12 @@ export const api = {
   resetPassword: (body: { token: string; password: string; confirmPassword?: string }) =>
     apiRequest('/auth/reset-password', { method: 'POST', body: JSON.stringify(body) }),
   getMe: () => apiRequest('/auth/me'),
+  acceptPolicies: (body: {
+    acceptedTerms: boolean;
+    acceptedPrivacy: boolean;
+    termsVersion?: string;
+    privacyVersion?: string;
+  }) => apiRequest('/auth/accept-policies', { method: 'POST', body: JSON.stringify(body) }),
   getProfile: () => apiRequest('/auth/profile'),
   updateProfile: (body: any) => apiRequest('/auth/profile', { method: 'PUT', body: JSON.stringify(body) }),
   getAddresses: () => apiRequest('/auth/addresses'),

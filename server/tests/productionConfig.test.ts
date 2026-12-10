@@ -14,8 +14,12 @@ import {
   getAccessTokenExpiry,
   getAllowedCorsOrigins,
   getAppEnvironment,
+  getForceHttpsMode,
   getOrderedEnvFilesForMode,
+  getSecureCookieOptions,
   getTrustProxySetting,
+  isHstsEnabled,
+  isRequestHttps,
   loadEnvironmentFiles,
   redactConnectionUri,
   validateRuntimeEnvironment,
@@ -154,6 +158,40 @@ async function runProductionConfigTests() {
       () => validateRuntimeEnvironment({ ...validProdEnv, PORT: '99999' }),
       /PORT must be an integer/
     );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, TRUST_PROXY: '-1' }),
+      /TRUST_PROXY/
+    );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, FORCE_HTTPS: 'sometimes' }),
+      /FORCE_HTTPS/
+    );
+    assert.throws(
+      () => validateRuntimeEnvironment({ ...validProdEnv, HSTS_ENABLED: 'maybe' }),
+      /HSTS_ENABLED/
+    );
+
+    // HTTPS / proxy / cookie option helpers
+    assert.equal(getForceHttpsMode(validProdEnv), 'auto');
+    assert.equal(isHstsEnabled(validProdEnv), true);
+    assert.equal(
+      isRequestHttps({ headers: { 'x-forwarded-proto': 'https, http' } }, true),
+      true
+    );
+    assert.equal(
+      isRequestHttps({ headers: { 'x-forwarded-proto': 'https' } }, false),
+      false,
+      'X-Forwarded-Proto must never be trusted when trust proxy is disabled'
+    );
+    const prodCookieOpts = getSecureCookieOptions(
+      { headers: { 'x-forwarded-proto': 'https' } },
+      true,
+      { sameSite: 'lax' },
+      validProdEnv
+    );
+    assert.equal(prodCookieOpts.httpOnly, true);
+    assert.equal(prodCookieOpts.secure, true);
+    assert.equal(prodCookieOpts.sameSite, 'lax');
 
     // Partial Cloudinary error lists ONLY variable names, NEVER values!
     let cloudErrMsg = '';
@@ -305,6 +343,79 @@ async function runProductionConfigTests() {
     assert.equal(errJson.stack, undefined);
     assert.equal(JSON.stringify(errJson).includes('INTERNAL_DB_SENSITIVE_DETAIL'), false);
 
+    // HTTPS headers under X-Forwarded-Proto: https (TRUST_PROXY defaults to 1 in production)
+    const httpsHeadersRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { 'X-Forwarded-Proto': 'https' },
+    });
+    assert.equal(httpsHeadersRes.status, 200);
+    assert.equal(
+      httpsHeadersRes.headers.get('strict-transport-security'),
+      'max-age=31536000; includeSubDomains'
+    );
+    assert.equal(
+      httpsHeadersRes.headers.get('content-security-policy'),
+      'upgrade-insecure-requests'
+    );
+    assert.equal(
+      httpsHeadersRes.headers.get('cross-origin-opener-policy'),
+      'same-origin-allow-popups'
+    );
+
+    const httpGetRaw = (
+      port: number,
+      urlPath: string,
+      headers: Record<string, string>
+    ): Promise<{ status: number; headers: http.IncomingHttpHeaders }> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port, path: urlPath, method: 'GET', headers },
+          (res) => {
+            res.resume();
+            resolve({ status: res.statusCode || 0, headers: res.headers });
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    // FORCE_HTTPS=auto behind reverse proxy redirects non-health HTTP requests while sparing /api/health
+    const proxyHttpRes = await httpGetRaw(addr.port, '/api/platform/public-settings', {
+      Host: 'shop.example.com',
+      'X-Forwarded-Proto': 'http',
+    });
+    assert.equal(proxyHttpRes.status, 301);
+    assert.equal(
+      proxyHttpRes.headers.location,
+      'https://shop.example.com/api/platform/public-settings'
+    );
+
+    const proxyHealthRes = await httpGetRaw(addr.port, '/api/health', {
+      Host: 'shop.example.com',
+      'X-Forwarded-Proto': 'http',
+    });
+    assert.equal(proxyHealthRes.status, 200);
+
+    // FORCE_HTTPS=true redirects all non-health insecure requests
+    process.env.FORCE_HTTPS = 'true';
+    const strictHttpsApp = createServerApp();
+    let strictServer: http.Server | null = null;
+    try {
+      await new Promise<void>((resolve) => {
+        strictServer = strictHttpsApp.listen(0, '127.0.0.1', () => resolve());
+      });
+      const strictAddr = strictServer!.address() as net.AddressInfo;
+      const strictRedirectRes = await httpGetRaw(strictAddr.port, '/orders', {
+        Host: 'shop.example.com',
+      });
+      assert.equal(strictRedirectRes.status, 301);
+      assert.equal(strictRedirectRes.headers.location, 'https://shop.example.com/orders');
+    } finally {
+      delete process.env.FORCE_HTTPS;
+      if (strictServer) {
+        await new Promise<void>((resolve) => strictServer!.close(() => resolve()));
+      }
+    }
+
     // 6. Real `server.ts` process startup in production mode (fail-fast + healthy boot + SPA serving)
     const tsxCliPath = path.resolve(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
@@ -388,6 +499,17 @@ async function runProductionConfigTests() {
       assert.equal(spaRes.status, 200);
       const html = await spaRes.text();
       assert.match(html, /LocalHub/i);
+
+      // Nested SPA route fallback must return index.html on refresh, while unknown /api/* returns 404 JSON
+      const nestedSpaRes = await fetch(`${prodBase}/businesses/sample-local-store`);
+      assert.equal(nestedSpaRes.status, 200);
+      const nestedHtml = await nestedSpaRes.text();
+      assert.match(nestedHtml, /LocalHub/i);
+
+      const missingApiRes = await fetch(`${prodBase}/api/definitely-not-a-route`);
+      assert.equal(missingApiRes.status, 404);
+      const missingApiJson = await missingApiRes.json();
+      assert.equal(missingApiJson.success, false);
     }
 
     console.log('ALL PRODUCTION ENVIRONMENT CONFIGURATION TESTS PASSED!');

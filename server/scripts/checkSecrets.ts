@@ -15,6 +15,7 @@ const SKIP_DIRS_PREFIXES = [
   'dist-server/',
   'coverage/',
   'backups/',
+  'logs/',
   '.git/',
 ];
 

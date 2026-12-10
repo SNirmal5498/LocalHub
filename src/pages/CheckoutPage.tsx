@@ -2243,6 +2243,27 @@ export const CheckoutPage: React.FC = () => {
               <ShieldCheck className="w-4 h-4 text-emerald-500" />
               <span>Direct local fulfillment · Instant merchant confirmation</span>
             </div>
+            <p className="text-[11px] text-neutral-500 text-center leading-relaxed">
+              By placing an order, you acknowledge our{' '}
+              <Link
+                to="/terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+              >
+                Terms & Conditions
+              </Link>{' '}
+              and{' '}
+              <Link
+                to="/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+              >
+                Privacy Policy
+              </Link>
+              .
+            </p>
           </div>
         </div>
       </form>

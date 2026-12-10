@@ -36,6 +36,8 @@ import { ForgotPasswordPage } from './pages/ForgotPasswordPage.js';
 import { ResetPasswordPage } from './pages/ResetPasswordPage.js';
 import { AboutPage } from './pages/AboutPage.js';
 import { ContactPage } from './pages/ContactPage.js';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage.js';
+import { TermsConditionsPage } from './pages/TermsConditionsPage.js';
 import { UnauthorizedPage } from './pages/UnauthorizedPage.js';
 import { NotFoundPage } from './pages/NotFoundPage.js';
 
@@ -476,6 +478,30 @@ export default function App() {
                           <ContactPage />
                         </PublicLayout>
                       }
+                    />
+                    <Route
+                      path="/privacy"
+                      element={
+                        <PublicLayout>
+                          <PrivacyPolicyPage />
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/privacy-policy"
+                      element={<Navigate to="/privacy" replace />}
+                    />
+                    <Route
+                      path="/terms"
+                      element={
+                        <PublicLayout>
+                          <TermsConditionsPage />
+                        </PublicLayout>
+                      }
+                    />
+                    <Route
+                      path="/terms-and-conditions"
+                      element={<Navigate to="/terms" replace />}
                     />
 
                     {/* Merchant Onboarding Application & Status (for authenticated Customers & Applicants) */}

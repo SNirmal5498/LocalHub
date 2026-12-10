@@ -7,6 +7,7 @@ import { AddressType, UserAddress } from '../types/index.js';
 import { AddressFormCard } from '../components/common/AddressFormCard.js';
 import { formatAddressLines } from '../utils/addressValidation.js';
 import { SecureImageUploader } from '../components/common/SecureImageUploader.js';
+import { PolicyConsentBanner } from '../components/common/PolicyConsentBanner.js';
 import {
   User,
   Phone,
@@ -319,6 +320,9 @@ export const CustomerProfilePage: React.FC = () => {
 
       {/* SMS & WhatsApp Notification Preferences & Explicit Opt-In Consent */}
       <MessagingPreferencesCard mode="customer" externalPhoneHint={phone} />
+
+      {/* Legal Policy Acceptance Status */}
+      <PolicyConsentBanner compact />
 
       {/* Saved Delivery Addresses Section */}
       <div className="rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 p-6 sm:p-8 space-y-5 shadow-sm">

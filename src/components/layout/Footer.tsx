@@ -133,6 +133,16 @@ export const Footer: React.FC = () => {
                 </Link>
               </li>
               <li>
+                <Link to="/privacy" className="hover:text-amber-500 transition-colors">
+                  Privacy Policy
+                </Link>
+              </li>
+              <li>
+                <Link to="/terms" className="hover:text-amber-500 transition-colors">
+                  Terms & Conditions
+                </Link>
+              </li>
+              <li>
                 <span className="flex items-center gap-1.5 text-neutral-500">
                   <MapPin className="w-3.5 h-3.5 text-amber-500" /> Global Commerce Network
                 </span>
@@ -166,8 +176,8 @@ export const Footer: React.FC = () => {
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> Platform Active
               </span>
             )}
-            <Link to="/about" className="hover:text-amber-500 transition-colors">Privacy</Link>
-            <Link to="/about" className="hover:text-amber-500 transition-colors">Terms</Link>
+            <Link to="/privacy" className="hover:text-amber-500 transition-colors">Privacy</Link>
+            <Link to="/terms" className="hover:text-amber-500 transition-colors">Terms</Link>
             <Link to="/contact" className="hover:text-amber-500 transition-colors">Security</Link>
           </div>
         </div>

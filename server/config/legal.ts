@@ -1,0 +1,3 @@
+export const CURRENT_TERMS_VERSION = '2026-12-10-v1';
+export const CURRENT_PRIVACY_VERSION = '2026-12-10-v1';
+export const LEGAL_POLICIES_EFFECTIVE_DATE = 'December 10, 2026';

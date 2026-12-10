@@ -118,10 +118,96 @@ export function getTrustProxySetting(env: NodeJS.ProcessEnv = process.env): bool
     if (explicit === 'true') return true;
     if (explicit === 'false') return false;
     const asNum = Number(explicit);
-    if (Number.isInteger(asNum) && asNum >= 0) return asNum;
+    if (!Number.isNaN(asNum) && Number.isFinite(asNum)) {
+      if (Number.isInteger(asNum) && asNum >= 0) return asNum;
+      throw new Error(
+        `[Environment Error] Invalid TRUST_PROXY="${env.TRUST_PROXY}". Numeric hop count must be a non-negative integer.`
+      );
+    }
     return explicit;
   }
   return isProductionEnv(env) ? 1 : false;
+}
+
+export type ForceHttpsMode = 'auto' | 'true' | 'false';
+
+export function getForceHttpsMode(env: NodeJS.ProcessEnv = process.env): ForceHttpsMode {
+  const raw = env.FORCE_HTTPS?.trim().toLowerCase();
+  if (!raw || raw === 'auto') return 'auto';
+  if (raw === 'true' || raw === '1' || raw === 'yes') return 'true';
+  if (raw === 'false' || raw === '0' || raw === 'no') return 'false';
+  throw new Error(
+    `[Environment Error] Invalid FORCE_HTTPS="${env.FORCE_HTTPS}". Must be "auto", "true", or "false".`
+  );
+}
+
+export function isHstsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.HSTS_ENABLED?.trim().toLowerCase();
+  if (!raw) return isProductionEnv(env);
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  throw new Error(
+    `[Environment Error] Invalid HSTS_ENABLED="${env.HSTS_ENABLED}". Must be "true" or "false".`
+  );
+}
+
+export interface ProxyAwareRequestLike {
+  secure?: boolean;
+  headers?: Record<string, string | string[] | undefined>;
+}
+
+/**
+ * Extracts the client-facing X-Forwarded-Proto scheme (first hop only) safely.
+ */
+export function getForwardedProtocol(
+  req: ProxyAwareRequestLike,
+  trustProxyEnabled: boolean
+): string | null {
+  if (!trustProxyEnabled || !req.headers) return null;
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const raw = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  return raw.split(',')[0].trim().toLowerCase();
+}
+
+/**
+ * Determines whether the client-facing connection used HTTPS.
+ * Ignores X-Forwarded-Proto unless Express `trust proxy` is enabled so direct HTTP clients cannot spoof it.
+ */
+export function isRequestHttps(req: ProxyAwareRequestLike, trustProxyEnabled: boolean): boolean {
+  if (req.secure) return true;
+  return getForwardedProtocol(req, trustProxyEnabled) === 'https';
+}
+
+export interface SecureCookieOptions {
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: 'lax' | 'strict' | 'none';
+  path: string;
+  maxAge?: number;
+}
+
+/**
+ * Builds secure cookie defaults if cookies are set on HTTPS/production deployments.
+ * LocalHub auth currently transmits Bearer JWTs rather than session cookies.
+ */
+export function getSecureCookieOptions(
+  req: ProxyAwareRequestLike,
+  trustProxyEnabled: boolean,
+  overrides: { sameSite?: 'lax' | 'strict' | 'none'; maxAge?: number; httpOnly?: boolean; path?: string } = {},
+  env: NodeJS.ProcessEnv = process.env
+): SecureCookieOptions {
+  const prod = isProductionEnv(env);
+  const https = isRequestHttps(req, trustProxyEnabled);
+  const sameSite = overrides.sameSite ?? 'lax';
+  const secure = prod || https || sameSite === 'none';
+  return {
+    httpOnly: overrides.httpOnly ?? true,
+    secure,
+    sameSite,
+    path: overrides.path ?? '/',
+    ...(overrides.maxAge !== undefined ? { maxAge: overrides.maxAge } : {}),
+  };
 }
 
 function normalizeUrlOrigin(raw: string): string | null {
@@ -310,6 +396,138 @@ export function getBackupConfig(env: NodeJS.ProcessEnv = process.env): {
     retentionDays,
     retentionMaxCount,
     encryptionKeyConfigured: Boolean(rawKey),
+  };
+}
+
+export type ConfiguredLogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type ConfiguredLogFormat = 'json' | 'pretty';
+
+export interface MonitoringEnvConfig {
+  logLevel: ConfiguredLogLevel;
+  logFormat: ConfiguredLogFormat;
+  logToFile: boolean;
+  logDir: string;
+  logMaxSizeMb: number;
+  logMaxFiles: number;
+  slowRequestThresholdMs: number;
+  sentryDsn: string;
+  sentryEnvironment: string;
+  alertWebhookUrl: string;
+  alertCooldownSeconds: number;
+  metricsAuthTokenConfigured: boolean;
+}
+
+export function getMonitoringEnvConfig(env: NodeJS.ProcessEnv = process.env): MonitoringEnvConfig {
+  const mode = getAppEnvironment(env);
+
+  const rawLevel = env.LOG_LEVEL?.trim().toLowerCase();
+  let logLevel: ConfiguredLogLevel = mode === 'test' ? 'warn' : 'info';
+  if (rawLevel) {
+    if (rawLevel === 'debug' || rawLevel === 'info' || rawLevel === 'warn' || rawLevel === 'error') {
+      logLevel = rawLevel;
+    } else {
+      throw new Error(
+        `[Environment Error] Invalid LOG_LEVEL="${env.LOG_LEVEL}". Must be one of: "debug", "info", "warn", "error".`
+      );
+    }
+  }
+
+  const rawFormat = env.LOG_FORMAT?.trim().toLowerCase();
+  let logFormat: ConfiguredLogFormat = mode === 'production' ? 'json' : 'pretty';
+  if (rawFormat) {
+    if (rawFormat === 'json' || rawFormat === 'pretty') {
+      logFormat = rawFormat;
+    } else {
+      throw new Error(
+        `[Environment Error] Invalid LOG_FORMAT="${env.LOG_FORMAT}". Must be "json" or "pretty".`
+      );
+    }
+  }
+
+  const rawToFile = env.LOG_TO_FILE?.trim().toLowerCase();
+  let logToFile = false;
+  if (rawToFile === 'true' || rawToFile === '1') logToFile = true;
+  else if (rawToFile && rawToFile !== 'false' && rawToFile !== '0') {
+    throw new Error('[Environment Error] LOG_TO_FILE must be "true" or "false".');
+  }
+
+  const logDir = env.LOG_DIR?.trim() || './logs';
+  const logMaxSizeMb = parseOptionalPositiveIntEnv(env.LOG_MAX_SIZE_MB, 'LOG_MAX_SIZE_MB', 10, 500);
+  const logMaxFiles = parseOptionalPositiveIntEnv(env.LOG_MAX_FILES, 'LOG_MAX_FILES', 7, 90);
+  const slowRequestThresholdMs = parseOptionalPositiveIntEnv(
+    env.SLOW_REQUEST_THRESHOLD_MS,
+    'SLOW_REQUEST_THRESHOLD_MS',
+    1500,
+    60_000
+  );
+  const alertCooldownSeconds = parseOptionalPositiveIntEnv(
+    env.ALERT_COOLDOWN_SECONDS,
+    'ALERT_COOLDOWN_SECONDS',
+    300,
+    86_400
+  );
+
+  const sentryDsn = env.SENTRY_DSN?.trim() || '';
+  if (sentryDsn && !isPlaceholderSecretValue(sentryDsn)) {
+    try {
+      const parsed = new URL(sentryDsn);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Invalid scheme');
+      }
+      const projectSegment = parsed.pathname.replace(/^\/+|\/+$/g, '');
+      if (!parsed.username || !projectSegment) {
+        throw new Error('Missing key or project');
+      }
+    } catch {
+      throw new Error(
+        '[Environment Error] Invalid SENTRY_DSN format. Expected https://<public_key>@<host>/<project_id>.'
+      );
+    }
+  } else if (mode === 'production' && sentryDsn && isPlaceholderSecretValue(sentryDsn)) {
+    throw new Error('[Environment Error] SENTRY_DSN contains placeholder values in production.');
+  }
+
+  const alertWebhookUrl = env.ALERT_WEBHOOK_URL?.trim() || '';
+  if (alertWebhookUrl && !isPlaceholderSecretValue(alertWebhookUrl)) {
+    try {
+      const parsed = new URL(alertWebhookUrl);
+      if (mode === 'production' && parsed.protocol !== 'https:') {
+        throw new Error('HTTPS required');
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Invalid protocol');
+      }
+    } catch {
+      throw new Error(
+        '[Environment Error] Invalid ALERT_WEBHOOK_URL. Expected a valid URL (https:// required in production).'
+      );
+    }
+  } else if (mode === 'production' && alertWebhookUrl && isPlaceholderSecretValue(alertWebhookUrl)) {
+    throw new Error('[Environment Error] ALERT_WEBHOOK_URL contains placeholder values in production.');
+  }
+
+  const metricsToken = env.METRICS_AUTH_TOKEN?.trim() || '';
+  if (mode === 'production' && metricsToken) {
+    if (metricsToken.length < 16 || isPlaceholderSecretValue(metricsToken)) {
+      throw new Error(
+        '[Environment Error] METRICS_AUTH_TOKEN must be at least 16 characters and not a placeholder value.'
+      );
+    }
+  }
+
+  return {
+    logLevel,
+    logFormat,
+    logToFile,
+    logDir,
+    logMaxSizeMb,
+    logMaxFiles,
+    slowRequestThresholdMs,
+    sentryDsn: isPlaceholderSecretValue(sentryDsn) ? '' : sentryDsn,
+    sentryEnvironment: env.SENTRY_ENVIRONMENT?.trim() || mode,
+    alertWebhookUrl: isPlaceholderSecretValue(alertWebhookUrl) ? '' : alertWebhookUrl,
+    alertCooldownSeconds,
+    metricsAuthTokenConfigured: Boolean(metricsToken),
   };
 }
 
@@ -564,9 +782,13 @@ export function validateRuntimeEnvironment(
     }
   }
 
-  // 9. Database pooling, backups & rate-limiting configuration checks
+  // 9. Database pooling, backups, HTTPS/proxy & rate-limiting configuration checks
+  getTrustProxySetting(env);
+  getForceHttpsMode(env);
+  isHstsEnabled(env);
   getMongoPoolConfig(env);
   getBackupConfig(env);
+  getMonitoringEnvConfig(env);
   const rateLimitStore = getRateLimitStoreMode(env);
   const rateLimitEnabled = isRateLimitEnabled(env);
   if (mode === 'production' && !rateLimitEnabled) {

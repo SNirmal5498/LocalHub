@@ -20,6 +20,7 @@ import { api } from '../services/api.js';
 import { useAuth } from './AuthContext.js';
 
 export const MAX_CART_ITEM_QUANTITY = 100;
+const CART_OWNER_STORAGE_KEY = 'localhub_cart_owner';
 
 export interface CartItem {
   product: Product;
@@ -230,6 +231,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isCartOpen, setIsCartOpen] = useState(false);
 
   const hasSyncedSessionRef = useRef<string | null>(null);
+  const prevAuthenticatedUserIdRef = useRef<string | null>(null);
   const cartMutationEpochRef = useRef<number>(0);
 
   const bumpCartMutationEpoch = () => {
@@ -263,7 +265,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.removeItem('localhub_cart_coupon');
       localStorage.removeItem('localhub_cart_discount');
       localStorage.removeItem('localhub_cart_offer_title');
+      localStorage.removeItem(CART_OWNER_STORAGE_KEY);
     } else {
+      if (isAuthenticated && user?._id && hasSyncedSessionRef.current === user._id) {
+        localStorage.setItem(CART_OWNER_STORAGE_KEY, user._id);
+      } else if (!isAuthenticated && !localStorage.getItem('localhub_token')) {
+        localStorage.setItem(CART_OWNER_STORAGE_KEY, 'guest');
+      }
       const localConflicts = detectLocalMultiMerchantStores(items, businessName);
       if (localConflicts.length > 1) {
         setHasMultiMerchantConflict(true);
@@ -304,6 +312,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setHasMultiMerchantConflict(true);
       setConflictingStores(Array.isArray(srvCart.conflictingStores) ? srvCart.conflictingStores : []);
       setHasSuspendedMerchant(Boolean(srvCart.hasSuspendedMerchant));
+      if (user?._id) {
+        localStorage.setItem(CART_OWNER_STORAGE_KEY, user._id);
+      }
       return;
     }
 
@@ -328,6 +339,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : [];
 
     setItems(validatedItems);
+    if (user?._id) {
+      if (validatedItems.length > 0) {
+        localStorage.setItem(CART_OWNER_STORAGE_KEY, user._id);
+      } else {
+        localStorage.removeItem(CART_OWNER_STORAGE_KEY);
+      }
+    }
     setBusinessId(validatedItems.length > 0 ? srvCart.businessId || null : null);
     setBusinessName(validatedItems.length > 0 ? srvCart.businessName || null : null);
     setCouponCode(validatedItems.length > 0 ? srvCart.couponCode || null : null);
@@ -355,16 +373,56 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [isAuthenticated, applyServerCartPayload]);
 
   // Sync guest localStorage cart <-> persistent MongoDB Cart when user signs in
+  // (Never re-merge cached items owned by the already-authenticated user on page reload)
   useEffect(() => {
     if (!isAuthenticated || !user?._id) {
+      const hadLoggedInUser = Boolean(prevAuthenticatedUserIdRef.current);
+      prevAuthenticatedUserIdRef.current = null;
       hasSyncedSessionRef.current = null;
+      if (hadLoggedInUser) {
+        setItems([]);
+        setBusinessId(null);
+        setBusinessName(null);
+        setCouponCode(null);
+        setDiscount(0);
+        setBackendSubtotal(null);
+        setTaxAmount(0);
+        setTaxConfigured(false);
+        setAppliedOfferTitle(null);
+        setCouponWarning(null);
+        setPriceChanges([]);
+        setUnavailableItems([]);
+        setHasMultiMerchantConflict(false);
+        setConflictingStores([]);
+        setPendingStoreConflict(null);
+        localStorage.removeItem('localhub_cart');
+        localStorage.removeItem('localhub_cart_business');
+        localStorage.removeItem('localhub_cart_business_name');
+        localStorage.removeItem('localhub_cart_coupon');
+        localStorage.removeItem('localhub_cart_discount');
+        localStorage.removeItem('localhub_cart_offer_title');
+        localStorage.removeItem(CART_OWNER_STORAGE_KEY);
+      }
       return;
     }
+    prevAuthenticatedUserIdRef.current = user._id;
     if (hasSyncedSessionRef.current === user._id) return;
     hasSyncedSessionRef.current = user._id;
 
     let active = true;
     async function syncOnLogin() {
+      const storedCartOwner = localStorage.getItem(CART_OWNER_STORAGE_KEY);
+      const isGuestOwnedLocalCart =
+        items.length > 0 && (!storedCartOwner || storedCartOwner === 'guest');
+
+      if (!isGuestOwnedLocalCart) {
+        const srv = await api.getCart();
+        if (active && srv.success && srv.data) {
+          applyServerCartPayload(srv.data);
+        }
+        return;
+      }
+
       const localConflicts = detectLocalMultiMerchantStores(items, businessName);
       if (localConflicts.length > 1) {
         if (active) {
@@ -913,6 +971,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
     }
 
+    if (!isAuthenticated) {
+      localStorage.setItem(CART_OWNER_STORAGE_KEY, 'guest');
+    }
     setIsCartOpen(true);
     return { success: true };
   };
@@ -1168,6 +1229,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('localhub_cart_coupon');
     localStorage.removeItem('localhub_cart_discount');
     localStorage.removeItem('localhub_cart_offer_title');
+    localStorage.removeItem(CART_OWNER_STORAGE_KEY);
 
     if (isAuthenticated) {
       void api.clearServerCart();
@@ -1288,6 +1350,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('localhub_cart_coupon');
     localStorage.removeItem('localhub_cart_discount');
     localStorage.removeItem('localhub_cart_offer_title');
+    localStorage.removeItem(CART_OWNER_STORAGE_KEY);
     if (isAuthenticated) {
       void api.setCartCoupon(null);
     }

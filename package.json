@@ -29,7 +29,12 @@
     "backup:verify": "tsx server/scripts/backupDatabase.ts --verify-only",
     "backup:restore": "tsx server/scripts/restoreDatabase.ts",
     "security:secrets": "tsx server/scripts/checkSecrets.ts",
-    "security:hooks": "git config core.hooksPath .githooks"
+    "security:hooks": "git config core.hooksPath .githooks",
+    "docker:build": "docker compose build",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f",
+    "docker:ps": "docker compose ps"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

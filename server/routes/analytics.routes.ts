@@ -1,6 +1,7 @@
 import { Router, Response, Request } from 'express';
 import { AnalyticsEvent } from '../db/db.js';
 import { authenticateToken, AuthRequest, requireRole } from '../middleware/auth.js';
+import { createRateLimiter, RATE_LIMIT_POLICIES } from '../middleware/rateLimit.js';
 
 import { getMerchantDashboardAnalytics, MerchantDashboardError } from '../services/merchantDashboard.service.js';
 import {
@@ -16,6 +17,27 @@ import {
 } from '../services/merchantAnalytics.service.js';
 
 const router = Router();
+const analyticsEventLimiter = createRateLimiter(RATE_LIMIT_POLICIES.publicSearch);
+const VALID_ANALYTICS_EVENT_TYPES = new Set([
+  'storefront_view',
+  'product_view',
+  'service_view',
+  'cart_add',
+  'checkout_completed',
+]);
+const VALID_OBJECT_OR_SLUG_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
+
+function sanitizeAnalyticsMetadata(raw: unknown): Record<string, string | number | boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 8)) {
+    if (!/^[a-zA-Z0-9_]{1,40}$/.test(k)) continue;
+    if (typeof v === 'string') out[k] = v.slice(0, 160);
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+  }
+  return out;
+}
 
 function handleAnalyticsError(res: Response, error: any, fallbackMessage: string) {
   if (error instanceof MerchantAnalyticsError || error instanceof MerchantDashboardError) {
@@ -25,23 +47,37 @@ function handleAnalyticsError(res: Response, error: any, fallbackMessage: string
 }
 
 // Record an analytics event (e.g. storefront visit, product click)
-router.post('/event', async (req: Request, res: Response) => {
+router.post('/event', analyticsEventLimiter, async (req: Request, res: Response) => {
   try {
-    const { businessId, eventType, metadata } = req.body;
-    if (!businessId || !eventType) {
-      return res.status(400).json({ success: false, message: 'businessId and eventType are required.' });
+    const { businessId, eventType, metadata } = req.body || {};
+    const cleanBusinessId = typeof businessId === 'string' ? businessId.trim() : '';
+    const cleanEventType = typeof eventType === 'string' ? eventType.trim() : '';
+
+    if (!cleanBusinessId || !VALID_OBJECT_OR_SLUG_ID_RE.test(cleanBusinessId)) {
+      return res.status(400).json({ success: false, message: 'A valid businessId is required.' });
+    }
+    if (!cleanEventType || !VALID_ANALYTICS_EVENT_TYPES.has(cleanEventType)) {
+      return res.status(400).json({ success: false, message: 'A valid analytics eventType is required.' });
     }
 
     const event = await AnalyticsEvent.create({
-      business: businessId,
-      eventType,
-      metadata: metadata || {},
+      business: cleanBusinessId,
+      eventType: cleanEventType,
+      metadata: sanitizeAnalyticsMetadata(metadata),
       ip: req.ip || '',
     });
 
-    return res.status(201).json({ success: true, data: event });
-  } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(201).json({
+      success: true,
+      data: {
+        _id: event._id,
+        business: event.business,
+        eventType: event.eventType,
+        createdAt: event.createdAt,
+      },
+    });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Unable to record analytics event.' });
   }
 });
 

@@ -7,6 +7,11 @@ import {
   getMongoPoolConfig,
   redactConnectionUri,
 } from '../config/env.js';
+import { logger } from '../services/logger.service.js';
+import {
+  captureServerIncident,
+  incrementDbDisconnectMetric,
+} from '../services/monitoring.service.js';
 
 let isConnected = false;
 let cachedTxSupport: { connectionId: number; supported: boolean } | null = null;
@@ -22,16 +27,24 @@ function attachMongoLifecycleListeners() {
   mongoose.connection.on('reconnected', () => {
     isConnected = true;
     cachedTxSupport = null;
-    console.log('[MongoDB] Connection restored cleanly.');
+    logger.info('[MongoDB] Connection restored cleanly.');
   });
   mongoose.connection.on('disconnected', () => {
     isConnected = false;
     cachedTxSupport = null;
-    console.warn('[MongoDB] Connection lost; awaiting reconnect or shutdown.');
+    incrementDbDisconnectMetric();
+    logger.warn('[MongoDB] Connection lost; awaiting reconnect or shutdown.');
   });
   mongoose.connection.on('error', err => {
     cachedTxSupport = null;
-    console.error('[MongoDB Connection Error]', redactConnectionUri(err?.message || 'Unknown error'));
+    const safeMsg = redactConnectionUri(err?.message || 'Unknown error');
+    logger.error('[MongoDB Connection Error]', { error: safeMsg });
+    captureServerIncident({
+      severity: 'ERROR',
+      category: 'mongodb_error',
+      message: safeMsg,
+      errorName: err?.name || 'MongoError',
+    });
   });
 }
 
@@ -69,7 +82,7 @@ export async function connectMongo(): Promise<void> {
   const mode = getAppEnvironment();
 
   if (!mongoUri) {
-    console.error('[Environment Error] MONGO_URI is missing or empty in server configuration.');
+    logger.error('[Environment Error] MONGO_URI is missing or empty in server configuration.');
     throw new Error('[Environment Error] MONGO_URI is required.');
   }
 
@@ -88,28 +101,28 @@ export async function connectMongo(): Promise<void> {
   };
 
   try {
-    console.log(`[MongoDB] Connecting to configured ${mode} database (${redactConnectionUri(mongoUri)})...`);
+    logger.info(`[MongoDB] Connecting to configured ${mode} database (${redactConnectionUri(mongoUri)})...`);
     await mongoose.connect(mongoUri, mongooseOptions);
     isConnected = true;
-    console.log('[MongoDB] Connected cleanly to MongoDB database.');
+    logger.info('[MongoDB] Connected cleanly to MongoDB database.');
     await initBaseSystemData();
   } catch (err: any) {
     const safeMsg = redactConnectionUri(err?.message || 'Connection failed');
-    console.warn(`[MongoDB Connection Error] Primary connection failed: ${safeMsg}`);
+    logger.warn(`[MongoDB Connection Error] Primary connection failed: ${safeMsg}`);
 
     // Never silently fall back to local loopback DB in production or automated testing
     if (mode === 'development') {
       const localUri = 'mongodb://127.0.0.1:27017/localhub';
       if (mongoUri !== localUri) {
-        console.log('[MongoDB] Attempting local development MongoDB fallback...');
+        logger.info('[MongoDB] Attempting local development MongoDB fallback...');
         try {
           await mongoose.connect(localUri, { serverSelectionTimeoutMS: 4000 });
           isConnected = true;
-          console.log('[MongoDB] Connected to local development MongoDB fallback.');
+          logger.info('[MongoDB] Connected to local development MongoDB fallback.');
           await initBaseSystemData();
           return;
         } catch (localErr: any) {
-          console.error(`[MongoDB Local Fallback Error] ${redactConnectionUri(localErr?.message || '')}`);
+          logger.error(`[MongoDB Local Fallback Error] ${redactConnectionUri(localErr?.message || '')}`);
         }
       }
     }

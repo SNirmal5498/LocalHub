@@ -21,6 +21,14 @@ export interface IUserAddress {
   isDefault?: boolean;
 }
 
+export interface IUserLegalConsent {
+  termsAccepted: boolean;
+  termsVersion: string;
+  privacyAccepted: boolean;
+  privacyVersion: string;
+  acceptedAt?: Date | null;
+}
+
 export interface IUserNotificationPreferences {
   smsTransactionalEnabled: boolean;
   whatsappTransactionalEnabled: boolean;
@@ -54,6 +62,7 @@ export interface IUser {
   passwordResetExpiresAt?: Date | null;
   passwordChangedAt?: Date | null;
   notificationPreferences?: IUserNotificationPreferences;
+  legalConsent?: IUserLegalConsent;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -114,6 +123,13 @@ const UserSchema = new Schema<IUser>({
     consentSource: { type: String, default: '', trim: true },
     optedOutAt: { type: Date, default: null },
     updatedAt: { type: Date, default: null },
+  },
+  legalConsent: {
+    termsAccepted: { type: Boolean, default: false },
+    termsVersion: { type: String, default: '', trim: true },
+    privacyAccepted: { type: Boolean, default: false },
+    privacyVersion: { type: String, default: '', trim: true },
+    acceptedAt: { type: Date, default: null },
   },
 }, {
   timestamps: true,

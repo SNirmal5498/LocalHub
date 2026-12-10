@@ -17,6 +17,10 @@ import {
   Gift,
 } from 'lucide-react';
 import { api } from '../services/api.js';
+import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+} from '../config/legalPolicies.js';
 
 interface FormErrors {
   name?: string;
@@ -24,6 +28,7 @@ interface FormErrors {
   phone?: string;
   password?: string;
   confirmPassword?: string;
+  acceptedPolicies?: string;
 }
 
 export const RegisterPage: React.FC = () => {
@@ -88,6 +93,7 @@ export const RegisterPage: React.FC = () => {
     return () => clearTimeout(t);
   }, [cooldownSeconds]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
 
   // Phone validation regex (accepts standard 10-15 digit formats, optional +country code)
@@ -142,6 +148,11 @@ export const RegisterPage: React.FC = () => {
       errors.confirmPassword = 'Passwords do not match.';
     }
 
+    // 6. Explicit Policy Acceptance (never preselected)
+    if (!acceptedPolicies) {
+      errors.acceptedPolicies = 'Please read and accept the Terms & Conditions and Privacy Policy to continue.';
+    }
+
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   };
@@ -173,6 +184,9 @@ export const RegisterPage: React.FC = () => {
         phone: phone.trim(),
         password,
         role,
+        acceptedPolicies: true,
+        acceptedTermsVersion: CURRENT_TERMS_VERSION,
+        acceptedPrivacyVersion: CURRENT_PRIVACY_VERSION,
         ...(role === 'customer' && referralCode.trim()
           ? { referralCode: referralCode.trim().toUpperCase() }
           : {}),
@@ -563,6 +577,56 @@ export const RegisterPage: React.FC = () => {
                 <p className="text-[11px] text-red-500 mt-1 font-medium">{fieldErrors.confirmPassword}</p>
               )}
             </div>
+          </div>
+
+          {/* Explicit Policy Acceptance (never pre-checked) */}
+          <div className="pt-1 space-y-1.5">
+            <label
+              htmlFor="reg-accept-policies"
+              className="flex items-start gap-2.5 text-xs text-neutral-600 dark:text-neutral-400 cursor-pointer"
+            >
+              <input
+                id="reg-accept-policies"
+                name="acceptedPolicies"
+                type="checkbox"
+                checked={acceptedPolicies}
+                disabled={loading}
+                onChange={e => {
+                  setAcceptedPolicies(e.target.checked);
+                  if (fieldErrors.acceptedPolicies) {
+                    setFieldErrors(prev => ({ ...prev, acceptedPolicies: undefined }));
+                  }
+                }}
+                aria-invalid={Boolean(fieldErrors.acceptedPolicies)}
+                className="mt-0.5 h-4 w-4 rounded border-neutral-300 dark:border-neutral-600 text-amber-500 focus:ring-amber-500 shrink-0"
+              />
+              <span className="leading-relaxed">
+                I have read and agree to the{' '}
+                <Link
+                  to="/terms"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-bold text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  Terms & Conditions
+                </Link>{' '}
+                and{' '}
+                <Link
+                  to="/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-bold text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  Privacy Policy
+                </Link>
+                . <span className="text-red-500">*</span>
+              </span>
+            </label>
+            {fieldErrors.acceptedPolicies && (
+              <p className="text-[11px] text-red-500 font-medium pl-6">
+                {fieldErrors.acceptedPolicies}
+              </p>
+            )}
           </div>
 
           {/* Submit Button */}

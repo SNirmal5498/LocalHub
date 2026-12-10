@@ -49,6 +49,14 @@ export interface OwnedBusinessSummary {
   }>;
 }
 
+export interface UserLegalConsent {
+  termsAccepted?: boolean;
+  termsVersion?: string;
+  privacyAccepted?: boolean;
+  privacyVersion?: string;
+  acceptedAt?: string | null;
+}
+
 export interface User {
   _id: string;
   name: string;
@@ -61,6 +69,7 @@ export interface User {
   favorites?: string[];
   addresses?: UserAddress[];
   ownedBusinessesSummary?: OwnedBusinessSummary;
+  legalConsent?: UserLegalConsent;
   createdAt: string;
   updatedAt: string;
 }

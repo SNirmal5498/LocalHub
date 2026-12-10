@@ -2,6 +2,7 @@ import { loadEnvironmentFiles } from './server/config/env.js';
 loadEnvironmentFiles();
 
 import express from 'express';
+import fs from 'node:fs';
 import path from 'path';
 import { pathToFileURL } from 'node:url';
 import mongoose from 'mongoose';
@@ -9,8 +10,12 @@ import { disconnectMongo } from './server/db/mongo.js';
 
 import {
   getAppEnvironment,
+  getForceHttpsMode,
+  getForwardedProtocol,
   getTrustProxySetting,
+  isHstsEnabled,
   isProductionEnv,
+  isRequestHttps,
   parseConfiguredPort,
   validateRuntimeEnvironment,
 } from './server/config/env.js';
@@ -48,6 +53,18 @@ import uploadRoutes from './server/routes/upload.routes.js';
 import disputeRoutes from './server/routes/dispute.routes.js';
 import returnRoutes from './server/routes/return.routes.js';
 import loyaltyRoutes from './server/routes/loyalty.routes.js';
+import monitoringRoutes, {
+  handlePrometheusMetrics,
+  metricsAuthMiddleware,
+} from './server/routes/monitoring.routes.js';
+import { logger } from './server/services/logger.service.js';
+import {
+  captureServerIncident,
+  getReadinessReport,
+  incrementApiErrorMetric,
+  incrementUncaughtExceptionMetric,
+  requestMonitoringMiddleware,
+} from './server/services/monitoring.service.js';
 import { connectMongo } from './server/db/mongo.js';
 import { getJwtSecret } from './server/middleware/auth.js';
 import { getPublicPlatformSettings } from './server/services/superAdminPlatformSettings.service.js';
@@ -56,21 +73,71 @@ import {
   generateCorrelationId,
 } from './server/utils/auditContext.js';
 
+function resolveSafeRedirectHost(req: express.Request): string | null {
+  const rawHost = String(req.headers.host || '').split(',')[0].trim();
+  if (/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost)) {
+    return rawHost;
+  }
+  const fallback = process.env.APP_BASE_URL?.trim() || process.env.CLIENT_URL?.trim();
+  if (fallback) {
+    try {
+      return new URL(fallback).host;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isLoopbackHostname(host: string): boolean {
+  const cleanHost = host.split(':')[0].toLowerCase();
+  return cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '[::1]';
+}
+
 export function createServerApp() {
   const app = express();
   const prod = isProductionEnv();
+  const trustProxy = getTrustProxySetting();
+  const trustProxyEnabled = Boolean(trustProxy);
+  const forceHttpsMode = getForceHttpsMode();
+  const hstsEnabled = isHstsEnabled();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', getTrustProxySetting());
+  app.set('trust proxy', trustProxy);
 
-  // Baseline security headers for API and SPA responses
+  // Proxy-aware HTTPS enforcement + baseline security headers for API and SPA responses
   app.use((req, res, next) => {
+    const isHttps = isRequestHttps(req, trustProxyEnabled);
+    const forwardedProto = getForwardedProtocol(req, trustProxyEnabled);
+    const safeHost = resolveSafeRedirectHost(req);
+
+    const isHealthEndpoint = req.path === '/api/health';
+    const shouldForceRedirect =
+      prod &&
+      !isHttps &&
+      !isHealthEndpoint &&
+      safeHost !== null &&
+      (forceHttpsMode === 'true' ||
+        (forceHttpsMode === 'auto' &&
+          trustProxyEnabled &&
+          forwardedProto === 'http' &&
+          !isLoopbackHostname(safeHost)));
+
+    if (shouldForceRedirect) {
+      const status = req.method === 'GET' || req.method === 'HEAD' ? 301 : 308;
+      return res.redirect(status, `https://${safeHost}${req.originalUrl}`);
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     if (prod && isHttps) {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      if (hstsEnabled) {
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      }
+      res.setHeader('Content-Security-Policy', 'upgrade-insecure-requests');
     }
     next();
   });
@@ -111,8 +178,9 @@ export function createServerApp() {
     res.setHeader('X-Correlation-Id', correlationId);
     auditRequestContextStorage.run({ correlationId }, () => next());
   });
+  app.use(requestMonitoringMiddleware);
 
-  // Safe non-sensitive Health Check endpoint (verifies database readiness without exposing secrets)
+  // Safe non-sensitive Health, Liveness, Readiness & Protected Prometheus Metrics endpoints
   app.get('/api/health', (_req, res) => {
     const dbReady = mongoose.connection.readyState === 1;
     const statusCode = dbReady ? 200 : 503;
@@ -124,6 +192,22 @@ export function createServerApp() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.get('/api/health/live', (_req, res) => {
+    return res.status(200).json({
+      status: 'alive',
+      environment: getAppEnvironment(),
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/health/ready', async (_req, res) => {
+    const readiness = await getReadinessReport();
+    return res.status(readiness.status === 'ready' ? 200 : 503).json(readiness);
+  });
+
+  app.get('/api/metrics', metricsAuthMiddleware, handlePrometheusMetrics);
 
   // Public non-sensitive platform configuration for consistent portal display
   app.get('/api/platform/public-settings', async (_req, res) => {
@@ -167,6 +251,7 @@ export function createServerApp() {
   app.use('/api/disputes', disputeRoutes);
   app.use('/api/returns', returnRoutes);
   app.use('/api/loyalty', loyaltyRoutes);
+  app.use('/api/monitoring', monitoringRoutes);
 
   return app;
 }
@@ -190,13 +275,28 @@ export function attachFinalErrorHandler(app: express.Express) {
     const safeMeta = redactSensitiveForLog({
       correlationId,
       method: req.method,
-      path: req.originalUrl,
+      path: req.path || req.originalUrl?.split('?')[0] || '/',
       status,
       name: err?.name || 'Error',
       code: err?.code,
-      message: prod && status >= 500 ? 'Internal server error' : err?.message,
-    });
-    console.error('[Server Error]', safeMeta);
+      message: err?.message || 'Unexpected error',
+      ...(status >= 500 && typeof err?.stack === 'string'
+        ? { stackPreview: err.stack.split('\n').slice(0, 5).join('\n') }
+        : {}),
+    }) as Record<string, unknown>;
+
+    incrementApiErrorMetric();
+    logger.error('[Server Error]', safeMeta);
+    if (status >= 500) {
+      captureServerIncident({
+        severity: 'ERROR',
+        category: 'unhandled_api_error',
+        message: String(safeMeta.message || 'Internal server error'),
+        errorName: String(safeMeta.name || 'Error'),
+        correlationId,
+        route: String(safeMeta.path || '/'),
+      });
+    }
 
     if (isInvalidJson) {
       return res.status(400).json({
@@ -251,7 +351,7 @@ async function startServer() {
   try {
     const validation = validateRuntimeEnvironment();
     for (const warning of validation.warnings) {
-      console.warn(`[Config Warning] ${warning}`);
+      logger.warn(`[Config Warning] ${warning}`);
     }
     getJwtSecret();
 
@@ -262,23 +362,39 @@ async function startServer() {
 
     if (isProductionEnv()) {
       const distPath = path.resolve(process.cwd(), 'dist');
-      app.use(
-        express.static(distPath, {
-          maxAge: '1d',
-          setHeaders: (res, filePath) => {
-            if (filePath.endsWith('index.html')) {
-              res.setHeader('Cache-Control', 'no-store, max-age=0');
-            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            }
-          },
-        })
-      );
+      const distIndexPath = path.join(distPath, 'index.html');
+      const hasFrontendBundle = fs.existsSync(distIndexPath);
+
+      if (!hasFrontendBundle) {
+        logger.warn(
+          '[Startup Warning] Production frontend bundle dist/index.html not found. Serving API-only mode; run "npm run build" for monolithic SPA hosting.'
+        );
+      } else {
+        app.use(
+          express.static(distPath, {
+            maxAge: '1d',
+            setHeaders: (res, filePath) => {
+              if (filePath.endsWith('index.html')) {
+                res.setHeader('Cache-Control', 'no-store, max-age=0');
+              } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+                res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+              }
+            },
+          })
+        );
+      }
+
       app.get('*', (req, res, next) => {
         if (req.path.startsWith('/api/')) {
           return res.status(404).json({ success: false, message: 'API endpoint not found.' });
         }
-        return res.sendFile(path.join(distPath, 'index.html'), (sendErr) => {
+        if (!hasFrontendBundle) {
+          return res.status(404).json({
+            success: false,
+            message: 'Frontend bundle is not hosted on this origin.',
+          });
+        }
+        return res.sendFile(distIndexPath, (sendErr) => {
           if (sendErr) next(sendErr);
         });
       });
@@ -297,19 +413,20 @@ async function startServer() {
     attachFinalErrorHandler(app);
 
     const httpServer = app.listen(port, '0.0.0.0', () => {
-      console.log(
-        `LocalHub Server running in ${validation.mode} mode on http://0.0.0.0:${port}`,
-        validation.configuredModules
-      );
+      logger.info(`LocalHub Server running in ${validation.mode} mode`, {
+        port,
+        bindHost: '0.0.0.0',
+        configuredModules: validation.configuredModules,
+      });
     });
 
     let shuttingDown = false;
     const shutdownGracefully = async (signal: string) => {
       if (shuttingDown) return;
       shuttingDown = true;
-      console.log(`[Shutdown] Received ${signal}. Closing HTTP server and MongoDB pool...`);
+      logger.info(`[Shutdown] Received ${signal}. Closing HTTP server and MongoDB pool...`);
       const forceTimer = setTimeout(() => {
-        console.error('[Shutdown] Forced exit after timeout waiting for active requests.');
+        logger.error('[Shutdown] Forced exit after timeout waiting for active requests.');
         process.exit(1);
       }, 10_000);
       forceTimer.unref();
@@ -318,17 +435,42 @@ async function startServer() {
         httpServer.close(() => resolve());
       });
       await disconnectMongo().catch(err => {
-        console.error('[Shutdown] Error closing MongoDB connection:', err?.message);
+        logger.error('[Shutdown] Error closing MongoDB connection', { error: err?.message });
       });
       clearTimeout(forceTimer);
-      console.log('[Shutdown] Cleanly stopped HTTP server and closed MongoDB pool.');
+      logger.info('[Shutdown] Cleanly stopped HTTP server and closed MongoDB pool.');
       process.exit(0);
     };
 
     process.once('SIGINT', () => void shutdownGracefully('SIGINT'));
     process.once('SIGTERM', () => void shutdownGracefully('SIGTERM'));
+    process.on('unhandledRejection', (reason: unknown) => {
+      incrementUncaughtExceptionMetric();
+      const message = reason instanceof Error ? reason.message : String(reason || 'Unhandled rejection');
+      logger.error('[Unhandled Rejection]', { error: reason instanceof Error ? reason : message });
+      captureServerIncident({
+        severity: 'ERROR',
+        category: 'unhandled_rejection',
+        message,
+        errorName: reason instanceof Error ? reason.name : 'UnhandledRejection',
+      });
+    });
+    process.once('uncaughtException', (err: Error) => {
+      incrementUncaughtExceptionMetric();
+      logger.error('[Uncaught Exception] Fatal backend exception', {
+        error: err,
+        stackPreview: typeof err?.stack === 'string' ? err.stack.split('\n').slice(0, 6).join('\n') : undefined,
+      });
+      captureServerIncident({
+        severity: 'ERROR',
+        category: 'uncaught_exception',
+        message: err?.message || 'Uncaught exception',
+        errorName: err?.name || 'Error',
+      });
+      void shutdownGracefully('uncaughtException');
+    });
   } catch (error: any) {
-    console.error('[Startup Failed]', error?.message || 'Server failed to initialize.');
+    logger.error('[Startup Failed]', { error: error?.message || 'Server failed to initialize.' });
     process.exit(1);
   }
 }

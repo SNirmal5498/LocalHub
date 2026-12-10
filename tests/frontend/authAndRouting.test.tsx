@@ -106,6 +106,10 @@ describe('Frontend Authentication Forms, Navigation & Protected Routes', () => {
       expect(screen.getByText('Email address is required.')).toBeInTheDocument();
       expect(screen.getByText('Password is required.')).toBeInTheDocument();
       expect(screen.getByText('Please confirm your password.')).toBeInTheDocument();
+      expect(
+        screen.getByText('Please read and accept the Terms & Conditions and Privacy Policy to continue.')
+      ).toBeInTheDocument();
+      expect(screen.getByRole('checkbox')).not.toBeChecked();
 
       // Switching to Business Owner requires phone
       await user.click(screen.getByRole('button', { name: /business owner/i }));
@@ -137,6 +141,7 @@ describe('Frontend Authentication Forms, Navigation & Protected Routes', () => {
       await user.type(screen.getByLabelText(/email address/i), 'asha@example.com');
       await user.type(screen.getByPlaceholderText(/at least 8 chars/i), 'Password123!');
       await user.type(screen.getByPlaceholderText('Re-enter password'), 'Password123!');
+      await user.click(screen.getByRole('checkbox'));
       await user.click(screen.getByRole('button', { name: /create customer account/i }));
 
       expect(await screen.findByRole('alert')).toHaveTextContent(

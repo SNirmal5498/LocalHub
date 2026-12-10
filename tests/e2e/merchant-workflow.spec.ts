@@ -39,6 +39,7 @@ test.describe('Business Owner End-to-End Journey', () => {
     await page.locator('#reg-phone').fill('+919822001122');
     await page.locator('#reg-password').fill(ownerPass);
     await page.locator('input[name="confirmPassword"]').fill(ownerPass);
+    await page.locator('#reg-accept-policies').check();
     await page
       .getByRole('button', { name: /Register as Merchant & Setup Store/i })
       .click();
