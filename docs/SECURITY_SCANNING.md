@@ -6,12 +6,14 @@ This document describes LocalHub's integrated code quality, container vulnerabil
 
 ## 1. Integrated CI/CD Security Architecture
 
-Security and quality checks are integrated directly into the existing workflows under `.github/workflows/` without duplicating tests or builds:
+All automated secret scanning, code quality, test, build, Trivy, SonarQube Cloud, and conditional GHCR publishing stages execute inside the single unified workflow **[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)** without duplicate runs, paired with **[`.github/dependabot.yml`](../.github/dependabot.yml)**:
 
-1. **[`.github/workflows/secret-scan.yml`](../.github/workflows/secret-scan.yml):** Dedicated Gitleaks full-history scan + `npm run security:secrets`.
-2. **[`.github/workflows/ci.yml`](../.github/workflows/ci.yml):** Runs `quality` (secret scan, ESLint, frontend/backend `tsc`) → `test` (Vitest + V8 `lcov` coverage artifact) → `build` (Vite/TS production build + Compose validation + Docker image build) → **`security`** (calls [`security-scan.yml`](../.github/workflows/security-scan.yml)).
-3. **[`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml):** Runs **Trivy** (filesystem/config + `localhub-backend` + `localhub-frontend` images + SARIF upload) and **SonarQube Cloud** (using the CI coverage artifact without re-running Vitest), plus a weekly scheduled CVE check (`0 4 * * 1`).
-4. **[`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml):** Calls `ci.yml` (including `security-scan.yml`) and publishes to GHCR **only** after all quality, test, build, Trivy, and SonarQube checks succeed. Only the `publish` job holds `packages: write`.
+1. **`secrets` & `quality`:** Full-history Gitleaks + `npm run security:secrets`, ESLint, and frontend/backend TypeScript typechecks (`contents: read`).
+2. **`test`:** Vitest unit & integration suite against an isolated `mongo:8.0` service generating `coverage/lcov.info`.
+3. **`build`:** Production Vite + TypeScript build, `docker compose config --quiet`, and Docker image builds (`backend` & `frontend`).
+4. **`sonarqube`:** Downloads `vitest-coverage-report` and runs SonarQube Cloud analysis when `SONAR_TOKEN` is configured (`contents: read`, `actions: read`).
+5. **`trivy`:** Runs `npm audit --omit=dev --audit-level=high`, Trivy filesystem/config SARIF scan, and blocking `CRITICAL`/`HIGH` image scans on `localhub-backend:latest` and `localhub-frontend:latest` using `vuln-type: 'os,library'`, uploading all SARIF reports (`contents: read`, `security-events: write`) even if one image scan fails.
+6. **`publish`:** Pushes images to GHCR only on `main`, `v*` tags, or manual dispatch after all checks succeed (`packages: write` scoped strictly to `publish`).
 
 ---
 
@@ -29,7 +31,7 @@ Configure these in GitHub **Settings → Secrets and variables → Actions**:
 1. **`SONAR_TOKEN` *(Repository Secret — required to enable upload)*:**
    - Sign in to [SonarQube Cloud](https://sonarcloud.io/), import your GitHub repository, disable *Automatic Analysis* (CI-based analysis is used), and generate a project/user token under *Administration → Analysis Method → GitHub Actions*.
    - Store the token in GitHub **Actions Secrets** as `SONAR_TOKEN`. Never commit it to `sonar-project.properties` or workflow YAML.
-   - *(When `SONAR_TOKEN` is absent, `security-scan.yml` logs an informational notice and skips remote upload safely so local/unconnected forks do not break.)*
+   - *(When `SONAR_TOKEN` is absent, `ci.yml` logs a notice and skips remote upload safely so forks/PRs without tokens do not fail.)*
 2. **Optional Repository Variables (`Settings → Secrets and variables → Actions → Variables`):**
    - `SONAR_PROJECT_KEY` (defaults to `<github_owner>_<repo_name>`).
    - `SONAR_ORGANIZATION` (defaults to `<github_owner>`).
@@ -38,7 +40,7 @@ Configure these in GitHub **Settings → Secrets and variables → Actions**:
 
 ## 3. Trivy Vulnerability & Container Scanning
 
-[`security-scan.yml`](../.github/workflows/security-scan.yml) runs `aquasecurity/trivy-action@v0.36.0` plus `npm audit --omit=dev --audit-level=high`:
+The `trivy` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `aquasecurity/trivy-action@v0.36.0` (with supported input `vuln-type: 'os,library'`) plus `npm audit --omit=dev --audit-level=high`:
 
 | Scan Target | Scope | Threshold | Failure Behavior | SARIF Output & Category |
 | --- | --- | --- | --- | --- |
@@ -46,6 +48,8 @@ Configure these in GitHub **Settings → Secrets and variables → Actions**:
 | **Filesystem / Config / Lockfile** | Repo files, `Dockerfile`, `docker-compose.yml`, `package-lock.json` | `CRITICAL,HIGH` | `exit-code: 0` (advisory SARIF report) | `trivy-fs.sarif` (`trivy-fs`) |
 | **Backend Docker Image** | `localhub-backend:latest` (Alpine OS packages + production `node_modules`) | `CRITICAL,HIGH` (`ignore-unfixed: true`) | `exit-code: 1` (blocks GHCR publish) | `trivy-backend.sarif` (`trivy-backend`) |
 | **Frontend Docker Image** | `localhub-frontend:latest` (`nginx:1.27-alpine` OS packages + `dist/`) | `CRITICAL,HIGH` (`ignore-unfixed: true`) | `exit-code: 1` (blocks GHCR publish) | `trivy-frontend.sarif` (`trivy-frontend`) |
+
+- Both container image scans use `if: ${{ !cancelled() }}`, and SARIF logging/Security uploads/artifact archival use `if: always()`, ensuring both `trivy-backend.sarif` and `trivy-frontend.sarif` are still generated and uploaded even if the backend scan fails.
 
 - **Why `trivy-fs` is advisory (`exit-code: 0`) while built images fail (`exit-code: 1`):** `package-lock.json` contains dev-only test tooling (`mongodb-memory-server@11.5.0`) excluded from production images (`npm ci --omit=dev` inside `Dockerfile`). Reporting `trivy-fs.sarif` keeps full visibility in GitHub Security without forcing breaking major devDependency upgrades, while production runtime images strictly enforce zero fixable `HIGH`/`CRITICAL` OS or application CVEs.
 - **Artifacts & Security Tab:** All generated `trivy-*.sarif` files are uploaded to GitHub **Security → Code scanning alerts** (via `github/codeql-action/upload-sarif@v3`) and retained for 7 days under workflow artifacts (`trivy-sarif-reports`).

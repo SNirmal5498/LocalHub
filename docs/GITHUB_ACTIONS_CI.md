@@ -6,50 +6,59 @@ This document explains LocalHub's Continuous Integration (CI) setup using GitHub
 
 ## 1. Workflow Architecture
 
-LocalHub splits automation across two complementary, least-privilege workflows under `.github/workflows/`:
+LocalHub uses a single unified GitHub Actions workflow alongside Dependabot under `.github/`:
 
-1. **[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`LocalHub CI`)**
-   - Runs code quality checks, repository secret pattern scanning, ESLint, TypeScript type checking, Vitest unit/integration tests with coverage, production Vite + TypeScript builds, Docker Compose validation (`docker compose config --quiet`), and multi-stage Docker image build verification (`backend` & `frontend` targets).
-   - **Security Boundaries:** Runs with `permissions: contents: read`, uses zero production credentials/secrets, never prints `.env` values, and performs **no** container registry pushes or automated deployments (GHCR publishing is reserved for Task 16).
-2. **[`.github/workflows/secret-scan.yml`](../.github/workflows/secret-scan.yml) (`Secret Scanning`)**
-   - Existing dedicated Gitleaks (`fetch-depth: 0`) + `npm run security:secrets` workflow that scans full commit history and workspace files on pushes, pull requests, and manual dispatches.
+- **[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`LocalHub CI/CD`)**
+  - Runs 7 integrated stages: `secrets` (Gitleaks + `npm run security:secrets`), `quality` (ESLint + TypeScript typechecks), `test` (Vitest + V8 `lcov` coverage), `build` (Vite/TS production build + Docker Compose validation + container build), `sonarqube` (SonarQube Cloud analysis), `trivy` (filesystem, dependency & container image SARIF scans), and conditional `publish` (GHCR multi-stage image push on approved `main` / `v*` tag / manual dispatch runs).
+  - **Security Boundaries:** Runs with workflow-level `permissions: contents: read`; elevates `security-events: write` only on `trivy`, `actions: read` only on `sonarqube`, and `packages: write` only on `publish`. Performs **no** automatic deployments.
+- **[`.github/dependabot.yml`](../.github/dependabot.yml):** Weekly grouped `npm` and `github-actions` PRs (no auto-merge, major upgrades ignored).
 
 ---
 
 ## 2. Triggers & Concurrency
 
 [`ci.yml`](../.github/workflows/ci.yml) executes on:
-- **`push`** to `main` and `develop`
-- **`pull_request`** targeting `main` and `develop`
+- **`push`** to `main`, `develop`, and version tags (`v*`)
+- **`pull_request`** targeting `main` and `develop` (including Dependabot PRs)
 - **`workflow_dispatch`** for manual on-demand checks from the GitHub Actions UI
 
 **Concurrency Control:**
 ```yaml
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' }}
 ```
-Outdated workflow runs on the same branch or pull request are canceled automatically whenever new commits are pushed, conserving runner minutes and speeding up feedback.
+Outdated PR and `develop` runs are canceled automatically, while active `main` or `v*` release publishing runs are never interrupted mid-push.
 
 ---
 
 ## 3. Jobs & Execution Order
 
 ```text
-  quality (Code Quality, Secrets & Typechecks)
-     │
-     ▼
-  test (Vitest Unit & Integration Tests w/ MongoDB 8.0 service)
-     │
-     ▼
-  build (Production Build, Artifacts & Docker Image Verification)
+  secrets (Gitleaks + security:secrets)   quality (ESLint + frontend/backend tsc)
+               \                                       /
+                ▼                                     ▼
+                test (Vitest + LCOV + MongoDB 8.0 service)
+                                  │
+                                  ▼
+                build (dist/, dist-server/, Compose & Docker check)
+                      /                         \
+                     ▼                           ▼
+         sonarqube (SonarCloud)      trivy (FS + Backend/Frontend Images + SARIF)
+                      \                         /
+                       ▼                       ▼
+              publish (GHCR only on main, v* tags, or dispatch)
 ```
 
-| Job ID | Needs | Environment | Steps Executed | Artifacts Uploaded |
+| Job ID | Needs | Permissions | Steps Executed | Artifacts Uploaded |
 | --- | --- | --- | --- | --- |
-| **`quality`** | — | `ubuntu-latest`, Node.js `22` (npm cache) | `npm ci`, `npm run security:secrets`, `npm run lint`, `npm run typecheck:frontend`, `npm run typecheck:backend` | — |
-| **`test`** | `quality` | `ubuntu-latest`, Node.js `22`, ephemeral `mongo:8.0` service on `27017` | `npm ci`, `npm run test:coverage` (isolated test DB `localhub_test_vitest_*` + mocked external gateways/email) | `vitest-coverage-report` (`coverage/`, 7-day retention) |
-| **`build`** | `quality`, `test` | `ubuntu-latest`, Node.js `22`, Docker Buildx | `npm ci`, `npm run build` (`dist/` + `dist-server/`), `docker compose config --quiet`, `docker compose build backend frontend` | `production-build-dist` (`dist/` + `dist-server/`, 7-day retention) |
+| **`secrets`** | — | `contents: read` | Full-depth checkout, Gitleaks scan, `npm ci`, `npm run security:secrets` | — |
+| **`quality`** | — | `contents: read` | `npm ci`, `npm run lint`, `npm run typecheck:frontend`, `npm run typecheck:backend` | — |
+| **`test`** | `secrets`, `quality` | `contents: read` | `npm ci`, `npm run test:coverage` (ephemeral `mongo:8.0` service on `27017`) | `vitest-coverage-report` (`coverage/`, 7-day retention) |
+| **`build`** | `secrets`, `quality`, `test` | `contents: read` | `npm ci`, `npm run build`, `docker compose config --quiet`, `docker compose build backend frontend` | `production-build-dist` (`dist/` + `dist-server/`, 7-day retention) |
+| **`sonarqube`** | `test`, `build` | `contents: read`, `actions: read` | Downloads `vitest-coverage-report`, runs SonarQube Cloud scan if `SONAR_TOKEN` exists | — |
+| **`trivy`** | `secrets`, `quality`, `build` | `contents: read`, `security-events: write` | `npm audit --omit=dev --audit-level=high`, Trivy FS + backend/frontend image scans (`vuln-type: os,library`), SARIF upload | `trivy-sarif-reports` (`trivy-*.sarif`, 7-day retention) |
+| **`publish`** | `secrets`, `quality`, `test`, `build`, `sonarqube`, `trivy` | `contents: read`, `packages: write` | Builds & pushes `frontend`/`backend` images to GHCR (`main`, `v*`, `workflow_dispatch`; never PRs/Dependabot) | — |
 
 - **No Production Secrets Required:** `tests/setup/backendSetup.ts` and `tests/backend/helpers/testHarness.ts` configure synthetic test secrets and `mock` payment/delivery/email modes strictly when `NODE_ENV=test`.
 - **Quiet Docker Validation:** `docker compose config --quiet` validates Compose YAML syntax without echoing loaded environment variables to workflow logs.
@@ -63,11 +72,12 @@ No repository secrets are needed for `LocalHub CI` (`GITHUB_TOKEN` is provided a
 1. **Enable GitHub Actions:** Repository *Settings → Actions → General* → Allow actions (`All actions and reusable workflows` or allowlist `actions/checkout`, `actions/setup-node`, `actions/upload-artifact`, `docker/setup-buildx-action`, and `gitleaks/gitleaks-action`).
 2. **Protect `main` and `develop` Branches:** Repository *Settings → Branches → Branch protection rules* (or *Rulesets*):
    - Enable **Require a pull request before merging**.
-   - Enable **Require status checks to pass before merging** and mark these checks required:
-     - `Code Quality, Secrets & Typechecks`
+   - Enable **Require status checks to pass before merging** and mark the unified [`ci.yml`](../.github/workflows/ci.yml) checks required:
+     - `Secret Scanning`
+     - `Code Quality, Lint & Typechecks`
      - `Vitest Unit & Integration Tests`
-     - `Production Build & Docker Verification`
-     - `Detect Hardcoded Secrets & Leaked Credentials` (from `secret-scan.yml`)
+     - `Production Build & Docker Validation`
+     - `Trivy Filesystem & Container Scans`
 3. **Security Alerts:** Keep **GitHub Secret Scanning** and **Push Protection** enabled under *Settings → Code security and analysis*.
 
 ---

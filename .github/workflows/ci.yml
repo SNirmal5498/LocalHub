@@ -1,28 +1,60 @@
-name: LocalHub CI
+name: LocalHub CI/CD
 
 on:
   push:
     branches:
       - main
       - develop
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - main
       - develop
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' }}
 
 jobs:
-  quality:
-    name: Code Quality, Secrets & Typechecks
+  secrets:
+    name: Secret Scanning
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run LocalHub secret pattern guard
+        run: npm run security:secrets
+
+  quality:
+    name: Code Quality, Lint & Typechecks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,9 +68,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run repository secret scan
-        run: npm run security:secrets
-
       - name: Run ESLint (frontend & backend)
         run: npm run lint
 
@@ -50,8 +79,10 @@ jobs:
 
   test:
     name: Vitest Unit & Integration Tests
-    needs: [quality]
+    needs: [secrets, quality]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       mongodb:
         image: mongo:8.0
@@ -75,7 +106,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run Vitest unit & integration tests with coverage
+      - name: Run Vitest tests with LCOV coverage
         run: npm run test:coverage
 
       - name: Upload coverage report artifact
@@ -87,9 +118,11 @@ jobs:
           retention-days: 7
 
   build:
-    name: Production Build & Docker Verification
-    needs: [quality, test]
+    name: Production Build & Docker Validation
+    needs: [secrets, quality, test]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -121,17 +154,242 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build Docker images (frontend & backend targets)
+      - name: Verify Docker image builds (backend & frontend)
         run: docker compose build backend frontend
 
-  security:
-    name: Security & Code Quality Scans
-    needs: [quality, test, build]
+  sonarqube:
+    name: SonarQube Cloud Analysis
+    needs: [test, build]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check SonarQube Cloud token availability
+        id: sonar_cfg
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -n "$SONAR_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SONAR_TOKEN is not configured. Skipping remote SonarQube Cloud analysis."
+          fi
+
+      - name: Download Vitest LCOV coverage report
+        if: steps.sonar_cfg.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: vitest-coverage-report
+          path: coverage/
+
+      - name: Run SonarQube Cloud scan
+        if: steps.sonar_cfg.outputs.enabled == 'true'
+        uses: SonarSource/sonarqube-scan-action@v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >-
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || format('{0}_{1}', github.repository_owner, github.event.repository.name) }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || github.repository_owner }}
+
+  trivy:
+    name: Trivy Filesystem & Container Scans
+    needs: [secrets, quality, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
       security-events: write
-    uses: ./.github/workflows/security-scan.yml
-    with:
-      coverage_artifact: vitest-coverage-report
-    secrets: inherit
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit production application dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend & frontend Docker images for Trivy scan
+        run: docker compose build backend frontend
+
+      - name: Scan filesystem, configuration & lockfile (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,misconfig'
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+          format: 'sarif'
+          output: 'trivy-fs.sarif'
+          exit-code: '0'
+
+      - name: Scan backend Docker image (OS & app dependencies)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'localhub-backend:latest'
+          scanners: 'vuln'
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          format: 'sarif'
+          output: 'trivy-backend.sarif'
+          exit-code: '1'
+
+      - name: Scan frontend Docker image (Nginx OS & assets)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'localhub-frontend:latest'
+          scanners: 'vuln'
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          format: 'sarif'
+          output: 'trivy-frontend.sarif'
+          exit-code: '1'
+
+      - name: Summarize Trivy SARIF findings in workflow log
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            for (const f of ["trivy-fs.sarif", "trivy-backend.sarif", "trivy-frontend.sarif"]) {
+              if (!fs.existsSync(f)) { console.log(f + ": not generated"); continue; }
+              const sarif = JSON.parse(fs.readFileSync(f, "utf8"));
+              const results = (sarif.runs || []).flatMap(r => r.results || []);
+              console.log(f + ": " + results.length + " finding(s)");
+              for (const res of results.slice(0, 30)) {
+                const msg = String(res.message?.text || "").replace(/\s+/g, " ").slice(0, 140);
+                console.log("  - [" + (res.level || "warn") + "] " + (res.ruleId || "unknown") + ": " + msg);
+              }
+            }
+          '
+
+      - name: Upload Trivy filesystem SARIF to GitHub Security
+        if: always() && hashFiles('trivy-fs.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'trivy-fs.sarif'
+          category: 'trivy-fs'
+
+      - name: Upload Trivy backend image SARIF to GitHub Security
+        if: always() && hashFiles('trivy-backend.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'trivy-backend.sarif'
+          category: 'trivy-backend'
+
+      - name: Upload Trivy frontend image SARIF to GitHub Security
+        if: always() && hashFiles('trivy-frontend.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'trivy-frontend.sarif'
+          category: 'trivy-frontend'
+
+      - name: Archive Trivy SARIF scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-sarif-reports
+          path: trivy-*.sarif
+          retention-days: 7
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish ${{ matrix.target }} Image to GHCR
+    needs: [secrets, quality, test, build, sonarqube, trivy]
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.actor != 'dependabot[bot]' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - frontend
+          - backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve lowercase GHCR image repository
+        run: |
+          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}-${{ matrix.target }}" >> "$GITHUB_ENV"
+
+      - name: Extract Docker metadata and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=ref,event=tag
+            type=sha,prefix=sha-,format=short
+
+      - name: Build and push ${{ matrix.target }} image to GHCR
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+      - name: Verify published manifest in GHCR
+        run: docker buildx imagetools inspect "${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+
+      - name: Record published image summary
+        run: |
+          {
+            echo "### Published \`${{ matrix.target }}\` Image"
+            echo "- **Image:** \`${{ env.IMAGE_NAME }}\`"
+            echo "- **Digest:** \`${{ steps.build.outputs.digest }}\`"
+            echo "- **Tags:**"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

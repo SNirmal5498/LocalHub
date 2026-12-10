@@ -6,29 +6,27 @@ This runbook documents automated publishing of LocalHub's `frontend` and `backen
 
 ## 1. Workflow Architecture & Triggers
 
-Publishing is defined in [`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml) (`Publish Docker Images to GHCR`):
+Publishing is integrated as the final conditional `publish` job in the unified [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`LocalHub CI/CD`) workflow:
 
 ```text
-  push (main | v*) or workflow_dispatch
+  push (main | develop | v*), pull_request (main | develop), or workflow_dispatch
                  │
+                 ├─ secrets + quality ─▶ test ─▶ build ─┬─▶ sonarqube
+                 │                                      └─▶ trivy
                  ▼
-    ci (calls ./.github/workflows/ci.yml)
-      ├─ quality (secrets, ESLint, frontend/backend tsc)
-      ├─ test    (Vitest unit & integration + coverage)
-      └─ build   (Vite/TS build + Compose & Docker build check)
-                 │
-                 ▼  (needs: [ci])
-    publish (matrix: frontend, backend)
-      ├─ Login to ghcr.io with GITHUB_TOKEN
+    publish (needs: [secrets, quality, test, build, sonarqube, trivy])
+      ├─ Runs ONLY on main pushes, v* tags, or manual dispatch (never PRs / Dependabot)
+      ├─ Login to ghcr.io with GITHUB_TOKEN (`packages: write`)
       ├─ Generate OCI tags & labels (docker/metadata-action)
-      ├─ Build & push target image (Buildx + GHA cache)
+      ├─ Build & push frontend/backend targets (Buildx + GHA cache)
       └─ Verify manifest in GHCR (docker buildx imagetools inspect)
 ```
 
-### Triggers
-- **`push` to `main`:** Publishes updated `:latest` and `:sha-<short>` images after CI passes.
+### Publishing Rules
+- **`push` to `main`:** Publishes updated `:latest` and `:sha-<short>` images after all CI, SonarQube, and Trivy checks pass.
 - **`push` of version tags (`v*`, e.g., `v1.0.0`):** Publishes immutable release images tagged with `:1.0.0`, `:1.0`, `:1`, `:v1.0.0`, and `:sha-<short>`.
 - **`workflow_dispatch`:** Allows manual publishing on demand from the GitHub Actions UI.
+- **Pull Requests & `develop`:** Quality, test, build, SonarQube, and Trivy checks execute normally on PRs (including Dependabot PRs) and `develop`, while `publish` is skipped cleanly.
 
 > **No Automatic Deployment:** Publishing stops at pushing verified images to GHCR. Production deployment remains a manual or separate controlled step.
 
@@ -36,7 +34,7 @@ Publishing is defined in [`.github/workflows/docker-publish.yml`](../.github/wor
 
 ## 2. Dynamic Image Naming & Tagging
 
-[`docker-publish.yml`](../.github/workflows/docker-publish.yml) avoids hardcoded usernames by lowercasing `${GITHUB_REPOSITORY}` dynamically at runtime (`${GITHUB_REPOSITORY,,}`), because OCI/Docker references require strictly lowercase repository names even when a GitHub username or repository contains uppercase letters:
+[`ci.yml`](../.github/workflows/ci.yml) avoids hardcoded usernames by lowercasing `${GITHUB_REPOSITORY}` dynamically at runtime (`${GITHUB_REPOSITORY,,}`), because OCI/Docker references require strictly lowercase repository names even when a GitHub username or repository contains uppercase letters:
 
 - **Frontend (`target: frontend`):** `ghcr.io/<owner>/<repository>-frontend`
 - **Backend (`target: backend`):** `ghcr.io/<owner>/<repository>-backend`
@@ -58,7 +56,7 @@ Publishing is defined in [`.github/workflows/docker-publish.yml`](../.github/wor
 ## 3. GitHub Permissions & Authentication
 
 - **Least-Privilege Workflow Permissions:**
-  - Top-level workflow `permissions:` and the `ci` job enforce `contents: read` only.
+  - Top-level workflow `permissions:` and upstream CI jobs restrict `GITHUB_TOKEN` to `contents: read` (plus `actions: read` on `sonarqube` and `security-events: write` on `trivy`).
   - Only the `publish` job grants `packages: write` alongside `contents: read`.
   - Authentication uses GitHub's ephemeral `${{ secrets.GITHUB_TOKEN }}` via `docker/login-action@v3` — no Personal Access Token (PAT) or external cloud secret is stored in YAML.
 - **Repository Setting Check:** Under **Settings → Actions → General → Workflow permissions**, either *"Read and write permissions"* or *"Read repository contents and packages permissions"* (with workflow job-level `packages: write` enabled) permits `GITHUB_TOKEN` to push packages.
@@ -74,7 +72,7 @@ Publishing is defined in [`.github/workflows/docker-publish.yml`](../.github/wor
 3. **Private by Default:** New GHCR container packages default to **Private** visibility and remain private unless you explicitly change them.
 4. **Link Repository & Configure Access:**
    - Inside each package page → **Package settings**:
-     - Under **Manage Actions access**, verify this repository has **Write** role so future `docker-publish.yml` runs can push new tags cleanly.
+     - Under **Manage Actions access**, verify this repository has **Write** role so future `ci.yml` publish runs can push new tags cleanly.
      - Keep visibility **Private** for internal/commercial deployments (recommended), or change visibility only intentionally under *Danger Zone → Change visibility*.
 
 ---
@@ -159,7 +157,7 @@ docker compose -f docker-compose.ghcr.yml up -d
 ## 6. Troubleshooting Authentication & Permissions
 
 - **`denied: permission_denied: write_package` or `installation not allowed to Create organization package`:**
-  - Verify `publish` retains `permissions: packages: write` in [`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml).
+  - Verify `publish` retains `permissions: packages: write` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
   - If packages already exist under your user/org from another repo, open *Package settings → Manage Actions access* and add this repository with **Write** permission.
   - On organizations, ensure Actions has permission to create/write packages under *Organization Settings → Packages*.
 - **`invalid reference format: repository name must be lowercase`:**
@@ -167,4 +165,4 @@ docker compose -f docker-compose.ghcr.yml up -d
 - **`denied: denied` / `unauthorized` when running `docker pull` locally:**
   - Private GHCR images require `docker login ghcr.io` with a token holding `read:packages`. Expired credentials in `~/.docker/config.json` can be refreshed via `docker logout ghcr.io` followed by `docker login ghcr.io`.
 - **`publish` job skipped (`skipped` in Actions graph):**
-  - Confirm all jobs inside the upstream `ci` workflow (`quality`, `test`, `build`) passed first; `publish` uses `needs: [ci]` and will not run if any CI check fails.
+  - Confirm the run is a non-PR push to `main` or a `v*` tag (not a Pull Request, `develop` push, or Dependabot PR) and that all upstream `secrets`, `quality`, `test`, `build`, `sonarqube`, and `trivy` jobs passed first.
